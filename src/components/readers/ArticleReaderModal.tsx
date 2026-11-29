@@ -545,7 +545,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
                 {/* Word Input + Translate + Speak */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       type="text"
                       value={selectedWord}
@@ -558,7 +558,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                       }}
                       placeholder="اضغط على كلمة في النص أو اكتبها هنا..."
                       dir="ltr"
-                      className="flex-1 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 text-sm font-german font-semibold text-[#093D38] dark:text-[#E8C35A]"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 text-sm font-german font-semibold text-[#093D38] dark:text-[#E8C35A]"
                     />
                     {selectedWord.trim() && (
                       <button
@@ -573,13 +573,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                     )}
                   </div>
 
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 min-w-0">
                     <input
                       type="text"
                       value={translation}
                       onChange={(e) => setTranslation(e.target.value)}
                       placeholder="المعنى بالعربية..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 text-sm font-semibold text-[#1A2421] dark:text-[#F4EFE3]"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 text-sm font-semibold text-[#1A2421] dark:text-[#F4EFE3]"
                     />
                     <button
                       type="button"

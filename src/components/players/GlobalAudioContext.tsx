@@ -27,6 +27,14 @@ interface GlobalAudioContextValue {
   playPodcastEpisode: (episode: PodcastEpisode, queue?: PodcastEpisode[]) => void;
   enqueuePodcastEpisode: (episode: PodcastEpisode) => void;
   playArticleAudio: (article: NewsArticle, preferTts?: boolean) => void;
+  playDirectAudioUrl: (params: {
+    id: string;
+    title: string;
+    subtitle: string;
+    audioUrl: string;
+    url?: string;
+    seekSeconds?: number;
+  }) => void;
   togglePlayPause: () => void;
   stopAll: () => void;
   setVolume: (v: number) => void;
@@ -242,14 +250,31 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
         });
       } else {
         audio.src = url;
+        const applyStartSeek = () => {
+          if (startSeconds > 0 && Number.isFinite(startSeconds)) {
+            try {
+              audio.currentTime = startSeconds;
+              setCurrentTime(startSeconds);
+            } catch {
+              /* ignore before seekable */
+            }
+          }
+        };
         if (startSeconds > 0) {
-          audio.currentTime = startSeconds;
+          if (audio.readyState >= 1) {
+            applyStartSeek();
+          } else {
+            audio.addEventListener('loadedmetadata', applyStartSeek, { once: true });
+          }
         }
         audio.playbackRate = rate;
         audio.play().catch(() => {
           // Retry without crossOrigin attribute in case stream server rejects CORS header
           audio.crossOrigin = null;
           audio.src = url;
+          if (startSeconds > 0) {
+            audio.addEventListener('loadedmetadata', applyStartSeek, { once: true });
+          }
           audio.play().catch(() => {
             setStatus('error');
             setErrorMessage('رابط البث غير متاح حالياً داخل المتصفح. افتح المصدر الرسمي.');
@@ -398,6 +423,52 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [playbackRate, playStreamUrl, recordHistory, startTts]
   );
 
+  const playDirectAudioUrl = useCallback(
+    (params: {
+      id: string;
+      title: string;
+      subtitle: string;
+      audioUrl: string;
+      url?: string;
+      seekSeconds?: number;
+    }) => {
+      const targetSeek = Math.max(0, Number(params.seekSeconds || 0));
+      const sameSource =
+        audioRef.current &&
+        activeEpisode?.id === params.id &&
+        audioRef.current.src === params.audioUrl &&
+        audioRef.current.readyState >= 1;
+
+      if (sameSource && audioRef.current) {
+        audioRef.current.currentTime = targetSeek;
+        setCurrentTime(targetSeek);
+        if (audioRef.current.paused) {
+          void audioRef.current.play().catch(() => {
+            playStreamUrl(params.audioUrl, targetSeek, playbackRate);
+          });
+        }
+        return;
+      }
+
+      setActiveStation(null);
+      setActiveArticle(null);
+      setActiveEpisode({
+        id: params.id,
+        showId: params.id,
+        showTitle: params.subtitle,
+        title: params.title,
+        description: '',
+        publishedAt: new Date().toISOString(),
+        audioUrl: params.audioUrl,
+        hasAudio: true,
+        link: params.url || params.audioUrl,
+      });
+      setMode('podcast');
+      playStreamUrl(params.audioUrl, targetSeek, playbackRate);
+    },
+    [activeEpisode?.id, playbackRate, playStreamUrl]
+  );
+
   const togglePlayPause = useCallback(() => {
     if (mode === 'article_tts') {
       if (!('speechSynthesis' in window)) return;
@@ -489,6 +560,7 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
         playPodcastEpisode,
         enqueuePodcastEpisode,
         playArticleAudio,
+        playDirectAudioUrl,
         togglePlayPause,
         stopAll,
         setVolume,

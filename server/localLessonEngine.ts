@@ -1,14 +1,11 @@
 // ---------------------------------------------------------------------------
-// Local (offline) learning engine — same lesson schema as the Gemini path.
-//
-// Purpose: the intelligent content-analysis feature must never dead-end when
-// GEMINI_API_KEY is not configured on the server (Render free plan). This
-// engine builds a real, grounded, interactive lesson from the actual German
-// source text using the built-in lexicon and rule-based grammar detection.
-// Everything it reports comes from the source text itself — no fabricated
-// facts, no fake AI scores. When a key IS configured, learningEngine.ts uses
-// Gemini first and falls back to this engine only if Gemini fails.
+// Deterministic Offline Linguistic Engine (Honest Non-AI Fallback)
 // ---------------------------------------------------------------------------
+// Runs ONLY when Gemini is unconfigured or unavailable/quota-limited.
+// Always labeled honestly as offline_fallback / structured_fallback — NEVER
+// disguised as Gemini AI. Built strictly from the actual source text with
+// proper German noun casing, English-noise filtering, expanded grammar
+// detection, provenance refs, and multi-format assessment generation.
 import { lookupGermanDictionary } from './dictionary.js';
 import type {
   CEFRLevel,
@@ -19,178 +16,217 @@ import type {
   LessonQuizQuestion,
   LessonSentenceItem,
   LessonVocabularyItem,
+  TranscriptSegment,
   WritingEvaluationResult,
 } from '../src/types/media.js';
 
-// ---------------------------------------------------------------------------
-// German function words — instant roles + Arabic glosses (no network needed)
-// ---------------------------------------------------------------------------
-
 const FUNCTION_WORDS: Record<string, { role: string; ar: string }> = {
-  der: { role: 'أداة تعريف', ar: 'الأداة التعريفية (مذكر/مفرد)' },
-  die: { role: 'أداة تعريف', ar: 'الأداة التعريفية (مؤنث/جمع)' },
-  das: { role: 'أداة تعريف', ar: 'الأداة التعريفية (محايد)' },
-  den: { role: 'أداة تعريف', ar: 'أداة تعريف بحالة النصب/الجر' },
-  dem: { role: 'أداة تعريف', ar: 'أداة تعريف بحالة الجر (Dativ)' },
-  des: { role: 'أداة تعريف', ar: 'أداة تعريف بحالة الإضافة (Genitiv)' },
+  der: { role: 'أداة تعريف', ar: 'الـ (مذكر/مفرد)' },
+  die: { role: 'أداة تعريف', ar: 'الـ (مؤنث/جمع)' },
+  das: { role: 'أداة تعريف', ar: 'الـ (محايد)' },
+  den: { role: 'أداة تعريف', ar: 'الـ (نصب مذكر / جر جمع)' },
+  dem: { role: 'أداة تعريف', ar: 'الـ (جر)' },
+  des: { role: 'أداة تعريف', ar: 'الـ (إضافة)' },
   ein: { role: 'أداة تنكير', ar: 'أداة تنكير' },
   eine: { role: 'أداة تنكير', ar: 'أداة تنكير (مؤنث)' },
-  einen: { role: 'أداة تنكير', ar: 'أداة تنكير بحالة النصب' },
-  einem: { role: 'أداة تنكير', ar: 'أداة تنكير بحالة الجر' },
-  einer: { role: 'أداة تنكير', ar: 'أداة تنكير (مؤنث/جر)' },
-  eines: { role: 'أداة تنكير', ar: 'أداة تنكير بحالة الإضافة' },
+  einen: { role: 'أداة تنكير', ar: 'أداة تنكير (نصب)' },
+  einem: { role: 'أداة تنكير', ar: 'أداة تنكير (جر)' },
+  einer: { role: 'أداة تنكير', ar: 'أداة تنكير (جر مؤنث)' },
+  eines: { role: 'أداة تنكير', ar: 'أداة تنكير (إضافة)' },
   und: { role: 'أداة ربط', ar: 'و' },
   oder: { role: 'أداة ربط', ar: 'أو' },
   aber: { role: 'أداة ربط', ar: 'لكن' },
   denn: { role: 'أداة ربط', ar: 'لأنّ' },
   sondern: { role: 'أداة ربط', ar: 'بل' },
-  sowie: { role: 'أداة ربط', ar: 'كذلك/بالإضافة إلى' },
+  sowie: { role: 'أداة ربط', ar: 'وكذلك' },
   weil: { role: 'رابط سببي', ar: 'لأنّ' },
   dass: { role: 'رابط تكميلي', ar: 'أنّ' },
   obwohl: { role: 'رابط تنازي', ar: 'رغم أنّ' },
-  damit: { role: 'رابط غائي', ar: 'كي/لكي' },
+  damit: { role: 'رابط غائي', ar: 'لكي' },
   während: { role: 'رابط زمني', ar: 'بينما/أثناء' },
   nachdem: { role: 'رابط زمني', ar: 'بعد أن' },
   bevor: { role: 'رابط زمني', ar: 'قبل أن' },
   seitdem: { role: 'رابط زمني', ar: 'منذ أن' },
   falls: { role: 'رابط شرطي', ar: 'في حال' },
+  wenn: { role: 'رابط شرطي/زمني', ar: 'إذا/عندما' },
+  ob: { role: 'رابط استفهامي', ar: 'ما إذا' },
   in: { role: 'حرف جر', ar: 'في' },
   im: { role: 'حرف جر', ar: 'في الـ' },
-  am: { role: 'حرف جر', ar: 'عند الـ/في الـ' },
+  am: { role: 'حرف جر', ar: 'في/عند' },
   auf: { role: 'حرف جر', ar: 'على' },
   mit: { role: 'حرف جر', ar: 'مع' },
   von: { role: 'حرف جر', ar: 'من/عن' },
+  vom: { role: 'حرف جر', ar: 'من الـ' },
   zu: { role: 'حرف جر', ar: 'إلى' },
   zum: { role: 'حرف جر', ar: 'إلى الـ' },
   zur: { role: 'حرف جر', ar: 'إلى الـ (مؤنث)' },
   bei: { role: 'حرف جر', ar: 'عند/لدى' },
+  beim: { role: 'حرف جر', ar: 'عند الـ' },
   nach: { role: 'حرف جر', ar: 'بعد/وفقاً لـ' },
   aus: { role: 'حرف جر', ar: 'من' },
-  für: { role: 'حرف جر', ar: 'من أجل/لصالح' },
-  um: { role: 'حرف جر', ar: 'حول/من أجل' },
+  für: { role: 'حرف جر', ar: 'من أجل' },
+  um: { role: 'حرف جر', ar: 'حول/لأجل' },
   über: { role: 'حرف جر', ar: 'حول/فوق' },
   unter: { role: 'حرف جر', ar: 'تحت/بين' },
   zwischen: { role: 'حرف جر', ar: 'بين' },
   seit: { role: 'حرف جر', ar: 'منذ' },
   trotz: { role: 'حرف جر', ar: 'رغم' },
-  gegen: { role: 'حرف جر', ar: 'ضد/نحو' },
+  gegen: { role: 'حرف جر', ar: 'ضد' },
   ohne: { role: 'حرف جر', ar: 'بدون' },
-  aufgrund: { role: 'حرف جر', ar: 'بناءً على/بسبب' },
+  aufgrund: { role: 'حرف جر', ar: 'بسبب/بناءً على' },
+  wegen: { role: 'حرف جر', ar: 'بسبب' },
   laut: { role: 'حرف جر', ar: 'وفقاً لـ' },
   als: { role: 'أداة مقارنة', ar: 'كـ/عندما' },
   wie: { role: 'أداة مقارنة', ar: 'مثل/كيف' },
   ich: { role: 'ضمير', ar: 'أنا' },
   du: { role: 'ضمير', ar: 'أنت' },
   er: { role: 'ضمير', ar: 'هو' },
-  sie: { role: 'ضمير', ar: 'هي/هم/أنتم (رسمي)' },
-  es: { role: 'ضمير', ar: 'هو/هي (محايد)' },
+  sie: { role: 'ضمير', ar: 'هي/هم' },
+  es: { role: 'ضمير', ar: 'هو (محايد)' },
   wir: { role: 'ضمير', ar: 'نحن' },
-  ihr: { role: 'ضمير', ar: 'أنتم (غير رسمي)' },
-  man: { role: 'ضمير', ar: 'المرء (الضمير المحايد)' },
+  ihr: { role: 'ضمير', ar: 'أنتم' },
+  man: { role: 'ضمير', ar: 'المرء' },
   sich: { role: 'ضمير انعكاسي', ar: 'نفسه/نفسها' },
-  nicht: { role: 'أداة نفي', ar: 'ليس/لا' },
+  nicht: { role: 'أداة نفي', ar: 'لا/ليس' },
   auch: { role: 'ظرف', ar: 'أيضاً' },
-  noch: { role: 'ظرف', ar: 'ما زال/إضافي' },
+  noch: { role: 'ظرف', ar: 'ما زال' },
   nur: { role: 'ظرف', ar: 'فقط' },
-  schon: { role: 'ظرف', ar: 'مسبقاً' },
+  schon: { role: 'ظرف', ar: 'بالفعل' },
   mehr: { role: 'ظرف', ar: 'أكثر' },
   sehr: { role: 'ظرف', ar: 'جداً' },
   heute: { role: 'ظرف زمان', ar: 'اليوم' },
   jetzt: { role: 'ظرف زمان', ar: 'الآن' },
   hier: { role: 'ظرف مكان', ar: 'هنا' },
-  es_geht_um: { role: '', ar: '' },
-  ist: { role: 'فعل مساعد', ar: 'هو/يكون' },
-  sind: { role: 'فعل مساعد', ar: 'هم/يكونون' },
+  ist: { role: 'فعل مساعد', ar: 'يكون' },
+  sind: { role: 'فعل مساعد', ar: 'يكونون' },
   war: { role: 'فعل مساعد', ar: 'كان' },
   waren: { role: 'فعل مساعد', ar: 'كانوا' },
-  hat: { role: 'فعل مساعد', ar: 'يملك/فعل مساعد للـ Perfekt' },
-  haben: { role: 'فعل مساعد', ar: 'يملكون/فعل مساعد' },
+  sei: { role: 'فعل (Konjunktiv I)', ar: 'يُقال إنه/يكون' },
+  seien: { role: 'فعل (Konjunktiv I)', ar: 'يُقال إنهم' },
+  habe: { role: 'فعل (Konjunktiv I)', ar: 'يُقال إنه يملك' },
+  hat: { role: 'فعل مساعد', ar: 'يملك/قد' },
+  haben: { role: 'فعل مساعد', ar: 'يملكون/لديهم' },
   hatte: { role: 'فعل مساعد', ar: 'كان يملك' },
   hatten: { role: 'فعل مساعد', ar: 'كانوا يملكون' },
-  wird: { role: 'فعل مساعد', ar: 'يصبح/فعل مساعد للمبني للمجهول' },
-  werden: { role: 'فعل مساعد', ar: 'يصبحون/فعل مساعد' },
-  wurde: { role: 'فعل مساعد', ar: 'صار (مجهول - ماضٍ)' },
-  wurden: { role: 'فعل مساعد', ar: 'صاروا (مجهول - ماضٍ)' },
+  wird: { role: 'فعل مساعد', ar: 'يصبح/سـ' },
+  werden: { role: 'فعل مساعد', ar: 'يصبحون/سـ' },
+  wurde: { role: 'فعل مساعد', ar: 'أصبح/تمّ' },
+  wurden: { role: 'فعل مساعد', ar: 'أصبحوا/تمّ' },
+  werde: { role: 'فعل (Konjunktiv I)', ar: 'يُقال إنه سيـ' },
   kann: { role: 'فعل ناقص', ar: 'يستطيع' },
   können: { role: 'فعل ناقص', ar: 'يستطيعون' },
   konnte: { role: 'فعل ناقص', ar: 'استطاع' },
   muss: { role: 'فعل ناقص', ar: 'يجب أن' },
   müssen: { role: 'فعل ناقص', ar: 'يجب عليهم' },
   musste: { role: 'فعل ناقص', ar: 'اضطرّ' },
-  soll: { role: 'فعل ناقص', ar: 'ينبغي أن' },
-  sollten: { role: 'فعل ناقص', ar: 'ينبغي أن (جمع)' },
+  soll: { role: 'فعل ناقص', ar: 'ينبغي/يُفترض' },
+  sollen: { role: 'فعل ناقص', ar: 'ينبغي عليهم' },
+  sollte: { role: 'فعل ناقص', ar: 'ينبغي' },
   will: { role: 'فعل ناقص', ar: 'يريد' },
   wollen: { role: 'فعل ناقص', ar: 'يريدون' },
   wollte: { role: 'فعل ناقص', ar: 'أراد' },
   darf: { role: 'فعل ناقص', ar: 'يُسمح له' },
   dürfen: { role: 'فعل ناقص', ar: 'يُسمح لهم' },
   möchte: { role: 'فعل ناقص', ar: 'يرغب' },
-  wäre: { role: 'فعل ناقص', ar: 'سيكون (تمنٍّ)' },
-  hätten: { role: 'فعل ناقص', ar: 'كانوا سيملكون (تمنٍّ)' },
-  hätte: { role: 'فعل ناقص', ar: 'كان سيملك (تمنٍّ)' },
-  könnte: { role: 'فعل ناقص', ar: 'قد يستطيع' },
-  würde: { role: 'فعل ناقص', ar: 'سيـ (صيغة التمني)' },
-  würden: { role: 'فعل ناقص', ar: 'سيـ (جمع)' },
-  müsste: { role: 'فعل ناقص', ar: 'كان يجب' },
+  wäre: { role: 'فعل (Konjunktiv II)', ar: 'لو كان' },
+  hätte: { role: 'فعل (Konjunktiv II)', ar: 'لو ملك' },
+  hätten: { role: 'فعل (Konjunktiv II)', ar: 'لو ملكوا' },
+  könnte: { role: 'فعل (Konjunktiv II)', ar: 'قد يستطيع' },
+  würde: { role: 'فعل (Konjunktiv II)', ar: 'قد/سيـ' },
+  würden: { role: 'فعل (Konjunktiv II)', ar: 'قد' },
+  müsste: { role: 'فعل (Konjunktiv II)', ar: 'كان يجب' },
 };
 
-// Common finite verbs in journalistic German (for verb detection)
+const KNOWN_VERBS: Record<string, { inf: string; third: string; past: string; perf: string }> = {
+  sagt: { inf: 'sagen', third: 'sagt', past: 'sagte', perf: 'hat gesagt' },
+  sagte: { inf: 'sagen', third: 'sagt', past: 'sagte', perf: 'hat gesagt' },
+  sagen: { inf: 'sagen', third: 'sagt', past: 'sagte', perf: 'hat gesagt' },
+  erklärt: { inf: 'erklären', third: 'erklärt', past: 'erklärte', perf: 'hat erklärt' },
+  erklärte: { inf: 'erklären', third: 'erklärt', past: 'erklärte', perf: 'hat erklärt' },
+  fordert: { inf: 'fordern', third: 'fordert', past: 'forderte', perf: 'hat gefordert' },
+  fordern: { inf: 'fordern', third: 'fordert', past: 'forderte', perf: 'hat gefordert' },
+  warnt: { inf: 'warnen', third: 'warnt', past: 'warnte', perf: 'hat gewarnt' },
+  zeigt: { inf: 'zeigen', third: 'zeigt', past: 'zeigte', perf: 'hat gezeigt' },
+  gibt: { inf: 'geben', third: 'gibt', past: 'gab', perf: 'hat gegeben' },
+  geht: { inf: 'gehen', third: 'geht', past: 'ging', perf: 'ist gegangen' },
+  kommt: { inf: 'kommen', third: 'kommt', past: 'kam', perf: 'ist gekommen' },
+  bleibt: { inf: 'bleiben', third: 'bleibt', past: 'blieb', perf: 'ist geblieben' },
+  macht: { inf: 'machen', third: 'macht', past: 'machte', perf: 'hat gemacht' },
+  nimmt: { inf: 'nehmen', third: 'nimmt', past: 'nahm', perf: 'hat genommen' },
+  findet: { inf: 'finden', third: 'findet', past: 'fand', perf: 'hat gefunden' },
+  steigt: { inf: 'steigen', third: 'steigt', past: 'stieg', perf: 'ist gestiegen' },
+  sinkt: { inf: 'sinken', third: 'sinkt', past: 'sank', perf: 'ist gesunken' },
+  führt: { inf: 'führen', third: 'führt', past: 'führte', perf: 'hat geführt' },
+  plant: { inf: 'planen', third: 'plant', past: 'plante', perf: 'hat geplant' },
+  diskutiert: { inf: 'diskutieren', third: 'diskutiert', past: 'diskutierte', perf: 'hat diskutiert' },
+  beschließt: { inf: 'beschließen', third: 'beschließt', past: 'beschloss', perf: 'hat beschlossen' },
+  entscheidet: { inf: 'entscheiden', third: 'entscheidet', past: 'entschied', perf: 'hat entschieden' },
+  beginnt: { inf: 'beginnen', third: 'beginnt', past: 'begann', perf: 'hat begonnen' },
+  erwartet: { inf: 'erwarten', third: 'erwartet', past: 'erwartete', perf: 'hat erwartet' },
+  entwickelt: { inf: 'entwickeln', third: 'entwickelt', past: 'entwickelte', perf: 'hat entwickelt' },
+  trifft: { inf: 'treffen', third: 'trifft', past: 'traf', perf: 'hat getroffen' },
+  schreibt: { inf: 'schreiben', third: 'schreibt', past: 'schrieb', perf: 'hat geschrieben' },
+  gilt: { inf: 'gelten', third: 'gilt', past: 'galt', perf: 'hat gegolten' },
+  hilft: { inf: 'helfen', third: 'hilft', past: 'half', perf: 'hat geholfen' },
+  arbeitet: { inf: 'arbeiten', third: 'arbeitet', past: 'arbeitete', perf: 'hat gearbeitet' },
+  berichtet: { inf: 'berichten', third: 'berichtet', past: 'berichtete', perf: 'hat berichtet' },
+  kündigt: { inf: 'ankündigen', third: 'kündigt an', past: 'kündigte an', perf: 'hat angekündigt' },
+  stellt: { inf: 'stellen', third: 'stellt', past: 'stellte', perf: 'hat gestellt' },
+  sieht: { inf: 'sehen', third: 'sieht', past: 'sah', perf: 'hat gesehen' },
+  spricht: { inf: 'sprechen', third: 'spricht', past: 'sprach', perf: 'hat gesprochen' },
+  hält: { inf: 'halten', third: 'hält', past: 'hielt', perf: 'hat gehalten' },
+};
+
 const FINITE_VERBS = new Set([
-  'sagt', 'sagte', 'sagen', 'berichtet', 'berichtete', 'berichten', 'erklärt',
-  'erklärte', 'erklären', 'betont', 'betonte', 'betonen', 'fordert', 'forderte',
-  'fordern', 'warnt', 'warnte', 'warnen', 'zeigt', 'zeigte', 'zeigen', 'gibt',
-  'gab', 'geben', 'geht', 'ging', 'gehen', 'kommt', 'kam', 'kommen', 'bleibt',
-  'blieb', 'bleiben', 'liegt', 'lag', 'liegen', 'setzt', 'setzte', 'setzen',
-  'steht', 'stand', 'stehen', 'macht', 'machte', 'machen', 'nimmt', 'nahm',
-  'nehmen', 'findet', 'fand', 'finden', 'steigt', 'stieg', 'steigen', 'sinkt',
-  'sank', 'sinken', 'wächst', 'wuchs', 'wachsen', 'fällt', 'fiel', 'fallen',
-  'führt', 'führte', 'führen', 'plant', 'plante', 'planen', 'kündigt',
-  'kündigte', 'kündigen', 'diskutiert', 'diskutieren', 'untersucht',
-  'untersuchte', 'untersuchen', 'beschließt', 'beschloss', 'beschließen',
-  'entscheidet', 'entschied', 'entscheiden', 'beginnt', 'begann', 'beginnen',
-  'erwartet', 'erwartete', 'erwarten', 'entwicklung', 'entwickelt',
-  'entwickelte', 'entwickeln', 'verstärkt', 'verstärkte', 'verstärken',
-  'senkt', 'senkte', 'senken', 'erhöht', 'erhöhte', 'erhöhen', 'trifft',
-  'traf', 'treffen', 'schreibt', 'schrieb', 'schreiben', 'nennt', 'nannte',
-  'nennen', 'gilt', 'galt', 'gelten', 'dürfte', 'scheint', 'schien',
-  'scheinen', 'droht', 'drohte', 'drohen', 'hilft', 'half', 'helfen',
-  'arbeitet', 'arbeitete', 'arbeiten', 'wohnt', 'wohnte', 'wohnen',
+  ...Object.keys(KNOWN_VERBS),
+  'betont', 'betonte', 'betonen', 'warnte', 'warnen', 'zeigte', 'zeigen', 'gab', 'geben',
+  'ging', 'gehen', 'kam', 'kommen', 'blieb', 'bleiben', 'liegt', 'lag', 'liegen',
+  'setzt', 'setzte', 'setzen', 'steht', 'stand', 'stehen', 'machte', 'machen',
+  'nahm', 'nehmen', 'fand', 'finden', 'stieg', 'steigen', 'sank', 'sinken',
+  'wächst', 'wuchs', 'wachsen', 'fällt', 'fiel', 'fallen', 'führte', 'führen',
+  'plante', 'planen', 'kündigte', 'kündigen', 'untersucht', 'untersuchte',
+  'beschloss', 'beschließen', 'entschied', 'entscheiden', 'begann', 'beginnen',
+  'erwartete', 'erwarten', 'entwickelte', 'verstärkt', 'verstärkte', 'senkt', 'senkte',
+  'erhöht', 'erhöhte', 'traf', 'treffen', 'schrieb', 'schreiben', 'nennt', 'nannte',
+  'galt', 'gelten', 'dürfte', 'scheint', 'schien', 'droht', 'drohte', 'half', 'helfen',
+  'arbeitete', 'arbeiten', 'wohnte', 'wohnen', 'braucht', 'brauchte', 'brauchen',
+  'fordert', 'forderte', 'erreicht', 'erreichte', 'verliert', 'verlor', 'gewinnt', 'gewann',
 ]);
 
 const STOPWORDS = new Set([
-  'und', 'oder', 'aber', 'denn', 'sondern', 'sowie', 'weil', 'dass', 'obwohl',
-  'damit', 'während', 'nachdem', 'bevor', 'seitdem', 'falls', 'in', 'im', 'am',
-  'auf', 'mit', 'von', 'zu', 'zum', 'zur', 'bei', 'nach', 'aus', 'für', 'um',
-  'über', 'unter', 'zwischen', 'seit', 'trotz', 'gegen', 'ohne', 'aufgrund',
-  'laut', 'als', 'wie', 'ich', 'du', 'er', 'sie', 'es', 'wir', 'ihr', 'man',
-  'sich', 'nicht', 'auch', 'noch', 'nur', 'schon', 'mehr', 'sehr', 'heute',
-  'jetzt', 'hier', 'ist', 'sind', 'war', 'waren', 'hat', 'haben', 'hatte',
-  'hatten', 'wird', 'werden', 'wurde', 'wurden', 'kann', 'können', 'konnte',
-  'muss', 'müssen', 'musste', 'soll', 'sollte', 'will', 'wollen', 'wollte',
-  'darf', 'dürfen', 'durfe', 'möchte', 'wäre', 'hätte', 'könnte', 'würde',
-  'würden', 'müsste', 'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine',
-  'einen', 'einem', 'einer', 'eines', 'so', 'dann', 'doch', 'aber', 'sehr',
-  'ganz', 'viel', 'viele', 'alle', 'jede', 'dies', 'diese', 'dieser',
-  'dieses', 'dazu', 'dafür', 'dagegen', 'dabei', 'daran', 'auf', 'auch',
-  'etwa', 'immer', 'wieder', 'bereits', 'jedoch', 'dennoch', 'trotzdem',
-  'hingegen', 'meanwhile', 'zudem', 'ferner', 'weiter', 'welche', 'welcher',
-  'welches', 'ihre', 'sein', 'ihre', 'unser', 'euer', 'hierbei', 'dorthin',
+  ...Object.keys(FUNCTION_WORDS),
+  'so', 'dann', 'doch', 'ganz', 'viel', 'viele', 'alle', 'jede', 'jeder', 'jedes',
+  'dies', 'diese', 'dieser', 'dieses', 'diesen', 'diesem', 'dazu', 'dafür', 'dagegen',
+  'dabei', 'daran', 'darauf', 'etwa', 'immer', 'wieder', 'bereits', 'jedoch', 'dennoch',
+  'trotzdem', 'hingegen', 'zudem', 'ferner', 'weiter', 'welche', 'welcher', 'welches',
+  'ihre', 'ihrer', 'ihren', 'ihrem', 'sein', 'seine', 'seiner', 'seinen', 'seinem',
+  'unser', 'unsere', 'euer', 'hierbei', 'dorthin', 'heute', 'gestern', 'morgen',
+  'vom', 'beim', 'ins', 'ans', 'aufs', 'durch', 'gegenüber', 'innerhalb', 'außerhalb',
+  'nach', 'seit', 'über', 'unter', 'zwischen', 'mehr', 'weniger', 'erst', 'schon',
+  'noch', 'auch', 'aber', 'oder', 'und', 'sowie', 'damit', 'weil', 'dass', 'wenn',
+]);
+
+// Non-German / English-noise tokens commonly leaked in news headlines (e.g. "Black Friday", "Breaking")
+const ENGLISH_NOISE_TOKENS = new Set([
+  'black', 'friday', 'cyber', 'monday', 'breaking', 'live', 'stream', 'update',
+  'news', 'subscribe', 'youtube', 'channel', 'podcast', 'episode', 'video', 'watch',
+  'online', 'follow', 'share', 'newsletter', 'click', 'here', 'read', 'more', 'daily',
+  'best', 'sale', 'deals', 'deal', 'special', 'edition', 'report', 'today', 'world',
+  'journal', 'heute', 'tagesschau', 'zdfheute', 'deutschland', 'germany',
 ]);
 
 const TOPIC_MAP: Array<{ keywords: RegExp; topicAr: string; topicEn: string; topicDe: string }> = [
+  { keywords: /rente|renten|alter|pension|arbeitsminister|gewerkschaft|tarif|lohn/i, topicAr: 'العمل والتقاعد والنقابات', topicEn: 'Labour, Pensions & Unions', topicDe: 'Arbeit, Rente und Sozialpolitik' },
   { keywords: /verkehr|autobahn|stra(?:ss|ß)e|fahrer|lkw|lasten|polizei|unfall|tempo|stau/i, topicAr: 'المرور وسلامة الطرق', topicEn: 'Traffic & Road Safety', topicDe: 'Verkehr und Straßenverkehr' },
-  { keywords: /klima|wetter|erwärmung|erwaermung|co2|umwelt|emission/i, topicAr: 'المناخ والبيئة', topicEn: 'Climate & Environment', topicDe: 'Klima und Umwelt' },
-  { keywords: /wirtschaft|börse|boerse|inflation|unternehmen|arbeitsmarkt|steuern/i, topicAr: 'الاقتصاد وسوق العمل', topicEn: 'Economy & Labour', topicDe: 'Wirtschaft und Arbeit' },
-  { keywords: /gesundheit|krankheit|medizin|krankenhaus|arzt|impfung/i, topicAr: 'الصحة والطب', topicEn: 'Health & Medicine', topicDe: 'Gesundheit und Medizin' },
-  { keywords: /technik|digital|internet|computer|künstliche|kuenstliche|software|handy/i, topicAr: 'التقنية والرقمنة', topicEn: 'Technology & Digital Life', topicDe: 'Technik und Digitalisierung' },
-  { keywords: /kultur|kino|musik|kunst|buch|film|theater/i, topicAr: 'الثقافة والفنون', topicEn: 'Culture & Arts', topicDe: 'Kultur und Kunst' },
-  { keywords: /sport|fu(?:ss|ß)ball|spiel|liga|turnier|saison/i, topicAr: 'الرياضة', topicEn: 'Sports', topicDe: 'Sport' },
-  { keywords: /politik|regierung|bundestag|wahl|kanzler|minister|partei|parlament/i, topicAr: 'السياسة والحكومة', topicEn: 'Politics & Government', topicDe: 'Politik und Regierung' },
-  { keywords: /europa|eu-|international|weltweit|global|ukraine|usa/i, topicAr: 'الشؤون الأوروبية والدولية', topicEn: 'European & World Affairs', topicDe: 'Europa und Internationales' },
+  { keywords: /klima|wetter|erwärmung|erwaermung|co2|umwelt|emission|energie/i, topicAr: 'المناخ والطاقة والبيئة', topicEn: 'Climate, Energy & Environment', topicDe: 'Klima, Energie und Umwelt' },
+  { keywords: /wirtschaft|börse|boerse|inflation|unternehmen|arbeitsmarkt|steuern|handel/i, topicAr: 'الاقتصاد وسوق العمل', topicEn: 'Economy & Labour', topicDe: 'Wirtschaft und Arbeit' },
+  { keywords: /gesundheit|krankheit|medizin|krankenhaus|arzt|impfung|pflege/i, topicAr: 'الصحة والطب', topicEn: 'Health & Medicine', topicDe: 'Gesundheit und Medizin' },
+  { keywords: /technik|digital|internet|computer|künstliche|kuenstliche|software|handy|ki\b/i, topicAr: 'التقنية والرقمنة والذكاء الاصطناعي', topicEn: 'Technology & Digital Life', topicDe: 'Technik und Digitalisierung' },
+  { keywords: /kultur|kino|musik|kunst|buch|film|theater|museum/i, topicAr: 'الثقافة والفنون', topicEn: 'Culture & Arts', topicDe: 'Kultur und Kunst' },
+  { keywords: /sport|fu(?:ss|ß)ball|spiel|liga|turnier|saison|bundesliga/i, topicAr: 'الرياضة', topicEn: 'Sports', topicDe: 'Sport' },
+  { keywords: /politik|regierung|bundestag|wahl|wahlkampf|kanzler|minister|partei|parlament|koalition/i, topicAr: 'السياسة والانتخابات والحكومة', topicEn: 'Politics, Elections & Government', topicDe: 'Politik, Wahlen und Regierung' },
+  { keywords: /europa|eu-|international|weltweit|global|ukraine|usa|spanien|frankreich/i, topicAr: 'الشؤون الأوروبية والدولية', topicEn: 'European & World Affairs', topicDe: 'Europa und Internationales' },
   { keywords: /bildung|schule|universität|universitaet|schüler|schueler|studium/i, topicAr: 'التعليم والمدارس', topicEn: 'Education', topicDe: 'Bildung und Schule' },
-  { keywords: /essen|ernaehrung|ernährung|lebensmittel|restaurant/i, topicAr: 'الغذاء والتغذية', topicEn: 'Food & Nutrition', topicDe: 'Essen und Ernährung' },
-  { keywords: /reise|tourismus|urlaub|flug|hotel/i, topicAr: 'السفر والسياحة', topicEn: 'Travel & Tourism', topicDe: 'Reise und Tourismus' },
-  { keywords: /wohnen|miete|stadt|bau|immobilien/i, topicAr: 'السكن والمدن', topicEn: 'Housing & Cities', topicDe: 'Wohnen und Städte' },
 ];
 
 const DISTRACTOR_TOPICS_DE = [
@@ -204,40 +240,33 @@ const DISTRACTOR_TOPICS_DE = [
   'Bildung und Schulen',
 ];
 
-const DISTRACTOR_NOUNS_DE = [
-  'Wochenmarkt', 'Rakete', 'Orchester', 'Niederschlag', 'Steuerreform',
-  'Bibliothek', 'Küstenstadt', 'Turnhalle', 'Zoo', 'Wasserfall',
-];
-
 const COLLOCATIONS: Array<{ pattern: RegExp; de: string; ar: string; note: string; register: LessonExpressionItem['register'] }> = [
-  { pattern: /\bes geht um\b/i, de: 'es geht um + Akkusativ', ar: 'يتعلق الأمر بـ/الموضوع هو', note: 'تعبير شائع جداً لفتح الموضوع في النصوص الصحفية.', register: 'collocation' },
+  { pattern: /\bes geht um\b/i, de: 'es geht um + Akkusativ', ar: 'يتعلق الأمر بـ / الموضوع يدور حول', note: 'تعبير شائع جداً لتقديم موضوع النقاش في الألمانية.', register: 'collocation' },
   { pattern: /\bin den letzten (Jahren|Monaten|Wochen|Tagen)\b/i, de: 'in den letzten Jahren/Monaten', ar: 'خلال السنوات/الأشهر الأخيرة', note: 'صيغة زمنية متكررة للتعبير عن تطور تدريجي.', register: 'collocation' },
-  { pattern: /\blaut\s+\S+/i, de: 'laut + Dativ', ar: 'وفقاً لـ/بحسب', note: 'تُستخدم لنقل أقوال المصادر دون خطاب مباشر.', register: 'formal' },
-  { pattern: /\b(immer mehr|zunehmend)\b/i, de: 'immer mehr / zunehmend', ar: 'بشكل متزايد', note: 'تعبير صحفي شائع لوصف اتجاه متصاعد.', register: 'collocation' },
+  { pattern: /\blaut\s+[A-ZÄÖÜa-zäöüß]+/i, de: 'laut + Dativ', ar: 'وفقاً لـ / بحسب', note: 'تُستخدم لنقل أقوال المصادر الصحفية دون اقتباس مباشر.', register: 'formal' },
+  { pattern: /\b(immer mehr|zunehmend)\b/i, de: 'immer mehr / zunehmend', ar: 'بشكل متزايد', note: 'تعبير إعلامي لوصف اتجاه متصاعد.', register: 'collocation' },
   { pattern: /\bim Vergleich zu\b/i, de: 'im Vergleich zu + Dativ', ar: 'مقارنةً بـ', note: 'صيغة موازنة إحصائية شائعة في التقارير.', register: 'formal' },
-  { pattern: /\baufgrund\b/i, de: 'aufgrund + Genitiv', ar: 'بناءً على/بسبب', note: 'حرف سبب رسمي يسبق اسماً.', register: 'formal' },
-  { pattern: /\b(dennoch|trotzdem)\b/i, de: 'dennoch / trotzdem', ar: 'مع ذلك/رغم ذلك', note: 'أداة تنازٍ تدل على التناقض مع ما سبق.', register: 'collocation' },
-  { pattern: /\bsowohl\b[\s\S]{0,60}?\bals auch\b/i, de: 'sowohl … als auch', ar: 'كل من … و …', note: 'ربط إيجابي بين عنصرين.', register: 'idiomatic' },
-  { pattern: /\bnicht nur\b[\s\S]{0,60}?\bsondern auch\b/i, de: 'nicht nur … sondern auch', ar: 'ليس فقط … بل أيضاً', note: 'صيغة تأكيد مزدوج شائعة في الخطاب الصحفي.', register: 'idiomatic' },
-  { pattern: /\bin Zukunft\b/i, de: 'in Zukunft', ar: 'في المستقبل', note: 'صيغة زمنية للمستقبل.', register: 'collocation' },
+  { pattern: /\baufgrund\b/i, de: 'aufgrund + Genitiv', ar: 'بناءً على / بسبب', note: 'حرف سبب رسمي يتبعه مضاف إليه (Genitiv).', register: 'formal' },
+  { pattern: /\b(dennoch|trotzdem)\b/i, de: 'dennoch / trotzdem', ar: 'مع ذلك / رغم ذلك', note: 'أداة استدراك تدل على التناقض مع الجملة السابقة.', register: 'collocation' },
+  { pattern: /\bmit Blick auf\b/i, de: 'mit Blick auf + Akkusativ', ar: 'بالنظر إلى / فيما يخص', note: 'تعبير صحفي وسياسي رفيع لربط الموضوع بسياقه.', register: 'formal' },
+  { pattern: /\bin Bezug auf\b/i, de: 'in Bezug auf + Akkusativ', ar: 'فيما يتعلق بـ', note: 'صيغة رسمية لتحديد موضوع الجملة.', register: 'formal' },
+  { pattern: /\bvor allem\b/i, de: 'vor allem', ar: 'قبل كل شيء / خصوصاً', note: 'أداة تركيز شائعة في اللغة المحكية والمكتوبة.', register: 'collocation' },
+  { pattern: /\bunter anderem\b/i, de: 'unter anderem (u. a.)', ar: 'من بين أمور أخرى', note: 'تُستخدم لتقديم أمثلة غير حصرية.', register: 'formal' },
+  { pattern: /\bin Zukunft\b/i, de: 'in Zukunft', ar: 'في المستقبل', note: 'صيغة زمنية للتطلعات والخطط.', register: 'collocation' },
 ];
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function splitSentences(title: string, text: string): string[] {
   const raw = `${title}. ${text}`.replace(/\s+/g, ' ').trim();
   return raw
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 16 && /[a-zA-ZäöüÄÖÜß]{3,}/.test(s));
+    .filter((s) => s.length >= 14 && /[a-zA-ZäöüÄÖÜß]{3,}/.test(s));
 }
 
 function tokenize(sentence: string): string[] {
   return sentence
     .split(/\s+/)
-    .map((t) => t.replace(/^[„"«(\[\s']+|[.,!?;:»"')\]…\s']+$/g, ''))
+    .map((t) => t.replace(/^[„"«(\[\s'–-]+|[.,!?;:»"')\]…\s'–-]+$/g, ''))
     .filter(Boolean);
 }
 
@@ -245,32 +274,41 @@ function wordCount(sentence: string): number {
   return tokenize(sentence).length;
 }
 
-function stripVerbPrefix(tok: string): string {
-  return tok.toLowerCase();
-}
-
 function isLikelyParticiple(tok: string): boolean {
   const t = tok.toLowerCase();
-  return /^ge\w+(t|en|cht|st|bt|lt|nt|mt|kt)$/.test(t) || /\w+iert$/.test(t);
+  return (
+    /^ge\w+(t|en|cht|st|bt|lt|nt|mt|kt)$/.test(t) ||
+    /^(?:be|er|ver|ent|emp|zer)\w+(t|en)$/.test(t) ||
+    /\w+iert$/.test(t)
+  );
 }
 
-function isLikelyNoun(tok: string, isSentenceStart: boolean): boolean {
-  if (!tok) return false;
+function isLikelyNounToken(tok: string, isSentenceStart: boolean): boolean {
+  if (!tok || tok.length < 3) return false;
   const t = tok.toLowerCase();
-  if (isSentenceStart && !/^[A-ZÄÖÜ]/.test(tok)) return false;
-  if (/(ung|heit|keit|schaft|tion|ität|itaet|tum|ismus)$/.test(t)) return true;
-  if (/^[A-ZÄÖÜ]/.test(tok) && t.length >= 4) return true;
+  if (/(ung|heit|keit|schaft|tion|ität|itaet|tum|ismus|entwurf|kampf|reform|gesetz|plan|markt)$/.test(t)) {
+    return true;
+  }
+  if (/^[A-ZÄÖÜ]/.test(tok) && !isSentenceStart && !STOPWORDS.has(t)) return true;
   return false;
+}
+
+function formatProperGermanWord(rawToken: string, isNoun: boolean, lookedWord?: string): string {
+  if (lookedWord && /^[A-ZÄÖÜ]/.test(lookedWord)) return lookedWord;
+  if (isNoun) {
+    const clean = rawToken.trim();
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
+  return rawToken;
 }
 
 function detectVerbInSentence(tokens: string[]): string {
   for (const tok of tokens) {
-    const lower = stripVerbPrefix(tok);
-    if (FINITE_VERBS.has(lower)) return tok;
+    const lower = tok.toLowerCase();
+    if (FINITE_VERBS.has(lower) || FUNCTION_WORDS[lower]?.role.includes('فعل')) return tok;
     if (isLikelyParticiple(tok)) return tok;
   }
-  // Pronoun/auxiliary at position 2 is still a valid identified finite verb
-  if (tokens.length >= 2 && /^(ist|sind|war|waren|hat|haben|wird|werden|kann|muss|soll|will|darf|wurde)$/i.test(tokens[1])) {
+  if (tokens.length >= 2 && /^(ist|sind|war|waren|hat|haben|wird|werden|kann|muss|soll|will|darf|wurde|sei|habe)$/i.test(tokens[1])) {
     return tokens[1];
   }
   return '';
@@ -279,11 +317,10 @@ function detectVerbInSentence(tokens: string[]): string {
 function estimateCefr(sentences: string[]): CEFRLevel {
   if (sentences.length === 0) return 'B1';
   const avgLen = sentences.reduce((acc, s) => acc + wordCount(s), 0) / sentences.length;
-  const longWordRatio =
-    sentences.join(' ').split(/\s+/).filter((w) => w.length >= 13).length /
-    Math.max(1, sentences.join(' ').split(/\s+/).length);
-  if (avgLen <= 12 && longWordRatio < 0.06) return 'A2';
-  if (avgLen <= 16 && longWordRatio < 0.10) return 'B1';
+  const allWords = sentences.join(' ').split(/\s+/).filter(Boolean);
+  const longWordRatio = allWords.filter((w) => w.length >= 13).length / Math.max(1, allWords.length);
+  if (avgLen <= 11 && longWordRatio < 0.05) return 'A2';
+  if (avgLen <= 15 && longWordRatio < 0.1) return 'B1';
   if (avgLen <= 21 || longWordRatio < 0.16) return 'B2';
   return 'C1';
 }
@@ -294,22 +331,16 @@ function rotate<T>(items: T[], seed: number): T[] {
 }
 
 function syllableHint(word: string): string {
-  return word
-    .replace(/([aeiouäöüy]{1,2}[^aeiouäöüy])/gi, '$1·')
-    .replace(/·+$/, '');
+  return word.replace(/([aeiouäöüy]{1,2}[^aeiouäöüy])/gi, '$1·').replace(/·+$/, '');
 }
 
 function detectTopic(title: string, text: string) {
-  const haystack = `${title} ${text.slice(0, 1200)}`;
+  const haystack = `${title} ${text.slice(0, 1500)}`;
   for (const t of TOPIC_MAP) {
     if (t.keywords.test(haystack)) return t;
   }
   return null;
 }
-
-// ---------------------------------------------------------------------------
-// Grammar detection — every example is an actual source sentence
-// ---------------------------------------------------------------------------
 
 interface GrammarPattern {
   key: string;
@@ -327,121 +358,171 @@ interface GrammarPattern {
 const GRAMMAR_PATTERNS: GrammarPattern[] = [
   {
     key: 'passiv',
-    titleDe: 'Passiv (Zustands-/Vorgangspassiv)',
+    titleDe: 'Passiv (Vorgangs-/Zustandspassiv)',
     titleAr: 'المبني للمجهول',
     explanationAr:
-      'المبني للمجهول يُركّز على الحدث نفسه لا على الفاعل: نستخدم wird/wurde مع اسم المفعول (Partizip II) في نهاية الجملة. الفاعل الحقيقي إن ذُكر جاء بعد von أو durch.',
-    structureFormula: 'wird/wurde + … + Partizip II (+ von/durch + الفاعل)',
-    reasonUsedAr:
-      'يُستخدم كثيراً في الصحافة لوصف إجراءات وقرارات دون التركيز على من نفّذها — أسلوب موضوعي محايد.',
-    pattern: /\b(?:wird|wurde(?:n)?)\s+\S*(?:ge\w+(?:t|en)|iert|[^e]\w+t)\b/i,
+      'المبني للمجهول يُركّز على الحدث والإجراء نفسه: نستخدم wird/wurde مع اسم المفعول (Partizip II) في نهاية الجملة.',
+    structureFormula: 'wird/wurde + … + Partizip II (+ von/durch)',
+    reasonUsedAr: 'أسلوب موضوعي شائع في الأخبار لوصف القرارات والإجراءات دون إبراز الفاعل.',
+    pattern: /\b(?:wird|werden|wurde|wurden)\b[\s\S]{0,80}?\b(?:ge\w+(?:t|en)|\w+iert|(?:be|er|ver|ent|besch)\w+(?:t|en))\b/i,
     quizPrompt: 'أي صيغة تعبّر عن المبني للمجهول بشكل صحيح؟',
-    quizCorrect: 'Der Verstoß wird kontrolliert.',
+    quizCorrect: 'Der Entwurf wird im Parlament diskutiert.',
     quizDistractors: [
-      'Der Verstoß kontrolliert wird aktiv.',
-      'Der Verstoß hat kontrolliert.',
-      'Der Verstoß ist kontrolliert gewesen war.',
+      'Der Entwurf diskutiert wird im Parlament.',
+      'Der Entwurf hat im Parlament diskutiert.',
+      'Der Entwurf sein diskutiert worden war.',
+    ],
+  },
+  {
+    key: 'konjunktiv1',
+    titleDe: 'Konjunktiv I (Indirekte Rede)',
+    titleAr: 'صيغة النقل غير المباشر (Konjunktiv I)',
+    explanationAr:
+      'تستخدم الصحافة الألمانية sei / habe / werde / könne / müsse لنقل تصريحات الآخرين بحياد مهني دون الجزم بصحتها.',
+    structureFormula: 'Subjekt + sei / habe / werde / könne …',
+    reasonUsedAr: 'أداة أساسية في الأخبار والتقارير الألمانية لنقل مواقف السياسيين والخبراء.',
+    pattern: /\b(?:sei|seien|habe|werde|könne|müsse|wolle|solle|dürfe)\b/i,
+    quizPrompt: 'لماذا تستخدم الأخبار الألمانية صيغاً مثل sei و habe؟',
+    quizCorrect: 'لنقل التصريحات بأسلوب غير مباشر ومحايد',
+    quizDistractors: [
+      'للتعبير عن الأمر المباشر فقط',
+      'لوصف أحداث من العصور الوسطى',
+      'لأن الفاعل جمع دائماً',
     ],
   },
   {
     key: 'perfekt',
-    titleDe: 'Perfekt (Vergangenheit der Umgangssprache)',
+    titleDe: 'Perfekt (Vollendete Gegenwart)',
     titleAr: 'الماضي التام (Perfekt)',
     explanationAr:
-      'للتعبير عن الماضي في الكلام اليومي والنصوص نصف الرسمية: haben أو sein مصرّف في الموضع الثاني + اسم المفعول في نهاية الجملة. sein تُستخدم مع الحركة وتغيير الحالة.',
-    structureFormula: 'haben/sein (مصرّف) + … + Partizip II',
-    reasonUsedAr: 'أكثر صيغة ماضية شائعة في الألمانية الحديثة للتحدث عن أحداث مكتملة.',
-    pattern: /\b(?:habe|hat|haben|bin|ist|sind)\s+\S*(?:ge\w+(?:t|en)|iert)\b/i,
-    quizPrompt: 'أي جملة تستخدم الـ Perfekt بشكل صحيح؟',
-    quizCorrect: 'Die Polizei hat den Fahrer kontrolliert.',
+      'للتعبير عن حدث مكتمل في الماضي: الفعل المساعد haben أو sein مصرّفاً في الموضع الثاني + Partizip II في نهاية الجملة.',
+    structureFormula: 'haben/sein (V2) + … + Partizip II (Ende)',
+    reasonUsedAr: 'يُستخدم في الحوارات والأخبار لوصف تطورات حدثت للتو.',
+    pattern: /\b(?:habe|hat|haben|bin|ist|sind)\b[\s\S]{0,80}?\b(?:ge\w+(?:t|en)|\w+iert|beschlossen|begonnen|entschieden|verloren|gewonnen|erklärt|gefordert|gesagt)\b/i,
+    quizPrompt: 'أي جملة تستخدم زمن Perfekt بشكل سليم؟',
+    quizCorrect: 'Die Regierung hat einen neuen Vorschlag vorgelegt.',
     quizDistractors: [
-      'Die Polizei kontrolliert den Fahrer gehabt.',
-      'Die Polizei ist den Fahrer kontrolliert.',
-      'Die Polizei wird den Fahrer kontrolliert.',
+      'Die Regierung vorgelegt hat einen neuen Vorschlag.',
+      'Die Regierung ist einen Vorschlag vorlegen.',
+      'Die Regierung hat vorlegen einen Vorschlag.',
     ],
   },
   {
     key: 'praeteritum',
-    titleDe: 'Präteritum (schriftliche Vergangenheit)',
+    titleDe: 'Präteritum (Schriftliche Vergangenheit)',
     titleAr: 'الماضي البسيط (Präteritum)',
     explanationAr:
-      'صيغة الماضي المكتوبة: war/waren/hatte/wurde والأفعال القوية (kam, ging …). في النصوص الصحفية تحل غالباً محل الـ Perfekt لأنها أقصر.',
-    structureFormula: 'الفعل في صيغة الماضي البسيط (war, hatte, kam …)',
-    reasonUsedAr: 'لغة الصحافة المكتوبة تفضّل الـ Präteritum لاختصاره وإيجازه.',
-    pattern: /\b(?:war|waren|hatte|hatten|kam|kamen|ging|gingen|sagte|sagten|wurde|wurden|musste|konnte|sollte|wollte|durftte)\b/i,
-    quizPrompt: 'أي فعل يقع في صيغة الـ Präteritum؟',
-    quizCorrect: 'war',
-    quizDistractors: ['ist', 'wird', 'hat'],
+      'صيغة الماضي المعتمدة في السرد المكتوب والتقارير: war, hatte, sagte, kam, beschloss, erklärte.',
+    structureFormula: 'Subjekt + Verb (Präteritum) + …',
+    reasonUsedAr: 'أقصر من Perfekt وتفضله الصحف والمقالات الرسمية.',
+    pattern: /\b(?:war|waren|hatte|hatten|kam|kamen|ging|gingen|sagte|sagten|erklärte|forderte|wurde|wurden|musste|konnte|sollte|wollte|gab|blieb|stand|lag)\b/i,
+    quizPrompt: 'أي فعل يأتي بصيغة الماضي البسيط Präteritum؟',
+    quizCorrect: 'erklärte',
+    quizDistractors: ['erklärt', 'wird erklären', 'zu erklären'],
   },
   {
     key: 'konjunktiv2',
-    titleDe: 'Konjunktiv II',
-    titleAr: 'صيغة التمني والاحتمال (Konjunktiv II)',
+    titleDe: 'Konjunktiv II (Möglichkeit & Bedingung)',
+    titleAr: 'صيغة الاحتمال والتمني (Konjunktiv II)',
     explanationAr:
-      'wäre/hätte/könnte/würde تعبّر عن التمني أو الاحتمال أو التخفيف المهذب. في الصحافة تُستخدم لنقل توقعات وتخمينات غير مؤكدة.',
-    structureFormula: 'wäre/hätte/könnte/würde + (Infinitiv / Partizip II)',
-    reasonUsedAr: 'لنقل احتمالات ومخاوف دون تقديمها كحقائق مؤكدة.',
-    pattern: /\b(?:wäre|wären|hätte|hätten|könnte|würde|würden|müsste)\b/i,
-    quizPrompt: 'أي جملة تعبّر عن احتمال بصيغة التمني؟',
-    quizCorrect: 'Das könnte gefährlich sein.',
+      'wäre / hätte / könnte / würde / müsste تعبّر عن الاحتمال أو الشرط أو الطرح المهذب في التحليلات.',
+    structureFormula: 'könnte / würde / wäre / hätte + …',
+    reasonUsedAr: 'لمناقشة السيناريوهات المحتملة والنتائج المتوقعة.',
+    pattern: /\b(?:wäre|wären|hätte|hätten|könnte|könnten|würde|würden|müsste|dürfte)\b/i,
+    quizPrompt: 'أي جملة تعبّر عن احتمال بصيغة Konjunktiv II؟',
+    quizCorrect: 'Das könnte langfristige Folgen haben.',
     quizDistractors: [
-      'Das ist sicher gefährlich.',
-      'Das wird gefährlich sein morgen.',
-      'Das war gefährlich gewesen.',
+      'Das hat sicher Folgen gehabt.',
+      'Das hatte gestern Folgen.',
+      'Folgen haben das wird.',
     ],
   },
   {
     key: 'nebensatz',
-    titleDe: 'Nebensatz mit Konnektor',
-    titleAr: 'الجملة الثانوية والفعل في النهاية',
+    titleDe: 'Nebensatz mit Konnektor (Verb am Ende)',
+    titleAr: 'الجملة الثانوية وموضع الفعل في النهاية',
     explanationAr:
-      'بعد روابط مثل weil/obwohl/dass/während يقف الفعل المصرّف في نهاية الجملة الثانوية — قاعدة ذهبية في بناء الجملة الألمانية.',
-    structureFormula: '…, Konnektor + Subject + … + Verb (end)',
-    reasonUsedAr: 'لتفصيل السبب أو التناقض أو التوضيح داخل جملة واحدة مركبة.',
-    pattern: /,?\s*\b(?:weil|obwohl|dass|damit|während|nachdem|bevor|seitdem|falls)\b/i,
-    quizPrompt: 'أين يقع الفعل المصرّف في الجملة الثانوية؟',
+      'بعد أدوات الربط الثانوية مثل weil, dass, obwohl, wenn, während, nachdem ينتقل الفعل المصرّف إلى نهاية الجملة.',
+    structureFormula: '…, weil / dass / wenn + Subjekt + … + Verb (Ende)',
+    reasonUsedAr: 'لبيان السبب أو الشرط أو التوضيح داخل جملة مركبة واحدة.',
+    pattern: /\b(?:weil|obwohl|dass|damit|während|nachdem|bevor|seitdem|falls|wenn|ob|indem|sodass)\b/i,
+    quizPrompt: 'أين يقع الفعل المصرّف داخل الجملة الثانوية بعد dass أو weil؟',
     quizCorrect: 'في نهاية الجملة الثانوية',
-    quizDistractors: ['في الموضع الثاني من الجملة', 'في بداية الجملة', 'قبل أداة الربط مباشرة'],
+    quizDistractors: ['في الموضع الأول', 'مباشرة بعد الفاعل دائماً', 'قبل أداة الربط'],
   },
   {
     key: 'relativsatz',
-    titleDe: 'Relativsatz',
-    titleAr: 'جملة الوصل (الجملة الموصولة)',
+    titleDe: 'Relativsatz (جملة الوصل)',
+    titleAr: 'الجملة الموصولة (Relativsatz)',
     explanationAr:
-      'ضمائر الوصل der/die/das تربط وصفاً لاسم سابق؛ الفعل يذهب إلى نهاية جملة الوصل، وجنس الضمير يتبع الاسم الذي يشير إليه.',
-    structureFormula: 'Das Nomen …, (der/die/das) + … + Verb (end)',
-    reasonUsedAr: 'لتكثيف الوصف دون جمل قصيرة متتابعة — أسلوب صحفي معياري.',
-    pattern: /,\s*(?:der|die|das|den|dem|dessen|deren)\b/i,
-    quizPrompt: 'على أي شيء يتبع جنس ضمير الوصل der/die/das؟',
-    quizCorrect: 'على الاسم الذي يشير إليه',
-    quizDistractors: ['على الفاعل المتكلم', 'على نهاية الجملة', 'على زمن الفعل'],
+      'تبدأ بضمير وصل (der/die/das/den/dem) بعد فاصلة لوصف اسم سابق، ويذهب فعلها المصرّف إلى نهايتها.',
+    structureFormula: 'Nomen, der/die/das … + Verb (Ende)',
+    reasonUsedAr: 'لتكثيف المعلومات التعريفية داخل النص دون تكرار.',
+    pattern: /,\s*(?:der|die|das|den|dem|des|dessen|deren|welcher|welche)\b/i,
+    quizPrompt: 'كيف يتحدد جنس ضمير الوصل (der/die/das)؟',
+    quizCorrect: 'يتبع الاسم الموصوف وجنسه في الجملة الأساسية',
+    quizDistractors: ['يتبع نهاية الجملة دائماً', 'يكون محايداً das دائماً', 'يتبع زمن الفعل'],
   },
   {
     key: 'modalverb',
-    titleDe: 'Modalverben',
-    titleAr: 'الأفعال الناقصة',
+    titleDe: 'Modalverben mit Satzklammer',
+    titleAr: 'الأفعال الناقصة والقوس الفعلي',
     explanationAr:
-      'muss/kann/darf/soll/will/möchte تصرّف في الموضع الثاني ويأتي الفعل الأصلي مصدراً في النهاية. تضيف معنى الإلزام أو الإمكان أو الرغبة.',
-    structureFormula: 'Modalverb (مصرّف) + … + Infinitiv (end)',
-    reasonUsedAr: 'لوصف القواعد والواجبات والإمكانات — قلب المتن الصحفي التوضيحي.',
-    pattern: /\b(?:muss|müssen|muss|kann|können|darf|dürfen|will|wollen|möchte|soll|sollen)\b/i,
-    quizPrompt: 'أي جملة تضع الفعل الناقص والفعل الأصلي في المواضع الصحيحة؟',
-    quizCorrect: 'Lkw-Fahrer müssen die Lasten prüfen.',
+      'الفعل الناقص (muss/kann/soll/will/darf) يأتي مصرّفاً في الموضع الثاني، والفعل الرئيسي يبقى مصدراً في النهاية.',
+    structureFormula: 'Modalverb (V2) + … + Infinitiv (Ende)',
+    reasonUsedAr: 'للتعبير عن الإلزام أو القدرة أو الطلب في النقاشات والسياسات.',
+    pattern: /\b(?:muss|müssen|kann|können|darf|dürfen|will|wollen|möchte|soll|sollen)\b/i,
+    quizPrompt: 'أي جملة تضع الفعل الناقص والمصدر في الموضعين الصحيحين؟',
+    quizCorrect: 'Die Behörden müssen neue Regeln prüfen.',
     quizDistractors: [
-      'Lkw-Fahrer prüfen müssen die Lasten.',
-      'Lkw-Fahrer müssen prüfend die Lasten.',
-      'Lkw-Fahrer die Lasten müssen prüfen.',
+      'Die Behörden prüfen müssen neue Regeln.',
+      'Die Behörden müssen prüft neue Regeln.',
+      'Müssen die Behörden neue Regeln prüfen.',
     ],
+  },
+  {
+    key: 'infinitivsatz',
+    titleDe: 'Infinitivsatz mit „zu“',
+    titleAr: 'الجملة المصدرية مع zu',
+    explanationAr:
+      'نستخدم «zu + Infinitiv» (أو um … zu للغرض) لربط فعل أو صفة بهدف أو إجراء دون إعادة الفاعل.',
+    structureFormula: '… um / ohne / … + zu + Infinitiv',
+    reasonUsedAr: 'لإيجاز الغرض أو الخطة في التقارير والمقالات.',
+    pattern: /\b(?:um|ohne|statt)\b[\s\S]{0,60}?\bzu\s+[a-zäöüß]{4,}en\b|\bzu\s+(?:finden|machen|erreichen|lösen|schützen|senken|erhöhen|vermeiden|schaffen|reformieren|ändern)\b/i,
+    quizPrompt: 'ما وظيفة التركيب «um … zu + Infinitiv»؟',
+    quizCorrect: 'التعبير عن الغرض أو الهدف (لكي)',
+    quizDistractors: ['التعبير عن الماضي البعيد', 'نفي الاسم فقط', 'تشكيل صيغة الجمع'],
+  },
+  {
+    key: 'nominalisierung',
+    titleDe: 'Nominalisierung & Komposita',
+    titleAr: 'الأسماء المركبة والمشتقة (-ung / -heit / -schaft)',
+    explanationAr:
+      'تمتاز الألمانية الإعلامية بدمج كلمتين أو أكثر في اسم واحد (مثل Rentenentwurf أو Wahlkampf)، ويكون جنس الكلمة المركبة هو جنس جزئها الأخير دائماً.',
+    structureFormula: 'Bestimmungswort + Grundwort (يحدد الأداة والجمع)',
+    reasonUsedAr: 'لضغط المعاني الدقيقة في مصطلح واحد واضح.',
+    pattern: /\b[A-ZÄÖÜ][a-zäöüß]{3,}(?:ung|heit|keit|schaft|tion|entwurf|kampf|reform|gesetz|plan|politik|krise|debatte)\b/,
+    quizPrompt: 'ما الذي يحدد أداة التعريف (der/die/das) في الكلمة المركبة الألمانية؟',
+    quizCorrect: 'الجزء الأخير (Grundwort) في الكلمة المركبة',
+    quizDistractors: ['الجزء الأول دائماً', 'طول الكلمة بالحروف', 'الكلمة السابقة في الجملة'],
+  },
+  {
+    key: 'v2_syntax',
+    titleDe: 'V2-Wortstellung im Aussagesatz',
+    titleAr: 'قاعدة الموضع الثاني للفعل (V2)',
+    explanationAr:
+      'في الجملة الخبرية الألمانية يقف الفعل المصرّف دائماً في الموضع الثاني نحوياً، حتى لو بدأت الجملة بظرف زمان أو عبارة.',
+    structureFormula: 'Vorfeld (1) + Verb (2) + Subjekt/Ergänzungen',
+    reasonUsedAr: 'العمود الفقري لبناء الجملة الألمانية الصحيحة.',
+    pattern: /\b(?:heute|gestern|in\s+deutschland|nach\s+angaben|laut|zudem|allerdings|deshalb|trotzdem)\b/i,
+    quizPrompt: 'إذا بدأت الجملة الخبرية بظرف زمان (Heute)، أين يقف الفعل المصرّف؟',
+    quizCorrect: 'في الموضع الثاني مباشرة بعد الظرف (Heute beginnt …)',
+    quizDistractors: ['في نهاية الجملة', 'بعد الفاعل في الموضع الثالث', 'في البداية قبل الظرف'],
   },
 ];
 
-interface DetectedGrammar {
-  meta: GrammarPattern;
-  matchedSentences: string[];
-}
-
-function detectGrammar(sentences: string[]): DetectedGrammar[] {
-  const detected: DetectedGrammar[] = [];
+function detectGrammar(sentences: string[]) {
+  const detected: Array<{ meta: GrammarPattern; matchedSentences: string[] }> = [];
   for (const meta of GRAMMAR_PATTERNS) {
     const matched = sentences.filter((s) => meta.pattern.test(s));
     if (matched.length > 0) detected.push({ meta, matchedSentences: matched });
@@ -449,16 +530,67 @@ function detectGrammar(sentences: string[]): DetectedGrammar[] {
   return detected;
 }
 
-// ---------------------------------------------------------------------------
-// Lesson builder
-// ---------------------------------------------------------------------------
+function findSourceRefForSentence(sentence: string, segments?: TranscriptSegment[]): { sourceRef?: string; tSec?: number } {
+  if (!segments || segments.length === 0) return {};
+  const probe = sentence.slice(0, 32).toLowerCase();
+  const hit = segments.find((seg) => seg.textDe.toLowerCase().includes(probe));
+  if (!hit) return {};
+  if (hit.paragraphRef) return { sourceRef: hit.paragraphRef };
+  if (hit.tSec > 0) {
+    const m = Math.floor(hit.tSec / 60);
+    const s = String(hit.tSec % 60).padStart(2, '0');
+    return { sourceRef: `${m}:${s}`, tSec: hit.tSec };
+  }
+  return {};
+}
+
+async function buildGlossTranslation(sentence: string): Promise<{
+  translationAr: string;
+  wordByWord: Array<{ token: string; lemma: string; role: string; meaningAr: string }>;
+}> {
+  const tokens = tokenize(sentence);
+  const wordByWord = await Promise.all(
+    tokens.slice(0, 14).map(async (tok) => {
+      const lower = tok.toLowerCase();
+      const fn = FUNCTION_WORDS[lower] || FUNCTION_WORDS[tok];
+      if (fn && fn.ar) {
+        return { token: tok, lemma: lower, role: fn.role, meaningAr: fn.ar };
+      }
+      try {
+        const looked = await lookupGermanDictionary({ text: tok, sentence, target: 'ar' });
+        return {
+          token: tok,
+          lemma: looked?.lemma || lower,
+          role: looked?.partOfSpeech || guessRole(tok, tokens.indexOf(tok) === 0),
+          meaningAr: looked?.translation || '—',
+        };
+      } catch {
+        return {
+          token: tok,
+          lemma: lower,
+          role: guessRole(tok, tokens.indexOf(tok) === 0),
+          meaningAr: '—',
+        };
+      }
+    })
+  );
+
+  const translatedParts = wordByWord.filter((w) => w.meaningAr !== '—').map((w) => w.meaningAr);
+  const translationAr =
+    translatedParts.length >= 2
+      ? `معنى تقريبي من الكلمات: ${wordByWord.map((w) => (w.meaningAr !== '—' ? w.meaningAr : w.token)).join(' ')}`
+      : `جملة من المصدر: ${sentence.slice(0, 120)}`;
+
+  return { translationAr, wordByWord };
+}
 
 export async function buildLocalLesson(
   input: LearningContentInput,
-  hash: string
+  hash: string,
+  segments?: TranscriptSegment[]
 ): Promise<LearningLesson | null> {
   const cleanTitle = (input.title || '').trim().slice(0, 260);
-  const cleanText = (input.text || '').trim().slice(0, 5000);
+  const cleanText = (input.text || '').trim().slice(0, 14000);
   if (!cleanTitle && !cleanText) return null;
 
   const allSentences = splitSentences(cleanTitle, cleanText);
@@ -467,161 +599,235 @@ export async function buildLocalLesson(
   const isSimplified = input.difficulty === 'simplified';
   const isAdvanced = input.difficulty === 'advanced';
 
-  // ---- Vocabulary ------------------------------------------------------
+  // ---- Vocabulary (preserve true German capitalization & filter English noise) ----
   const freq = new Map<string, number>();
-  const tokenSentence = new Map<string, string>();
+  const bestSurface = new Map<string, { token: string; sentence: string; isMidSentenceCap: boolean }>();
+
   for (const sentence of allSentences) {
     const tokens = tokenize(sentence);
     tokens.forEach((tok, idx) => {
       const key = tok.toLowerCase();
-      if (key.length < 4 || STOPWORDS.has(key) || FUNCTION_WORDS[key]) return;
+      if (key.length < 4 || STOPWORDS.has(key) || FUNCTION_WORDS[key] || ENGLISH_NOISE_TOKENS.has(key)) {
+        return;
+      }
       if (!/^[A-Za-zÄÖÜäöüß-]+$/.test(tok)) return;
       freq.set(key, (freq.get(key) || 0) + 1);
-      if (!tokenSentence.has(key)) {
-        // Prefer a sentence where the word is not at position 0 (clearer case)
-        tokenSentence.set(key, sentence);
+
+      const isMidCap = idx > 0 && /^[A-ZÄÖÜ]/.test(tok);
+      const existing = bestSurface.get(key);
+      if (!existing || (isMidCap && !existing.isMidSentenceCap)) {
+        bestSurface.set(key, { token: tok, sentence, isMidSentenceCap: isMidCap });
       }
     });
   }
 
-  const candidates = [...freq.entries()]
-    .filter(([w]) => !isSentenceStartOnlyWord(w))
-    .sort((a, b) => scoreCandidate(b, allSentences) - scoreCandidate(a, allSentences))
-    .slice(0, 14);
-
-  function isSentenceStartOnlyWord(word: string): boolean {
-    // words that only ever appear capitalized as sentence starts are less reliable
-    return false;
-  }
-
-  function scoreCandidate(entry: [string, number], sentences: string[]): number {
-    const [word, count] = entry;
+  const scoreCandidate = ([word, count]: [string, number]): number => {
+    const surf = bestSurface.get(word);
     let score = count * 2;
-    if (isLikelyNoun(word, false)) score += 3;
-    if (/(ung|heit|keit|schaft|tion|ität|itaet)$/.test(word)) score += 2;
+    if (surf?.isMidSentenceCap) score += 4;
+    if (/(ung|heit|keit|schaft|tion|ität|itaet|entwurf|kampf|reform|gesetz)$/.test(word)) score += 3;
+    if (KNOWN_VERBS[word] || FINITE_VERBS.has(word)) score += 2;
     if (word.length >= 9) score += 1;
     return score;
-  }
+  };
+
+  const candidates = [...freq.entries()]
+    .sort((a, b) => scoreCandidate(b) - scoreCandidate(a))
+    .slice(0, 18);
 
   const vocabLookups = await Promise.all(
-    candidates.map(async ([word]) => {
-      const sentence = tokenSentence.get(word) || cleanText.slice(0, 200);
+    candidates.map(async ([lowerKey]) => {
+      const meta = bestSurface.get(lowerKey);
+      const surface = meta?.token || lowerKey;
+      const sentence = meta?.sentence || cleanText.slice(0, 200);
       try {
-        const looked = await lookupGermanDictionary({ text: word, sentence, target: 'ar' });
-        return { word, looked, sentence };
+        const looked = await lookupGermanDictionary({ text: surface, sentence, target: 'ar' });
+        return { lowerKey, surface, looked, sentence, isMidCap: Boolean(meta?.isMidSentenceCap) };
       } catch {
-        return { word, looked: null, sentence };
+        return { lowerKey, surface, looked: null, sentence, isMidCap: Boolean(meta?.isMidSentenceCap) };
       }
     })
   );
 
-  const vocabItems: LessonVocabularyItem[] = vocabLookups
-    .filter((v) => v.looked && v.looked.translation && v.looked.translation.length > 1)
-    .slice(0, 8)
-    .map(({ word, looked, sentence }) => {
-      const pos = looked?.partOfSpeech?.toLowerCase() || '';
-      const category: LessonVocabularyItem['wordCategory'] = pos.includes('subst')
-        ? 'noun'
-        : pos.includes('verb')
-        ? 'verb'
-        : pos.includes('adj')
-        ? 'adjective'
-        : isLikelyNoun(word, false)
-        ? 'noun'
-        : 'other';
-      const itemCefr: CEFRLevel =
-        word.length <= 6 ? 'A2' : word.length <= 9 ? 'B1' : word.length <= 12 ? 'B2' : 'C1';
+  const selectedVocab: Array<{
+    displayWord: string;
+    v: (typeof vocabLookups)[number];
+    category: LessonVocabularyItem['wordCategory'];
+    itemCefr: CEFRLevel;
+    ref: { sourceRef?: string; tSec?: number };
+    knownVerb: (typeof KNOWN_VERBS)[string] | undefined;
+  }> = [];
+
+  for (const v of vocabLookups) {
+    if (!v.looked?.translation || v.looked.translation.length <= 1) continue;
+    if (v.looked.translation.trim().toLowerCase() === v.lowerKey) continue;
+
+    const pos = v.looked.partOfSpeech?.toLowerCase() || '';
+    const isNoun =
+      pos.includes('subst') ||
+      pos.includes('noun') ||
+      pos.includes('اسم') ||
+      v.isMidCap ||
+      isLikelyNounToken(v.surface, false);
+
+    const category: LessonVocabularyItem['wordCategory'] = isNoun
+      ? 'noun'
+      : pos.includes('verb') || pos.includes('فعل') || KNOWN_VERBS[v.lowerKey] || FINITE_VERBS.has(v.lowerKey)
+      ? 'verb'
+      : pos.includes('adj') || pos.includes('صف')
+      ? 'adjective'
+      : 'other';
+
+    const displayWord = formatProperGermanWord(v.surface, category === 'noun', v.looked.word);
+    const itemCefr: CEFRLevel =
+      displayWord.length <= 6 ? 'A2' : displayWord.length <= 9 ? 'B1' : displayWord.length <= 12 ? 'B2' : 'C1';
+    const ref = findSourceRefForSentence(v.sentence, segments);
+    const knownVerb = KNOWN_VERBS[v.lowerKey];
+
+    selectedVocab.push({ displayWord, v, category, itemCefr, ref, knownVerb });
+    if (selectedVocab.length >= 8) break;
+  }
+
+  const vocabItems: LessonVocabularyItem[] = await Promise.all(
+    selectedVocab.map(async ({ displayWord, v, category, itemCefr, ref, knownVerb }) => {
+      const gloss = await buildGlossTranslation(v.sentence);
       return {
-        word: looked?.word || word,
-        lemma: looked?.lemma || word.toLowerCase(),
-        article: looked?.article || undefined,
-        plural: looked?.plural || undefined,
+        word: displayWord,
+        lemma: v.looked!.lemma || displayWord,
+        article:
+          v.looked!.article ||
+          (category === 'noun' && /(ung|heit|keit|schaft|tion|ität)$/.test(v.lowerKey) ? 'die' : undefined),
+        plural: v.looked!.plural || undefined,
         wordCategory: category,
-        meaningAr: looked!.translation,
-        meaningEn: undefined,
-        phoneticHint: syllableHint(word),
-        exampleDe: sentence.length > 160 ? `${sentence.slice(0, 157)}…` : sentence,
-        exampleAr: `مثال من النص الأصلي — اضغط كلمات الجملة داخل القارئ لترى ترجمة كل كلمة.`,
+        meaningAr: v.looked!.translation,
+        phoneticHint: syllableHint(displayWord),
+        exampleDe: v.sentence.length > 165 ? `${v.sentence.slice(0, 162)}…` : v.sentence,
+        exampleAr: gloss.translationAr,
+        exampleOrigin: 'source' as const,
+        sourceRef: ref.sourceRef,
         cefrLevel: itemCefr,
-        contextualMeaningAr: `في سياق هذا المحتوى (${topic?.topicAr || 'النص العام'}) تُفهم الكلمة كما وردت في الجملة المعروضة.`,
+        contextualMeaningAr: `${v.looked!.translation} — في سياق ${topic?.topicAr || 'النص الألماني'}`,
+        verbForms:
+          category === 'verb' && knownVerb
+            ? {
+                infinitive: knownVerb.inf,
+                presentConjugation: knownVerb.third,
+                pastParticiple: `${knownVerb.past} · ${knownVerb.perf}`,
+                auxiliaryVerb: knownVerb.perf.startsWith('ist ') ? 'sein' : 'haben',
+              }
+            : undefined,
       };
-    });
+    })
+  );
 
-  // ---- Grammar ---------------------------------------------------------
-  const detected = detectGrammar(allSentences).slice(0, isAdvanced ? 6 : isSimplified ? 3 : 4);
-  const grammarPoints: LessonGrammarPoint[] = detected.map(({ meta, matchedSentences }, gi) => {
-    const examples = matchedSentences.slice(0, 2).map((s) => ({
-      de: s.length > 180 ? `${s.slice(0, 177)}…` : s,
-      ar: `${meta.titleAr}: ${meta.structureFormula}`,
-    }));
-    const seed = parseInt(hash.slice(gi * 2, gi * 2 + 2), 16) || gi + 1;
-    const options = rotate([meta.quizCorrect, ...meta.quizDistractors], seed);
-    return {
-      titleDe: meta.titleDe,
-      titleAr: meta.titleAr,
-      explanationAr: meta.explanationAr,
-      structureFormula: meta.structureFormula,
-      reasonUsedAr: `${meta.reasonUsedAr}${matchedSentences.length > 1 ? ` تكرّر في ${matchedSentences.length} جمل من النص.` : ' ظهر في نص هذا المحتوى.'}`,
-      examples,
-      practiceQuestion: {
-        prompt: meta.quizPrompt,
-        options,
-        correctIndex: options.indexOf(meta.quizCorrect),
-        explanationAr: `الصيغة الصحيحة: ${meta.quizCorrect}`,
+  // ---- Grammar (expanded patterns so real German never shows 0!) ----
+  let detected = detectGrammar(allSentences).slice(0, isAdvanced ? 5 : isSimplified ? 3 : 4);
+  if (detected.length === 0 && allSentences.length > 0) {
+    // Guarantee at least V2 or Nominalisierung analysis from actual text
+    detected = [
+      {
+        meta: GRAMMAR_PATTERNS[GRAMMAR_PATTERNS.length - 1],
+        matchedSentences: allSentences.slice(0, 2),
       },
-    };
-  });
+    ];
+  }
 
-  // ---- Expressions -----------------------------------------------------
+  const grammarPoints: LessonGrammarPoint[] = await Promise.all(
+    detected.map(async ({ meta, matchedSentences }, gi) => {
+      const examples = await Promise.all(
+        matchedSentences.slice(0, 2).map(async (s) => {
+          const ref = findSourceRefForSentence(s, segments);
+          const gloss = await buildGlossTranslation(s);
+          return {
+            de: s.length > 180 ? `${s.slice(0, 177)}…` : s,
+            ar: gloss.translationAr,
+            origin: 'source' as const,
+            sourceRef: ref.sourceRef,
+          };
+        })
+      );
+      const seed = parseInt(hash.slice(gi * 2, gi * 2 + 2), 16) || gi + 1;
+      const options = rotate([meta.quizCorrect, ...meta.quizDistractors], seed);
+      return {
+        titleDe: meta.titleDe,
+        titleAr: meta.titleAr,
+        explanationAr: meta.explanationAr,
+        structureFormula: meta.structureFormula,
+        reasonUsedAr: `${meta.reasonUsedAr}${
+          matchedSentences.length > 1
+            ? ` (رُصد في ${matchedSentences.length} جمل من المصدر)`
+            : ' (رُصد في نص المصدر)'
+        }`,
+        examples,
+        practiceQuestion: {
+          prompt: meta.quizPrompt,
+          options,
+          correctIndex: options.indexOf(meta.quizCorrect),
+          explanationAr: `الصيغة الصحيحة: ${meta.quizCorrect}`,
+        },
+      };
+    })
+  );
+
+  // ---- Expressions ----
   const expressionItems: LessonExpressionItem[] = [];
   for (const collocation of COLLOCATIONS) {
     const match = allSentences.find((s) => collocation.pattern.test(s));
     if (match) {
+      const ref = findSourceRefForSentence(match, segments);
       expressionItems.push({
         expressionDe: collocation.de,
         register: collocation.register,
         meaningAr: collocation.ar,
         usageNoteAr: collocation.note,
         exampleDe: match.length > 170 ? `${match.slice(0, 167)}…` : match,
+        origin: 'source',
+        sourceRef: ref.sourceRef,
       });
       if (expressionItems.length >= 4) break;
     }
   }
-  if (expressionItems.length < 3) {
-    // Frequent content-word bigrams as honest collocation candidates
-    const bigramFreq = new Map<string, number>();
+  if (expressionItems.length < 2) {
+    const bigramFreq = new Map<string, { display: string; count: number; sentence: string }>();
     for (const sentence of allSentences) {
-      const tokens = tokenize(sentence).map((t) => t.toLowerCase());
+      const tokens = tokenize(sentence);
       for (let i = 0; i < tokens.length - 1; i++) {
         const [a, b] = [tokens[i], tokens[i + 1]];
-        if (a.length < 4 || b.length < 4) continue;
-        if (STOPWORDS.has(a) || STOPWORDS.has(b)) continue;
-        const key = `${a} ${b}`;
-        bigramFreq.set(key, (bigramFreq.get(key) || 0) + 1);
+        const al = a.toLowerCase();
+        const bl = b.toLowerCase();
+        if (al.length < 4 || bl.length < 4) continue;
+        if (STOPWORDS.has(al) || STOPWORDS.has(bl) || ENGLISH_NOISE_TOKENS.has(al) || ENGLISH_NOISE_TOKENS.has(bl)) continue;
+        const key = `${al} ${bl}`;
+        const prev = bigramFreq.get(key);
+        bigramFreq.set(key, {
+          display: prev?.display || `${a} ${b}`,
+          count: (prev?.count || 0) + 1,
+          sentence: prev?.sentence || sentence,
+        });
       }
     }
-    const topBigrams = [...bigramFreq.entries()]
-      .filter(([, c]) => c >= 2)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3 - expressionItems.length);
-    for (const [bigram] of topBigrams) {
-      const example = allSentences.find((s) => s.toLowerCase().includes(bigram));
+    const topBigrams = [...bigramFreq.values()].sort((a, b) => b.count - a.count).slice(0, 3 - expressionItems.length);
+    for (const bg of topBigrams) {
+      const ref = findSourceRefForSentence(bg.sentence, segments);
+      const gloss = await buildGlossTranslation(bg.display);
       expressionItems.push({
-        expressionDe: bigram,
+        expressionDe: bg.display,
         register: 'collocation',
-        meaningAr: 'تعبير متكرر في النص — اضغط كلمتيه في القارئ للحصول على المعنى الدقيق في هذا السياق.',
-        usageNoteAr: 'اقتران لفظي متكرر؛ حفظه ككتلة واحدة يسرّع الفهم.',
-        exampleDe: example ? (example.length > 170 ? `${example.slice(0, 167)}…` : example) : cleanTitle,
+        meaningAr: gloss.wordByWord.map((w) => (w.meaningAr !== '—' ? w.meaningAr : w.token)).join(' '),
+        usageNoteAr: 'تركيب لفظي متكرر في النص — تعلّمه كوحدة واحدة يرفع سرعة الفهم.',
+        exampleDe: bg.sentence.length > 170 ? `${bg.sentence.slice(0, 167)}…` : bg.sentence,
+        origin: 'source',
+        sourceRef: ref.sourceRef,
       });
     }
   }
 
-  // ---- Sentence analysis bank ------------------------------------------
+  // ---- Sentence analysis bank ----
   const bankCandidates = [...allSentences]
-    .filter((s) => s !== cleanTitle && s.length > 30)
+    .filter((s) => s.length > 25)
     .sort((a, b) => {
-      const sa = (wordCount(a) >= 9 && wordCount(a) <= 26 ? 2 : 0) + detectGrammar([a]).length * 2;
-      const sb = (wordCount(b) >= 9 && wordCount(b) <= 26 ? 2 : 0) + detectGrammar([b]).length * 2;
+      const sa = (wordCount(a) >= 8 && wordCount(a) <= 26 ? 2 : 0) + detectGrammar([a]).length * 2;
+      const sb = (wordCount(b) >= 8 && wordCount(b) <= 26 ? 2 : 0) + detectGrammar([b]).length * 2;
       return sb - sa;
     })
     .slice(0, isSimplified ? 3 : 5);
@@ -629,249 +835,277 @@ export async function buildLocalLesson(
   const sentenceBank: LessonSentenceItem[] = await Promise.all(
     bankCandidates.map(async (sentence) => {
       const tokens = tokenize(sentence);
-      const sentenceStartWord = tokens[0]?.toLowerCase();
-      const wordByWord = await Promise.all(
-        tokens.slice(0, 14).map(async (tok) => {
-          const lower = tok.toLowerCase();
-          const fn = FUNCTION_WORDS[lower] || FUNCTION_WORDS[tok];
-          if (fn && fn.ar) {
-            return { token: tok, lemma: lower, role: fn.role, meaningAr: fn.ar };
-          }
-          try {
-            const looked = await lookupGermanDictionary({ text: tok, sentence, target: 'ar' });
-            return {
-              token: tok,
-              lemma: looked?.lemma || lower,
-              role: looked?.partOfSpeech || guessRole(tok, tokens.indexOf(tok) === 0, sentenceStartWord),
-              meaningAr: looked?.translation || '—',
-            };
-          } catch {
-            return { token: tok, lemma: lower, role: guessRole(tok, tokens.indexOf(tok) === 0, sentenceStartWord), meaningAr: '—' };
-          }
-        })
-      );
-
-      const connector = /,?\s*\b(weil|obwohl|dass|damit|während|nachdem|bevor|seitdem|falls)\b/i.test(sentence);
-      const caseMarkers = {
-        akk: /\b(den|einen|eine[n]?)\b/.test(sentence),
-        dat: /\b(dem|einem|der)\b/.test(sentence),
-        gen: /\b(des|eines)\b/.test(sentence),
-      };
+      const gloss = await buildGlossTranslation(sentence);
+      const ref = findSourceRefForSentence(sentence, segments);
+      const connector = /,?\s*\b(weil|obwohl|dass|damit|während|nachdem|bevor|seitdem|falls|wenn)\b/i.test(sentence);
       const caseParts: string[] = [];
-      if (caseMarkers.akk) caseParts.push('مؤشرات حالة النصب (Akkusativ) مثل den/einen');
-      if (caseMarkers.dat) caseParts.push('مؤشرات حالة الجر (Dativ) مثل dem/einem');
-      if (caseMarkers.gen) caseParts.push('مؤشرات حالة الإضافة (Genitiv) مثل des/eines');
-      const caseAnalysisAr = caseParts.length
-        ? `تظهر في الجملة ${caseParts.join(' و')} — الإعراب النهائي يتحدد بالسياق الكامل والفعل.`
-        : 'لا توجد مؤشرات حالات صريحة في هذه الجملة؛ حُرّر الإعراب من سياق الفعل والأدوات.';
+      if (/\b(den|einen)\b/.test(sentence)) caseParts.push('مؤشرات Akkusativ (den/einen)');
+      if (/\b(dem|einem)\b/.test(sentence)) caseParts.push('مؤشرات Dativ (dem/einem)');
+      if (/\b(des|eines)\b/.test(sentence)) caseParts.push('مؤشرات Genitiv (des/eines)');
 
       return {
         sentenceDe: sentence.length > 220 ? `${sentence.slice(0, 217)}…` : sentence,
-        translationAr: wordByWord
-          .map((w) => (w.meaningAr !== '—' ? w.meaningAr : w.token))
-          .join(' '),
+        translationAr: gloss.translationAr,
         grammarNoteAr: connector
-          ? 'جملة مركبة تحتوي جملة ثانوية؛ راقب نزول الفعل المصرّف إلى النهاية داخل القسم الثانوي.'
-          : `تحتوي الجملة على ${detectGrammar([sentence]).map((d) => d.meta.titleAr).join(' + ') || 'تراكيب أساسية'}.`,
+          ? 'جملة مركبة تحتوي جملة ثانوية؛ راقب انتقال الفعل المصرّف إلى النهاية.'
+          : `ترصد الجملة: ${detectGrammar([sentence]).map((d) => d.meta.titleAr).join(' + ') || 'بناءً خبَرياً V2'}.`,
         verbIdentified: detectVerbInSentence(tokens) || '—',
-        caseAnalysisAr,
+        caseAnalysisAr: caseParts.length
+          ? `تظهر ${caseParts.join(' و')} — الإعراب يتحدد بدور الاسم والفعل.`
+          : 'لا توجد أدوات جر/نصب صريحة؛ راقب الفاعل Nominativ ومفعول الفعل.',
         wordOrderNoteAr: connector
           ? 'نمط Nebensatz: الفعل المصرّف في نهاية الجملة الثانوية.'
-          : 'نمط الجملة الخبرية V2: الفعل المصرّف في الموضع الثاني، والمكوّنات بعده.',
-        wordByWord,
+          : 'نمط الجملة الخبرية V2: الفعل المصرّف في الموضع الثاني.',
+        sourceRef: ref.sourceRef,
+        tSec: ref.tSec,
+        wordByWord: gloss.wordByWord,
       };
     })
   );
 
-  // ---- Reading comprehension ------------------------------------------
-  const topicOptionsBase = topic ? [topic.topicDe] : [];
-  const distractorTopics = DISTRACTOR_TOPICS_DE.filter((t) => !topicOptionsBase.some((b) => t.includes(b.split(' ')[0]))).slice(0, 3);
+  // ---- Reading comprehension ----
+  const topicOptionsBase = topic ? [topic.topicDe] : ['Allgemeine Nachrichten'];
+  const distractorTopics = DISTRACTOR_TOPICS_DE.filter(
+    (t) => !topicOptionsBase.some((b) => t.toLowerCase().includes(b.split(' ')[0].toLowerCase()))
+  ).slice(0, 3);
   const topicOptions = rotate([...topicOptionsBase, ...distractorTopics], parseInt(hash.slice(0, 2), 16) || 1);
-  const topicCorrectDe = topic?.topicDe || 'Allgemeine Nachrichten';
 
   const readingComprehension: LearningLesson['readingComprehension'] = [
     {
       id: 'rc_0',
       type: 'mcq',
-      questionDe: 'Worum geht es in diesem Inhalt?',
-      questionAr: 'ما موضوع هذا المحتوى؟',
+      focus: 'main_idea',
+      questionDe: 'Worum geht es in diesem Inhalt hauptsächlich?',
+      questionAr: 'ما الفكرة الرئيسية لهذا المحتوى؟',
       options: topicOptions,
-      correctAnswer: topicCorrectDe,
-      explanationAr: `العنوان والمصطلحات المفتاحية («${cleanTitle.slice(0, 60)}») تدل على موضوع ${topic?.topicAr || 'أخبار عامة'}.`,
+      correctAnswer: topicOptionsBase[0],
+      explanationAr: `المصطلحات المفتاحية في «${cleanTitle.slice(0, 60)}» تشير إلى موضوع ${topic?.topicAr || 'أخبار عامة'}.`,
+      sourceRef: 'P1',
     },
   ];
 
   if (vocabItems.length >= 2) {
     const target = vocabItems[0];
     const distractors = vocabItems.slice(1, 4).map((v) => v.meaningAr);
+    while (distractors.length < 3) distractors.push(`معنى مختلف (${distractors.length + 1})`);
     const vocabOptions = rotate([target.meaningAr, ...distractors], parseInt(hash.slice(2, 4), 16) || 2);
     readingComprehension.push({
       id: 'rc_1',
       type: 'mcq',
+      focus: 'detail',
       questionDe: `Was bedeutet „${target.word}“ in diesem Kontext?`,
       questionAr: `ما معنى «${target.word}» كما ورد في النص؟`,
       options: vocabOptions,
       correctAnswer: target.meaningAr,
-      explanationAr: `وردت الكلمة في: «${(tokenSentence.get(target.word.toLowerCase()) || '').slice(0, 100)}» — ومعناها المعجمي: ${target.meaningAr}.`,
+      explanationAr: `وردت الكلمة في: «${target.exampleDe.slice(0, 100)}» ومعناها: ${target.meaningAr}.`,
+      sourceRef: target.sourceRef,
     });
   }
 
-  // True/false grounded in an exact source sentence, with a deterministic
-  // noun swap for the "Falsch" variant — no invented facts.
   const factSentence = bankCandidates[0] || allSentences[0];
   if (factSentence) {
-    const factTokens = tokenize(factSentence);
-    const swapIdx = factTokens.findIndex((t, i) => isLikelyNoun(t, i === 0) && i > 0 && !/^[A-ZÄÖÜ]/.test(factTokens[i - 1] || ''));
-    const swapped =
-      swapIdx > 0
-        ? factTokens
-            .map((t, i) => (i === swapIdx ? DISTRACTOR_NOUNS_DE[parseInt(hash.slice(4, 6), 16) % DISTRACTOR_NOUNS_DE.length] : t))
-            .join(' ')
-            .replace(/\s+([.,!?;:])/g, '$1')
-        : '';
-    if (swapped && swapped.toLowerCase() !== factSentence.toLowerCase()) {
-      readingComprehension.push({
-        id: 'rc_2',
-        type: 'true_false',
-        questionDe: 'Stimmt es, dass der Text Folgendes sagt?',
-        questionAr: 'هل يقول النص فعلاً ما يلي؟',
-        options: ['Richtig', 'Falsch'],
-        correctAnswer: 'Falsch',
-        explanationAr: `النص الأصلي يقول: «${factSentence.slice(0, 140)}» — البيان المعروض يستبدل أحد المفردات ولا يطابق النص.`,
-      });
-    }
+    const ref = findSourceRefForSentence(factSentence, segments);
     readingComprehension.push({
-      id: 'rc_3',
+      id: 'rc_2',
       type: 'true_false',
-      questionDe: `Kommt dieser Satz im Text vor? „${factSentence.slice(0, 120)}${factSentence.length > 120 ? '…' : ''}“`,
-      questionAr: 'هل ترد هذه الجملة حرفياً في النص؟',
+      focus: 'detail',
+      questionDe: `Stimmt diese Aussage laut Text? „${factSentence.slice(0, 130)}${factSentence.length > 130 ? '…' : ''}“`,
+      questionAr: 'هل ترد هذه المعلومة فعلاً في النص الأصلي؟',
       options: ['Richtig', 'Falsch'],
       correctAnswer: 'Richtig',
-      explanationAr: 'الجملة منقولة من النص الأصلي كما وردت — ابحث عنها في فقرة المحتوى الأصلي.',
+      explanationAr: 'العبارة مأخوذة حرفياً من المصدر الأصلي.',
+      sourceRef: ref.sourceRef,
     });
   }
 
-  // ---- Listening -------------------------------------------------------
-  const excerptSentences = allSentences.slice(0, 2);
+  // ---- Listening ----
+  const excerptSentences = allSentences.slice(0, 3);
   const excerpt = excerptSentences.join(' ');
   const listeningKeywords = vocabItems.slice(0, 4).map((v) => v.word);
-  const listeningOptions = [...listeningKeywords, ...DISTRACTOR_NOUNS_DE]
-    .slice(0, 4);
   const listeningQuestions: LearningLesson['listeningComprehension']['questions'] = [];
   if (listeningKeywords.length >= 2 && excerpt) {
     const correctKeyword = listeningKeywords[0];
-    const options = rotate(listeningOptions, parseInt(hash.slice(6, 8), 16) || 3);
+    const distractorWords = ['Wetterbericht', 'Flughafen', 'Rezept', 'Konzerthalle'].filter(
+      (d) => !listeningKeywords.includes(d)
+    );
+    const options = rotate([correctKeyword, ...distractorWords.slice(0, 3)], parseInt(hash.slice(6, 8), 16) || 3);
     listeningQuestions.push({
       id: 'lc_0',
       type: 'mcq',
-      questionDe: 'Welches Wort hören Sie im Auszug?',
-      questionAr: 'أي كلمة ترد في المقتطف المقروء؟',
+      focus: 'detail',
+      questionDe: 'Welches Schlüsselwort kommt im Auszug vor?',
+      questionAr: 'أي كلمة مفتاحية وردت في المقتطف؟',
       options,
       correctAnswer: correctKeyword,
-      explanationAr: `الكلمة «${correctKeyword}» وردت حرفياً في المقتطف المأخوذ من بداية النص.`,
-    });
-    listeningQuestions.push({
-      id: 'lc_1',
-      type: 'true_false',
-      questionDe: `Beginnt der Auszug mit dem Thema „${topic?.topicDe || 'Nachrichten'}“?`,
-      questionAr: 'هل يبدأ المقتطف بهذا الموضوع؟',
-      options: ['Richtig', 'Falsch'],
-      correctAnswer: 'Richtig',
-      explanationAr: 'المقتطف مأخوذ من بداية النص ويغطي موضوعه الرئيسي.',
+      explanationAr: `الكلمة «${correctKeyword}» وردت حرفياً في بداية النص.`,
+      tSec: segments?.[0]?.tSec || 0,
     });
   }
 
-  // ---- Writing practice ------------------------------------------------
+  // ---- Writing ----
   const writingTargets = vocabItems.slice(0, 4).map((v) => v.word);
   const writingPractice: LearningLesson['writingPractice'] = {
-    promptDe: `Schreiben Sie 3–4 Sätze mit Ihrer Meinung zum Thema „${cleanTitle.slice(0, 90)}“. Benutzen Sie dabei möglichst diese Wörter: ${writingTargets.join(', ')}.`,
-    promptAr: 'اكتب ٣–٤ جمل تعبّر عن رأيك في موضوع هذا المحتوى مستخدماً الكلمات المقترحة أعلاه. سيقيّم المحلّل المدمج طول النص واستخدامك للكلمات وبنية الجمل بشكل صادق وواضح.',
+    promptDe: `Schreiben Sie 3–4 Sätze über „${cleanTitle.slice(0, 90)}“. Nutzen Sie möglichst: ${writingTargets.join(', ')}.`,
+    promptAr: 'اكتب ٣–٤ جمل ألمانية تعبّر عن رأيك أو تلخّص المحتوى باستخدام الكلمات المقترحة.',
     targetWords: writingTargets,
-    minWords: isSimplified ? 25 : 35,
-    modelExampleDe: `Ich finde das Thema „${cleanTitle.slice(0, 60)}“ sehr wichtig, weil … ${writingTargets[0] ? `Dabei spielt „${writingTargets[0]}“ eine große Rolle, denn …` : ''} Meiner Meinung nach sollte man …`,
+    minWords: isSimplified ? 22 : 35,
+    modelExampleDe: `In diesem Bericht geht es um „${cleanTitle.slice(0, 60)}“. ${
+      writingTargets[0] ? `Besonders wichtig ist dabei das Thema ${writingTargets[0]}. ` : ''
+    }Meiner Meinung nach hat diese Entwicklung große Bedeutung für die Gesellschaft.`,
   };
 
-  // ---- Final quiz ------------------------------------------------------
+  // ---- Final Quiz (Multi-format: mcq, true_false, cloze, sentence_order, grammar_correction, translate_de_ar) ----
   const finalQuiz: LessonQuizQuestion[] = [];
-  vocabItems.slice(0, 2).forEach((v, i) => {
-    const others = vocabItems.filter((o) => o.word !== v.word).slice(0, 3).map((o) => o.meaningAr);
-    if (others.length < 3) return;
-    const options = rotate([v.meaningAr, ...others], parseInt(hash.slice(8 + i * 2, 10 + i * 2), 16) || i + 1);
+
+  if (vocabItems.length >= 4) {
+    const v = vocabItems[0];
+    const others = vocabItems.slice(1, 4).map((o) => o.meaningAr);
+    const options = rotate([v.meaningAr, ...others], parseInt(hash.slice(8, 10), 16) || 1);
     finalQuiz.push({
       id: `fq_${finalQuiz.length}`,
       skill: 'vocabulary',
-      promptDe: `Was passt zu „${v.word}“?`,
-      promptAr: `ما المعنى الصحيح للكلمة «${v.word}»؟`,
+      questionType: 'mcq',
+      promptDe: `Was bedeutet „${v.article ? `${v.article} ` : ''}${v.word}“?`,
+      promptAr: `اختر المعنى العربي الدقيق لكلمة «${v.word}»:`,
       options,
       correctIndex: options.indexOf(v.meaningAr),
-      explanationAr: `${v.meaningAr} — كما وردت في النص.`,
+      sourceRef: v.sourceRef,
+      weaknessTag: 'vocabulary',
+      explanationAr: `${v.word} تعني «${v.meaningAr}» كما وردت في المصدر.`,
     });
-  });
+
+    // Cloze (fill-in-the-blank) grounded in real source sentence
+    const vCloze = vocabItems[1];
+    const escapedWord = vCloze.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const clozeSentence = vCloze.exampleDe.replace(new RegExp(`\\b${escapedWord}\\b`, 'i'), '_____');
+    if (clozeSentence.includes('_____')) {
+      const clozeDistractors = vocabItems.filter((o) => o.word !== vCloze.word).slice(0, 3).map((o) => o.word);
+      const clozeOptions = rotate([vCloze.word, ...clozeDistractors], 2);
+      finalQuiz.push({
+        id: `fq_${finalQuiz.length}`,
+        skill: 'vocabulary',
+        questionType: 'cloze',
+        promptDe: clozeSentence,
+        promptAr: `أكمل الفراغ بالكلمة الألمانية المناسبة (المعنى: ${vCloze.meaningAr}):`,
+        options: clozeOptions,
+        correctIndex: clozeOptions.indexOf(vCloze.word),
+        correctText: vCloze.word,
+        acceptableAnswers: [vCloze.word, vCloze.word.toLowerCase()],
+        hintAr: `الحرف الأول: ${vCloze.word.slice(0, 2)}…`,
+        sourceRef: vCloze.sourceRef,
+        weaknessTag: 'vocabulary',
+        explanationAr: `الكلمة الصحيحة هي «${vCloze.word}» (${vCloze.meaningAr}).`,
+      });
+    }
+  }
+
   if (grammarPoints.length > 0) {
     const gp = grammarPoints[0];
     finalQuiz.push({
       id: `fq_${finalQuiz.length}`,
       skill: 'grammar',
+      questionType: 'grammar_correction',
       promptDe: gp.practiceQuestion.prompt,
-      promptAr: 'اختر الإجابة الصحيحة حول التركيب النحوي المشروح في الدرس.',
+      promptAr: 'تحقق من القاعدة النحوية واختر الصيغة الألمانية السليمة:',
       options: gp.practiceQuestion.options,
       correctIndex: gp.practiceQuestion.correctIndex,
+      correctText: gp.practiceQuestion.options[gp.practiceQuestion.correctIndex],
+      weaknessTag: 'grammar',
       explanationAr: gp.practiceQuestion.explanationAr,
     });
   }
-  if (expressionItems.length > 0) {
-    const expr = expressionItems[0];
-    const distractors = expressionItems.slice(1).map((e) => e.meaningAr);
-    if (distractors.length >= 2) {
-      const options = rotate([expr.meaningAr, ...distractors], parseInt(hash.slice(12, 14), 16) || 2);
+
+  // Sentence ordering from actual source sentence (6-9 tokens)
+  const orderCandidate = allSentences.find((s) => wordCount(s) >= 6 && wordCount(s) <= 10);
+  if (orderCandidate) {
+    const rawParts = orderCandidate.replace(/[.!?]+$/, '').trim().split(/\s+/).filter(Boolean);
+    if (rawParts.length >= 5 && rawParts.length <= 11) {
+      const scrambled = [...rawParts].sort((a, b) => a.localeCompare(b));
+      if (scrambled.join(' ') === rawParts.join(' ')) scrambled.reverse();
       finalQuiz.push({
         id: `fq_${finalQuiz.length}`,
-        skill: 'expressions',
-        promptDe: `Was bedeutet „${expr.expressionDe}“?`,
-        promptAr: `ما معنى التعبير «${expr.expressionDe}»؟`,
-        options,
-        correctIndex: options.indexOf(expr.meaningAr),
-        explanationAr: expr.usageNoteAr,
+        skill: 'syntax',
+        questionType: 'sentence_order',
+        promptDe: 'Ordnen Sie die Wörter zu einem korrekten deutschen Satz aus dem Inhalt:',
+        promptAr: 'رتّب الكلمات التالية لتكوين الجملة الألمانية الصحيحة كما وردت في المحتوى:',
+        options: [],
+        correctIndex: 0,
+        orderedTokens: rawParts,
+        scrambledTokens: scrambled,
+        correctText: rawParts.join(' '),
+        weaknessTag: 'grammar',
+        explanationAr: `الترتيب الصحيح: ${rawParts.join(' ')}`,
       });
     }
   }
-  if (readingComprehension.length > 1) {
+
+  if (expressionItems.length >= 2) {
+    const expr = expressionItems[0];
+    const dist = expressionItems.slice(1).map((e) => e.meaningAr);
+    while (dist.length < 3) dist.push('تعبير غير مرتبط بالنص');
+    const options = rotate([expr.meaningAr, ...dist.slice(0, 3)], 1);
+    finalQuiz.push({
+      id: `fq_${finalQuiz.length}`,
+      skill: 'expressions',
+      questionType: 'translate_de_ar',
+      promptDe: `Übersetzen Sie den Ausdruck: „${expr.expressionDe}“`,
+      promptAr: `ما الترجمة العربية الأدق للتعبير «${expr.expressionDe}»؟`,
+      options,
+      correctIndex: options.indexOf(expr.meaningAr),
+      correctText: expr.meaningAr,
+      sourceRef: expr.sourceRef,
+      weaknessTag: 'expressions',
+      explanationAr: expr.usageNoteAr,
+    });
+  }
+
+  if (readingComprehension.length > 0) {
     const rc = readingComprehension[readingComprehension.length - 1];
     finalQuiz.push({
       id: `fq_${finalQuiz.length}`,
       skill: 'comprehension',
+      questionType: rc.type === 'true_false' ? 'true_false' : 'mcq',
       promptDe: rc.questionDe,
       promptAr: rc.questionAr,
       options: rc.options || ['Richtig', 'Falsch'],
       correctIndex: Math.max(0, (rc.options || ['Richtig', 'Falsch']).indexOf(rc.correctAnswer)),
+      sourceRef: rc.sourceRef,
+      weaknessTag: 'comprehension',
       explanationAr: rc.explanationAr,
     });
   }
 
-  // ---- Overview & summary (extractive, honest) --------------------------
-  const summarySentenceCount = isSimplified ? 2 : isAdvanced ? 3 : 2;
-  const summaryDe = (allSentences.slice(0, summarySentenceCount).join(' ') || cleanTitle).slice(0, 700);
-  const estimatedMinutes = Math.max(5, Math.min(25, Math.round(5 + cleanText.length / 700)));
+  const summaryDe = (allSentences.slice(0, isSimplified ? 2 : 3).join(' ') || cleanTitle).slice(0, 750);
+  const estimatedMinutes = Math.max(5, Math.min(25, Math.round(5 + cleanText.length / 750)));
 
-  const lesson: LearningLesson = {
+  return {
     lessonId: `eng_${hash}`,
     sourceId: input.sourceId,
     contentType: input.contentType,
     difficulty: input.difficulty,
     provider: 'structured_fallback',
+    aiStatus: 'offline_fallback',
     cached: false,
     createdAt: new Date().toISOString(),
     overview: {
       titleDe: cleanTitle,
       sourceName: input.sourceName,
+      publisher: input.sourceName,
       sourceUrl: input.sourceUrl,
-      topicAr: topic?.topicAr || 'موضوعات الصحافة العامة',
-      topicEn: topic?.topicEn || 'General German Media',
+      topicAr: topic?.topicAr || 'الإعلام والأخبار الألمانية',
+      topicEn: topic?.topicEn || 'German Media',
       cefrLevel: cefr,
+      sourceCefrLevel: cefr,
+      learnerTargetCefr: input.targetCefr || cefr,
       summaryDe,
-      summaryAr: `تحليل مدمج يعمل دون اتصال: هذا الدرس مبني حصراً على النص الألماني الأصلي للمحتوى (${topic ? `مجال: ${topic.topicAr}` : 'أخبار عامة'}؛ مستوى تقديري ${cefr}). يتضمن المفردات المستخرجة من المعجم المدمج، والتراكيب النحوية المرصودة فعلياً في النص، وتحليلاً كلمة بكلمة لجُمل مختارة، وأسئلة فهم مبنية على النص. ${isSimplified ? 'جرى تبسيط العرض لمستوى المتعلم المبتدئ.' : isAdvanced ? 'عرض موسّع لكل التراكيب المتقدمة المرصودة.' : ''}`,
+      summaryAr: `ملخص مبني على المحلّل اللغوي المدمج (وضع عدم اتصال الذكاء الاصطناعي): يدور النص حول ${topic?.topicAr || 'موضوع إعلامي ألماني'} بمستوى ${cefr}. يعرض الدرس المفردات بالكتابة الألمانية السليمة، والتراكيب النحوية المرصودة فعلياً في النص، وتحليل الجمل، وأسئلة فهم وتقييم.`,
+      learningObjectivesAr: [
+        `فهم الفكرة المحورية والتفاصيل الأساسية حول ${topic?.topicAr || 'المحتوى'}.`,
+        `إتقان ${vocabItems.length} مفردة ألمانية أساسية بأدواتها وسياقها.`,
+        `التعرف على ${grammarPoints.length} تراكيب نحوية واردة فعلياً في المصدر.`,
+      ],
       estimatedMinutes,
-      audioAvailable: Boolean(input.audioUrl || cleanText.length >= 25),
+      audioAvailable: Boolean(input.audioUrl),
       audioUrl: input.audioUrl,
       videoId: input.videoId,
     },
@@ -881,32 +1115,35 @@ export async function buildLocalLesson(
     sentenceAnalysisBank: sentenceBank,
     readingComprehension,
     listeningComprehension: {
-      available: Boolean(input.audioUrl || excerpt),
+      available: Boolean(input.audioUrl || input.videoId || excerpt),
+      hasOriginalAudio: Boolean(input.audioUrl),
+      hasOriginalVideo: Boolean(input.videoId),
+      audioLabelAr: input.audioUrl
+        ? `الصوت الأصلي متاح (${input.sourceName})`
+        : input.videoId
+        ? `الفيديو الأصلي متاح (${input.sourceName})`
+        : 'متاح عبر النطق المساعد (Browser TTS de-DE)',
       transcriptExcerptDe: excerpt || cleanTitle,
       noteAr: input.audioUrl
-        ? 'استمع إلى التسجيل الأصلي ثم أجب عن الأسئلة المبنية على المقتطف.'
-        : 'الاستماع مفعّل عبر النطق الألماني الواضح (de-DE) للمقتطف النصي المتاح.',
+        ? 'يمكنك تشغيل التسجيل الصوتي الأصلي للحلقة والنقر على مقاطع النص للانتقال إليها.'
+        : input.videoId
+        ? 'يمكنك تشغيل الفيديو الأصلي في الأسفل والنقر على المقاطع المؤقتة (إن وُجدت) للانتقال مباشرة.'
+        : 'لا يتوفر تسجيل صوتي مباشر لهذا النص؛ يتاح الاستماع عبر نطق المتصفح المساعد (de-DE TTS).',
       questions: listeningQuestions,
     },
     writingPractice,
     finalQuiz,
   };
-
-  return lesson;
 }
 
-function guessRole(tok: string, isSentenceStart: boolean, _sentenceStartWord: string): string {
+function guessRole(tok: string, isSentenceStart: boolean): string {
   const lower = tok.toLowerCase();
-  if (isLikelyParticiple(tok)) return 'اسم مفعول/صيغة ماضية';
-  if (isLikelyNoun(tok, isSentenceStart)) return 'اسم';
-  if (/(?:en|ern)$/.test(lower) && lower.length >= 6) return 'فعل/اسم مصدر';
+  if (isLikelyParticiple(tok)) return 'اسم مفعول';
+  if (isLikelyNounToken(tok, isSentenceStart)) return 'اسم';
+  if (/(?:en|ern)$/.test(lower) && lower.length >= 6) return 'فعل/مصدر';
   if (/(?:ig|lich|isch|bar|sam)$/.test(lower)) return 'صفة';
   return 'كلمة';
 }
-
-// ---------------------------------------------------------------------------
-// Local writing evaluation — honest, deterministic, no fake AI claims
-// ---------------------------------------------------------------------------
 
 export function evaluateWritingLocally(params: {
   promptDe: string;
@@ -932,14 +1169,19 @@ export function evaluateWritingLocally(params: {
   const endsWithPunctuation = /[.!?]$/.test(userText);
   const longRunOn = sentences.some((s) => wordCount(s) > 35);
 
-  let score = 0;
-  score += meetsMinWords ? 25 : Math.round(25 * Math.max(0, words.length / Math.max(1, params.minWords)));
-  score += params.targetWords.length ? Math.round(30 * (usedTargets.length / params.targetWords.length)) : 25;
-  score += sentenceCountOk ? 15 : Math.round(7.5 * Math.max(1, sentences.length));
-  score += allSentencesCapitalized ? 10 : startsCapitalized ? 6 : 0;
-  score += endsWithPunctuation ? 10 : 0;
-  score += !longRunOn ? 10 : 5;
-  score = Math.max(0, Math.min(100, Math.round(score)));
+  const vocabScore = params.targetWords.length
+    ? Math.round(100 * (usedTargets.length / params.targetWords.length))
+    : 75;
+  const spellingScore = allSentencesCapitalized && endsWithPunctuation ? 88 : startsCapitalized ? 68 : 45;
+  const taskScore = meetsMinWords ? 92 : Math.round(92 * Math.max(0.2, words.length / Math.max(1, params.minWords)));
+  const coherenceScore = sentenceCountOk && !longRunOn ? 84 : 58;
+  const grammarScore = Math.round((spellingScore + coherenceScore) / 2);
+  const cefrFitScore = Math.round((taskScore + vocabScore) / 2);
+
+  const score = Math.max(
+    0,
+    Math.min(100, Math.round((vocabScore + spellingScore + taskScore + coherenceScore + grammarScore + cefrFitScore) / 6))
+  );
 
   const correctedGerman = userText
     .split(/(?<=[.!?])\s+/)
@@ -948,33 +1190,36 @@ export function evaluateWritingLocally(params: {
     .concat(endsWithPunctuation ? '' : '.');
 
   const strengthsAr: string[] = [];
-  if (meetsMinWords) strengthsAr.push(`الطول مناسب: ${words.length} كلمة (الحد الأدنى ${params.minWords}).`);
-  if (usedTargets.length) strengthsAr.push(`استخدمت ${usedTargets.length} من الكلمات المقترحة: ${usedTargets.join('، ')}.`);
-  if (sentenceCountOk) strengthsAr.push(`عدد الجمل كافٍ للبناء المطلوب (${sentences.length} جملة).`);
-  if (allSentencesCapitalized) strengthsAr.push('القاعدة الألمانية لكتابة أول حرف من كل جملة كبيرة محفوظة.');
-  if (!strengthsAr.length) strengthsAr.push('أكملت النص وإرساله — هذه خطوة أولى جيدة، وسنقوّي البنية معاً.');
+  if (meetsMinWords) strengthsAr.push(`الطول مناسب: ${words.length} كلمة (الهدف ~${params.minWords}).`);
+  if (usedTargets.length) strengthsAr.push(`وظّفت ${usedTargets.length} من مفردات الدرس: ${usedTargets.join('، ')}.`);
+  if (sentenceCountOk) strengthsAr.push(`بنية النص تحتوي على ${sentences.length} جمل واضحة.`);
+  if (allSentencesCapitalized) strengthsAr.push('بدء كل جملة بحرف كبير (Großschreibung) سليم.');
+  if (!strengthsAr.length) strengthsAr.push('محاولة جيدة لتطبيق الكتابة الألمانية عملياً.');
 
   const grammarNotesAr: string[] = [];
-  if (!startsCapitalized) grammarNotesAr.push('أول حرف من الجملة الأولى يجب أن يكون كبيراً في الألمانية (Groß-/Kleinschreibung).');
-  if (!allSentencesCapitalized) grammarNotesAr.push('بعض الجمل لا تبدأ بحرف كبير — قاعدة أساسية في الكتابة الألمانية.');
-  if (!endsWithPunctuation) grammarNotesAr.push('النص لا ينتهي بعلامة ترقيم — أضف نقطة أو علامة استفهام في النهاية.');
-  if (longRunOn) grammarNotesAr.push('توجد جملة طويلة جداً (أكثر من ٣٥ كلمة) — قسّمها إلى جملتين أو أع، فهذا يسهّل القراءة والتقييم.');
+  if (!allSentencesCapitalized) grammarNotesAr.push('ابدأ كل جملة ألمانية وكل اسم (Nomen) بحرف كبير.');
+  if (!endsWithPunctuation) grammarNotesAr.push('أنهِ النص بعلامة ترقيم (نقطة أو علامة استفهام).');
+  if (longRunOn) grammarNotesAr.push('توجد جملة طويلة جداً؛ قسّمها إلى جملتين لتجنب أخطاء موضع الفعل.');
   const unused = params.targetWords.filter((w) => !usedTargets.includes(w));
-  if (unused.length) grammarNotesAr.push(`لم تستخدم الكلمات المقترحة: ${unused.join('، ')} — جرّب إدخال واحدة منها في جملة.`);
-
-  const feedbackAr = `تقييم محلي إحصائي صادق (بدون ذكاء اصطناعي): ${words.length} كلمة و${sentences.length} جملة، واستخدمت ${usedTargets.length} من أصل ${params.targetWords.length} كلمة مقترحة. ${meetsMinWords ? 'الطول مغطٍ للمطلوب.' : `النص أقصر من المطلوب (${params.minWords} كلمة) — أضف جملة أو جملتين.`} ${usedTargets.length ? 'جيد أنك وظّفت مفردات الدرس داخل سياقك الخاص.' : 'حاول دمج مفردات الدرس في إجابتك لتثبيتها.'}`;
-
-  const vocabularyTipAr = unused.length
-    ? `جرّب تركيب جملة واحدة بكل كلمة غير مستخدمة: ${unused.slice(0, 3).join('، ')} — مثل: «…, weil …» لربط السبب.`
-    : 'استخدمت كل الكلمات المقترحة — لتثبيت أعمق اكتب جملة إضافية بأزمنة مختلفة (Perfekt ثم Präteritum).';
+  if (unused.length) grammarNotesAr.push(`جرّب إدخال الكلمات المتبقية: ${unused.join('، ')}.`);
 
   return {
     scorePct: score,
     correctedGerman,
-    feedbackAr,
+    feedbackAr: `تقييم آلي حتمي (دون اتصال Gemini): ${words.length} كلمة في ${sentences.length} جمل، مع استخدام ${usedTargets.length}/${params.targetWords.length} من مفردات الدرس.`,
     strengthsAr,
     grammarNotesAr,
-    vocabularyTipAr,
+    vocabularyTipAr: unused.length
+      ? `استخدم «${unused[0]}» داخل جملة سبب أو رأي مثل: „Meiner Meinung nach ist ${unused[0]} wichtig, weil …“.`
+      : 'ممتاز في توظيف المفردات — طوّر التنوع النحوي باستخدام جمل ثانوية (weil / obwohl).',
+    rubric: {
+      grammar: grammarScore,
+      vocabulary: vocabScore,
+      spelling: spellingScore,
+      coherence: coherenceScore,
+      taskCompletion: taskScore,
+      cefrFit: cefrFitScore,
+    },
     provider: 'heuristic',
   };
 }

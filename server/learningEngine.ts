@@ -2,14 +2,22 @@ import crypto from 'crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { lookupGermanDictionary } from './dictionary.js';
 import { buildLocalLesson, evaluateWritingLocally } from './localLessonEngine.js';
-import { enrichLearningContent } from './transcripts.js';
+import { extractAuthenticContent } from './transcripts.js';
 import type {
   CEFRLevel,
+  ExtractionReport,
+  ExtractionStatus,
+  FinalQuizQuestionType,
   LearningContentInput,
   LearningDifficulty,
+  LearningJobStage,
   LearningLesson,
+  LessonComprehensionQuestion,
+  LessonGrammarPoint,
+  LessonQuizQuestion,
   LessonVocabularyItem,
   SentenceAnalysisResult,
+  TranscriptSegment,
   WordCategory,
   WritingEvaluationResult,
 } from '../src/types/media.js';
@@ -18,20 +26,37 @@ const LESSON_CACHE = new Map<string, LearningLesson>();
 const SENTENCE_CACHE = new Map<string, SentenceAnalysisResult>();
 const RATE_LIMIT_BUCKETS = new Map<string, { count: number; windowStart: number }>();
 
-// Gemini model is env-configurable so the deployment can switch/upgrade the
-// model without a code change (falls back to the original default).
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+export const GEMINI_TEXT_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+export const GEMINI_TRANSCRIPTION_MODEL = 'gemini-3.5-transcribe';
+
+export type GeminiErrorReason = 'api_key_missing' | 'quota_exceeded' | 'timeout' | 'model_error';
 
 const ENGINE_TELEMETRY = {
   totalLessonsGenerated: 0,
   aiRequestsCount: 0,
   aiCacheHitsCount: 0,
   aiErrorsCount: 0,
+  quotaExceededCount: 0,
   lastGeminiError: '',
+  lastErrorReason: '' as '' | GeminiErrorReason,
 };
 
 export function getLearningEngineTelemetry() {
   return { ...ENGINE_TELEMETRY };
+}
+
+export function isGeminiConfigured(): boolean {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+}
+
+export function getLearningEngineStatus() {
+  return {
+    geminiConfigured: isGeminiConfigured(),
+    textModel: GEMINI_TEXT_MODEL,
+    transcriptionModel: GEMINI_TRANSCRIPTION_MODEL,
+    telemetry: getLearningEngineTelemetry(),
+  };
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -47,7 +72,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function checkRateLimit(bucketKey: string, limit = 30, windowMs = 10 * 60 * 1000): boolean {
+function checkRateLimit(bucketKey: string, limit = 35, windowMs = 10 * 60 * 1000): boolean {
   const now = Date.now();
   const prev = RATE_LIMIT_BUCKETS.get(bucketKey);
   if (!prev || now - prev.windowStart > windowMs) {
@@ -59,8 +84,16 @@ function checkRateLimit(bucketKey: string, limit = 30, windowMs = 10 * 60 * 1000
   return true;
 }
 
-function makeContentHash(input: LearningContentInput): string {
-  const normalized = `${input.sourceId}|${input.contentType}|${input.difficulty}|${input.targetCefr || ''}|${input.title.trim()}|${input.text.trim().slice(0, 1800)}`;
+export function makeContentHash(input: LearningContentInput): string {
+  const normalized = [
+    input.sourceId,
+    input.contentType,
+    input.difficulty,
+    input.targetCefr || '',
+    (input.learnerWeaknesses || []).slice(0, 3).join(','),
+    input.title.trim(),
+    input.text.trim().slice(0, 1800),
+  ].join('|');
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
 
@@ -74,6 +107,53 @@ function normalizeWordCategory(val: unknown): WordCategory {
   const s = String(val || '').trim().toLowerCase();
   if (s === 'noun' || s === 'verb' || s === 'adjective' || s === 'expression') return s;
   return 'other';
+}
+
+function normalizeQuizType(val: unknown): FinalQuizQuestionType {
+  const s = String(val || '').trim().toLowerCase();
+  if (
+    s === 'mcq' ||
+    s === 'true_false' ||
+    s === 'cloze' ||
+    s === 'translate_de_ar' ||
+    s === 'translate_ar_de' ||
+    s === 'sentence_order' ||
+    s === 'grammar_correction' ||
+    s === 'short_answer'
+  ) {
+    return s;
+  }
+  return 'mcq';
+}
+
+function formatGermanNounCasing(word: string, cat: WordCategory, article?: string): string {
+  const trimmed = word.trim();
+  if (!trimmed) return trimmed;
+  if (cat === 'noun' || (article && /^(der|die|das)$/i.test(article.trim()))) {
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  }
+  return trimmed;
+}
+
+function deterministicScramble(tokens: string[]): string[] {
+  if (tokens.length <= 1) return [...tokens];
+  const copy = [...tokens];
+  // Rotate and swap deterministically so order differs from original
+  const mid = Math.floor(copy.length / 2);
+  const rotated = [...copy.slice(mid), ...copy.slice(0, mid)].reverse();
+  if (rotated.join(' ') === tokens.join(' ') && rotated.length >= 2) {
+    const tmp = rotated[0];
+    rotated[0] = rotated[1];
+    rotated[1] = tmp;
+  }
+  return rotated;
+}
+
+function formatDurationLabel(seconds?: number): string | undefined {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, '0')} min`;
 }
 
 function extractCandidateSentences(title: string, text: string): string[] {
@@ -90,7 +170,7 @@ function extractCandidateSentences(title: string, text: string): string[] {
       seen.add(k);
       out.push(s);
     }
-    if (out.length >= 8) break;
+    if (out.length >= 10) break;
   }
   return out;
 }
@@ -105,139 +185,396 @@ function difficultyInstruction(diff: LearningDifficulty, targetCefr?: CEFRLevel)
   return `Keep the original source difficulty and natural journalism/media register (${targetCefr || 'B1'}), explaining nuances clearly for Arabic-speaking learners.`;
 }
 
-// Thrown when the Gemini client is not configured — caught by the caller to
-// fall back to the deterministic local lesson engine instead of failing.
-class GeminiUnavailableError extends Error {
+function chunkSourceText(text: string, maxChunkChars = 4800, maxChunks = 4): string[] {
+  const clean = text.trim();
+  if (!clean) return [''];
+  if (clean.length <= maxChunkChars) return [clean];
+
+  const paragraphs = clean.split(/\n+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+
+  const pushChunk = (c: string) => {
+    const trimmed = c.trim();
+    if (trimmed) chunks.push(trimmed);
+  };
+
+  for (const p of paragraphs) {
+    if (current.length + p.length + 1 <= maxChunkChars) {
+      current = current ? `${current}\n${p}` : p;
+      continue;
+    }
+    if (current) {
+      pushChunk(current);
+      current = '';
+      if (chunks.length >= maxChunks) break;
+    }
+    if (p.length <= maxChunkChars) {
+      current = p;
+    } else {
+      const sentences = p.split(/(?<=[.!?])\s+/);
+      for (const s of sentences) {
+        if (current.length + s.length + 1 <= maxChunkChars) {
+          current = current ? `${current} ${s}` : s;
+        } else {
+          if (current) pushChunk(current);
+          current = s.slice(0, maxChunkChars);
+          if (chunks.length >= maxChunks) break;
+        }
+      }
+    }
+    if (chunks.length >= maxChunks) break;
+  }
+
+  if (current && chunks.length < maxChunks) {
+    pushChunk(current);
+  }
+
+  return chunks.length ? chunks : [clean.slice(0, maxChunkChars)];
+}
+
+export class JobCancelledError extends Error {
   constructor() {
-    super('GEMINI_API_KEY غير مضبوط على الخادم');
-    this.name = 'GeminiUnavailableError';
+    super('تم إيقاف إنشاء الدرس بناءً على طلب المتعلّم.');
+    this.name = 'JobCancelledError';
   }
 }
 
-export async function generateLearningLesson(
-  input: LearningContentInput,
-  rateKey: string
-): Promise<{ ok: true; lesson: LearningLesson } | { ok: false; status: number; error: string }> {
-  const cleanTitle = (input.title || '').trim().slice(0, 260);
-  const cleanText = (input.text || '').trim().slice(0, 5000);
-  const combinedText = `${cleanTitle}\n${cleanText}`.trim();
-
-  if (combinedText.length < 20 || !/[a-zA-ZäöüÄÖÜß]{3,}/.test(combinedText)) {
-    return {
-      ok: false,
-      status: 400,
-      error:
-        'لا يتوفر نص ألماني أو وصف كافٍ لهذا المحتوى لتحويله إلى درس متكامل (قد يفتقر الفيديو أو البودكاست إلى نص تفريغي أو وصف مفصّل).',
-    };
+class GeminiUnavailableError extends Error {
+  reason: GeminiErrorReason;
+  constructor(reason: GeminiErrorReason, message: string) {
+    super(message);
+    this.name = 'GeminiUnavailableError';
+    this.reason = reason;
   }
+}
 
-  const hash = makeContentHash(input);
-  const cached = LESSON_CACHE.get(hash);
-  if (cached) {
-    ENGINE_TELEMETRY.aiCacheHitsCount += 1;
-    return { ok: true, lesson: { ...cached, cached: true } };
+function classifyGeminiError(err: unknown): GeminiErrorReason {
+  if (err instanceof GeminiUnavailableError) return err.reason;
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  if (
+    msg.includes('429') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit')
+  ) {
+    return 'quota_exceeded';
   }
-
-  if (!checkRateLimit(`lesson:${rateKey}`, 25)) {
-    return {
-      ok: false,
-      status: 429,
-      error: 'تم بلوغ الحد المؤقت لإنشاء الدروس الذكية. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
-    };
+  if (msg.includes('timeout') || msg.includes('timed out') || msg.includes('aborted')) {
+    return 'timeout';
   }
+  return 'model_error';
+}
 
-  const ai = getGeminiClient();
+function buildHonestFallbackNoteAr(reason: GeminiErrorReason): string {
+  switch (reason) {
+    case 'api_key_missing':
+      return 'وضع عدم الاتصال (محلّل لغوي مدمج): مفتاح GEMINI_API_KEY غير مفعّل على الخادم؛ هذا الدرس مولّد حتمياً من النص الحقيقي للمصدر دون استخدام نموذج Gemini.';
+    case 'quota_exceeded':
+      return 'وضع عدم الاتصال المؤقت (HTTP 429 — نفاد حصة Gemini API): تم تجاوز حصة الطلبات في الخادم؛ بُني هذا الدرس بالمحلّل اللغوي المدمج انطلاقاً من النص الحقيقي للمصدر فقط.';
+    case 'timeout':
+      return 'وضع عدم الاتصال المؤقت: انتهت مهلة الاتصال بنموذج Gemini؛ بُني هذا الدرس بالمحلّل اللغوي المدمج انطلاقاً من النص الحقيقي للمصدر فقط.';
+    default:
+      return 'وضع عدم الاتصال المؤقت: تعذر إكمال التحليل عبر Gemini في هذه المحاولة؛ بُني هذا الدرس بالمحلّل اللغوي المدمج انطلاقاً من النص الحقيقي للمصدر فقط.';
+  }
+}
 
-  // إثراء المحتوى الحقيقي: جلب النص الفعلي للمصدر (المقال الكامل من صفحة الناشر /
-  // تفريغ التعليقات / النص الرسمي الكامل للخبر / تفريغ صوتي عبر Gemini) قبل بناء
-  // الدرس — أي فشل يعيد بهدوء المسار الشفاف القديم (العنوان + الوصف).
-  const enrichment = await enrichLearningContent({
-    contentType: input.contentType,
-    title: cleanTitle,
-    currentText: cleanText,
-    sourceUrl: input.sourceUrl,
-    videoId: input.videoId,
-    audioUrl: input.audioUrl,
-    sourceName: input.sourceName,
-    ai,
-    model: GEMINI_MODEL,
+async function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new JobCancelledError();
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(t);
+        reject(new JobCancelledError());
+      },
+      { once: true }
+    );
   });
-  const effectiveText = (enrichment?.textDe || cleanText).slice(0, 9000);
+}
 
-  const isSparseSource = effectiveText.length < 140;
-  const isAudioVideoWithoutTranscript =
-    (input.contentType === 'video' || input.contentType === 'podcast' || input.contentType === 'documentary') &&
-    effectiveText.length < 240;
+async function withGeminiCall<T>(
+  fn: () => Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  const maxAttempts = 2;
+  let lastErr: unknown;
 
-  const sourceLimitationNoteAr = isAudioVideoWithoutTranscript
-    ? 'ملاحظة شفافية المصدر: يعتمد هذا الدرس على العنوان والوصف الرسمي المتاح من الناشر لأن النص التفريغي الكامل (Transcript) غير متاح برمجياً.'
-    : isSparseSource
-    ? 'ملاحظة: يعتمد هذا الدرس على المقتطف المتاح من المصدر الرسمي فقط.'
-    : undefined;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal?.aborted) throw new JobCancelledError();
+    ENGINE_TELEMETRY.aiRequestsCount += 1;
+    try {
+      const result = await Promise.race([
+        fn(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Gemini request timed out after ${timeoutMs}ms`)), timeoutMs)
+        ),
+        ...(signal
+          ? [
+              new Promise<never>((_, reject) => {
+                if (signal.aborted) reject(new JobCancelledError());
+                else signal.addEventListener('abort', () => reject(new JobCancelledError()), { once: true });
+              }),
+            ]
+          : []),
+      ]);
+      return result;
+    } catch (err) {
+      if (err instanceof JobCancelledError) throw err;
+      lastErr = err;
+      const reason = classifyGeminiError(err);
+      ENGINE_TELEMETRY.aiErrorsCount += 1;
+      ENGINE_TELEMETRY.lastErrorReason = reason;
+      ENGINE_TELEMETRY.lastGeminiError = (err instanceof Error ? err.message : String(err)).slice(0, 320);
 
-  const sourceLimitationNoteEn = isAudioVideoWithoutTranscript
-    ? 'Source transparency: this lesson is grounded in the official title and publisher description because a full spoken transcript is not exposed.'
-    : isSparseSource
-    ? 'Note: this lesson is grounded strictly in the available publisher excerpt.'
-    : undefined;
+      if (reason === 'quota_exceeded') {
+        ENGINE_TELEMETRY.quotaExceededCount += 1;
+        // Quota exhausted ("exceeded your current quota") will not recover in 1s — fail fast so fallback serves cleanly
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        if (msg.includes('current quota') || msg.includes('plan and billing') || attempt >= maxAttempts) {
+          throw new GeminiUnavailableError('quota_exceeded', ENGINE_TELEMETRY.lastGeminiError);
+        }
+        await sleepMs(1800, signal);
+        continue;
+      }
 
-  // مؤشر التغطية الصادق: هل بُني الدرس على المحتوى الفعلي الكامل أم على المتاح فقط؟
-  const coverage: LearningLesson['coverage'] = enrichment ? 'full' : 'partial';
-  const coverageNoteAr = enrichment ? enrichment.sourceKindAr : sourceLimitationNoteAr;
+      if (attempt < maxAttempts) {
+        await sleepMs(900 * attempt, signal);
+      }
+    }
+  }
 
-  const prompt = `You are DeutschFlow Learning Engine, an expert German-to-Arabic & English pedagogical designer.
-Transform ONLY the provided real German source content into a structured interactive German lesson.
+  throw new GeminiUnavailableError(
+    classifyGeminiError(lastErr),
+    lastErr instanceof Error ? lastErr.message : String(lastErr)
+  );
+}
 
-CRITICAL GROUNDING RULES:
-- Base EVERY summary, vocabulary item, grammar structure, expression, sentence breakdown, and comprehension question strictly on the supplied source title and text.
-- NEVER invent quotes, facts, statistics, or spoken transcript lines that are not in the supplied text.
-- ${difficultyInstruction(input.difficulty, input.targetCefr)}
-- If the source text is only a title and brief description, keep the lesson focused on those authentic German expressions and structures without fabricating extra story details.
-- Output crisp, natural Arabic pedagogical explanations (and concise English labels where requested).
+interface Stage1Understanding {
+  topicAr: string;
+  topicEn: string;
+  sourceCefrLevel: CEFRLevel;
+  summaryDe: string;
+  summaryAr: string;
+  learningObjectivesAr: string[];
+  personalizationNoteAr: string;
+  keyClaims: string[];
+  estimatedMinutes: number;
+}
 
-SOURCE METADATA:
+interface Stage23Linguistic {
+  importantVocabulary: LessonVocabularyItem[];
+  grammarInContext: LessonGrammarPoint[];
+  importantExpressions: Array<{
+    expressionDe: string;
+    register: 'formal' | 'informal' | 'idiomatic' | 'collocation';
+    meaningAr: string;
+    usageNoteAr: string;
+    exampleDe: string;
+    exampleAr?: string;
+    origin?: 'source' | 'ai_supplementary';
+    sourceRef?: string;
+  }>;
+  sentenceAnalysisBank: Array<{
+    sentenceDe: string;
+    translationAr: string;
+    grammarNoteAr: string;
+    verbIdentified: string;
+    caseAnalysisAr: string;
+    wordOrderNoteAr: string;
+    sourceRef?: string;
+    wordByWord: Array<{ token: string; lemma: string; role: string; meaningAr: string }>;
+  }>;
+}
+
+interface Stage45Assessment {
+  readingComprehension: LessonComprehensionQuestion[];
+  listeningComprehension: {
+    transcriptExcerptDe: string;
+    noteAr: string;
+    questions: LessonComprehensionQuestion[];
+  };
+  writingPractice: {
+    promptDe: string;
+    promptAr: string;
+    targetWords: string[];
+    minWords: number;
+    modelExampleDe: string;
+  };
+  finalQuiz: LessonQuizQuestion[];
+}
+
+async function runStage1Understanding(params: {
+  ai: GoogleGenAI;
+  input: LearningContentInput;
+  cleanTitle: string;
+  effectiveText: string;
+  extractionReport: ExtractionReport;
+  signal?: AbortSignal;
+}): Promise<Stage1Understanding> {
+  const { ai, input, cleanTitle, effectiveText, extractionReport, signal } = params;
+  const chunks = chunkSourceText(effectiveText, 4800, 4);
+  let rollingContext = '';
+
+  if (chunks.length > 1) {
+    for (let i = 0; i < chunks.length - 1; i++) {
+      if (signal?.aborted) throw new JobCancelledError();
+      const resp = await withGeminiCall(
+        () =>
+          ai.models.generateContent({
+            model: GEMINI_TEXT_MODEL,
+            contents: `Summarize the German key facts and entities from segment ${i + 1}/${chunks.length} concisely so the next segment preserves context.
+Title: ${cleanTitle}
+Prior summary: ${rollingContext || '(start)'}
+Segment ${i + 1}:
+${chunks[i]}`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  rollingSummaryDe: { type: Type.STRING },
+                  keyFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['rollingSummaryDe', 'keyFacts'],
+              },
+            },
+          }),
+        22000,
+        signal
+      );
+      const parsed = JSON.parse(resp.text?.trim() || '{}') as {
+        rollingSummaryDe?: string;
+        keyFacts?: string[];
+      };
+      rollingContext = [rollingContext, parsed.rollingSummaryDe, ...(parsed.keyFacts || [])]
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 1800);
+    }
+  }
+
+  const finalChunk = chunks[chunks.length - 1];
+  const learnerLevel = input.targetCefr || 'B1';
+  const weaknessList = (input.learnerWeaknesses || []).slice(0, 5).join(', ') || 'none recorded';
+
+  const resp = await withGeminiCall(
+    () =>
+      ai.models.generateContent({
+        model: GEMINI_TEXT_MODEL,
+        contents: `You are DeutschFlow Stage 1 (Source Understanding & Personalization).
+Analyze ONLY the real German source content below. Never invent facts not in the source.
+${difficultyInstruction(input.difficulty, learnerLevel)}
+
+SOURCE INFO:
 - Content Type: ${input.contentType}
 - Source Name: ${input.sourceName}
+- Extraction Status: ${extractionReport.status} (${extractionReport.coveragePct}% coverage)
 - Title: ${cleanTitle}
-- Available Text:
-${effectiveText || cleanTitle}
+- Learner Target CEFR: ${learnerLevel}
+- Learner Weaknesses: ${weaknessList}
+${rollingContext ? `- Prior Chunks Context: ${rollingContext}` : ''}
+- Source Text:
+${finalChunk || cleanTitle}
 
-Produce JSON matching the schema with:
-1. overview: topicAr, topicEn, cefrLevel (A1..C2), summaryDe (faithful German summary adapted to requested difficulty), summaryAr (clear Arabic explanation), estimatedMinutes (integer 5..25).
-2. importantVocabulary: 6 to 8 real German words directly from or central to this text, with lemma, article (der/die/das/die (Pl.) or empty string), plural, wordCategory (noun/verb/adjective/expression/other), meaningAr, meaningEn, phoneticHint, exampleDe, exampleAr, cefrLevel, contextualMeaningAr.
-3. grammarInContext: 2 to 3 grammar structures genuinely appearing in this text, each with titleDe, titleAr, explanationAr, structureFormula, reasonUsedAr, examples (2 pairs of de/ar), and a practiceQuestion (prompt, 4 options, correctIndex 0..3, explanationAr).
-4. importantExpressions: 3 to 4 idiomatic phrases, collocations, or formal/informal expressions relevant to the text.
-5. sentenceAnalysisBank: 3 to 5 actual sentences from the source text, with translationAr, grammarNoteAr, verbIdentified, caseAnalysisAr, wordOrderNoteAr, and wordByWord array (token, lemma, role, meaningAr).
-6. readingComprehension: 3 questions (2 mcq with 4 options + 1 true_false with options ["Richtig","Falsch"]), correctAnswer matching exact option string, explanationAr.
-7. listeningComprehension: short transcriptExcerptDe (strictly from the supplied text, never fabricated!), noteAr, and 2 comprehension questions.
-8. writingPractice: promptDe, promptAr, targetWords (3-5 words from importantVocabulary), minWords (integer 25..60), modelExampleDe.
-9. finalQuiz: 5 mixed review questions covering vocabulary, grammar, comprehension, and expressions.`;
-
-  ENGINE_TELEMETRY.aiRequestsCount += 1;
-
-  try {
-    if (!ai) throw new GeminiUnavailableError();
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
+Return JSON with:
+- topicAr, topicEn
+- sourceCefrLevel (A1..C2 estimate of the authentic source)
+- summaryDe (faithful German summary adapted to requested difficulty)
+- summaryAr (natural Arabic summary grounded strictly in the source)
+- learningObjectivesAr (3 crisp Arabic learning goals)
+- personalizationNoteAr (1 concise Arabic sentence explaining how this lesson adapts to ${learnerLevel} and weaknesses: ${weaknessList})
+- keyClaims (3-5 key facts/claims directly from the source)
+- estimatedMinutes (integer 5..25)`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              overview: {
-                type: Type.OBJECT,
-                properties: {
-                  topicAr: { type: Type.STRING },
-                  topicEn: { type: Type.STRING },
-                  cefrLevel: { type: Type.STRING },
-                  summaryDe: { type: Type.STRING },
-                  summaryAr: { type: Type.STRING },
-                  estimatedMinutes: { type: Type.INTEGER },
-                },
-                required: ['topicAr', 'topicEn', 'cefrLevel', 'summaryDe', 'summaryAr', 'estimatedMinutes'],
-              },
+              topicAr: { type: Type.STRING },
+              topicEn: { type: Type.STRING },
+              sourceCefrLevel: { type: Type.STRING },
+              summaryDe: { type: Type.STRING },
+              summaryAr: { type: Type.STRING },
+              learningObjectivesAr: { type: Type.ARRAY, items: { type: Type.STRING } },
+              personalizationNoteAr: { type: Type.STRING },
+              keyClaims: { type: Type.ARRAY, items: { type: Type.STRING } },
+              estimatedMinutes: { type: Type.INTEGER },
+            },
+            required: [
+              'topicAr',
+              'topicEn',
+              'sourceCefrLevel',
+              'summaryDe',
+              'summaryAr',
+              'learningObjectivesAr',
+              'personalizationNoteAr',
+              'keyClaims',
+              'estimatedMinutes',
+            ],
+          },
+        },
+      }),
+    28000,
+    signal
+  );
+
+  const parsed = JSON.parse(resp.text?.trim() || '{}') as Record<string, any>;
+  return {
+    topicAr: String(parsed.topicAr || 'الإعلام والأخبار الألمانية'),
+    topicEn: String(parsed.topicEn || 'German Media'),
+    sourceCefrLevel: normalizeCefr(parsed.sourceCefrLevel, learnerLevel),
+    summaryDe: String(parsed.summaryDe || effectiveText.slice(0, 600) || cleanTitle),
+    summaryAr: String(parsed.summaryAr || ''),
+    learningObjectivesAr: Array.isArray(parsed.learningObjectivesAr)
+      ? parsed.learningObjectivesAr.map(String).slice(0, 4)
+      : [],
+    personalizationNoteAr: String(parsed.personalizationNoteAr || ''),
+    keyClaims: Array.isArray(parsed.keyClaims) ? parsed.keyClaims.map(String).slice(0, 6) : [],
+    estimatedMinutes: Math.max(5, Math.min(25, Number(parsed.estimatedMinutes || 12))),
+  };
+}
+
+async function runStage23Linguistic(params: {
+  ai: GoogleGenAI;
+  input: LearningContentInput;
+  cleanTitle: string;
+  effectiveText: string;
+  stage1: Stage1Understanding;
+  signal?: AbortSignal;
+}): Promise<Stage23Linguistic> {
+  const { ai, input, cleanTitle, effectiveText, stage1, signal } = params;
+  const learnerLevel = input.targetCefr || stage1.sourceCefrLevel;
+  const savedSet = (input.learnerSavedWords || []).slice(0, 12).join(', ');
+  const textSlice = effectiveText.slice(0, 9500);
+
+  const resp = await withGeminiCall(
+    () =>
+      ai.models.generateContent({
+        model: GEMINI_TEXT_MODEL,
+        contents: `You are DeutschFlow Stage 2 & 3 (Linguistic Analysis & Arabic Pedagogical Interpretation).
+Extract authentic German vocabulary, contextual grammar, natural expressions, and sentence breakdowns STRICTLY from this source.
+
+RULES:
+- German nouns MUST keep standard German capitalization (capital first letter) and include article (der/die/das/die (Pl.)) + plural when applicable.
+- For verbs include verbForms (infinitive, presentConjugation, pastParticiple, auxiliaryVerb).
+- Do NOT include English loan-noise tokens unless essential technical terms, and NEVER echo German words untranslated in Arabic fields.
+- For grammarInContext, tag every example with origin="source" (verbatim/near-verbatim from source) or "ai_supplementary" (extra practice sentence). Never pretend supplementary sentences came from the source.
+- Include sourceRef such as "P1", "P2", or "Title" where possible.
+- Learner CEFR: ${learnerLevel}. ${difficultyInstruction(input.difficulty, learnerLevel)}
+${savedSet ? `- Learner already saved: ${savedSet} (prioritize fresh, high-value words from the source).` : ''}
+
+TITLE: ${cleanTitle}
+KEY CLAIMS: ${stage1.keyClaims.join(' | ')}
+SOURCE TEXT:
+${textSlice || cleanTitle}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
               importantVocabulary: {
                 type: Type.ARRAY,
                 items: {
@@ -253,10 +590,29 @@ Produce JSON matching the schema with:
                     phoneticHint: { type: Type.STRING },
                     exampleDe: { type: Type.STRING },
                     exampleAr: { type: Type.STRING },
+                    exampleOrigin: { type: Type.STRING },
+                    sourceRef: { type: Type.STRING },
                     cefrLevel: { type: Type.STRING },
                     contextualMeaningAr: { type: Type.STRING },
+                    verbForms: {
+                      type: Type.OBJECT,
+                      properties: {
+                        infinitive: { type: Type.STRING },
+                        presentConjugation: { type: Type.STRING },
+                        pastParticiple: { type: Type.STRING },
+                        auxiliaryVerb: { type: Type.STRING },
+                      },
+                    },
                   },
-                  required: ['word', 'wordCategory', 'meaningAr', 'exampleDe', 'exampleAr', 'cefrLevel', 'contextualMeaningAr'],
+                  required: [
+                    'word',
+                    'wordCategory',
+                    'meaningAr',
+                    'exampleDe',
+                    'exampleAr',
+                    'cefrLevel',
+                    'contextualMeaningAr',
+                  ],
                 },
               },
               grammarInContext: {
@@ -273,7 +629,12 @@ Produce JSON matching the schema with:
                       type: Type.ARRAY,
                       items: {
                         type: Type.OBJECT,
-                        properties: { de: { type: Type.STRING }, ar: { type: Type.STRING } },
+                        properties: {
+                          de: { type: Type.STRING },
+                          ar: { type: Type.STRING },
+                          origin: { type: Type.STRING },
+                          sourceRef: { type: Type.STRING },
+                        },
                         required: ['de', 'ar'],
                       },
                     },
@@ -288,7 +649,15 @@ Produce JSON matching the schema with:
                       required: ['prompt', 'options', 'correctIndex', 'explanationAr'],
                     },
                   },
-                  required: ['titleDe', 'titleAr', 'explanationAr', 'structureFormula', 'reasonUsedAr', 'examples', 'practiceQuestion'],
+                  required: [
+                    'titleDe',
+                    'titleAr',
+                    'explanationAr',
+                    'structureFormula',
+                    'reasonUsedAr',
+                    'examples',
+                    'practiceQuestion',
+                  ],
                 },
               },
               importantExpressions: {
@@ -301,6 +670,9 @@ Produce JSON matching the schema with:
                     meaningAr: { type: Type.STRING },
                     usageNoteAr: { type: Type.STRING },
                     exampleDe: { type: Type.STRING },
+                    exampleAr: { type: Type.STRING },
+                    origin: { type: Type.STRING },
+                    sourceRef: { type: Type.STRING },
                   },
                   required: ['expressionDe', 'register', 'meaningAr', 'usageNoteAr', 'exampleDe'],
                 },
@@ -316,6 +688,7 @@ Produce JSON matching the schema with:
                     verbIdentified: { type: Type.STRING },
                     caseAnalysisAr: { type: Type.STRING },
                     wordOrderNoteAr: { type: Type.STRING },
+                    sourceRef: { type: Type.STRING },
                     wordByWord: {
                       type: Type.ARRAY,
                       items: {
@@ -330,9 +703,202 @@ Produce JSON matching the schema with:
                       },
                     },
                   },
-                  required: ['sentenceDe', 'translationAr', 'grammarNoteAr', 'verbIdentified', 'caseAnalysisAr', 'wordOrderNoteAr', 'wordByWord'],
+                  required: [
+                    'sentenceDe',
+                    'translationAr',
+                    'grammarNoteAr',
+                    'verbIdentified',
+                    'caseAnalysisAr',
+                    'wordOrderNoteAr',
+                    'wordByWord',
+                  ],
                 },
               },
+            },
+            required: [
+              'importantVocabulary',
+              'grammarInContext',
+              'importantExpressions',
+              'sentenceAnalysisBank',
+            ],
+          },
+        },
+      }),
+    32000,
+    signal
+  );
+
+  const parsed = JSON.parse(resp.text?.trim() || '{}') as Record<string, any>;
+  const cefrFallback = stage1.sourceCefrLevel;
+
+  const importantVocabulary: LessonVocabularyItem[] = Array.isArray(parsed.importantVocabulary)
+    ? parsed.importantVocabulary
+        .slice(0, 10)
+        .map((v: any) => {
+          const cat = normalizeWordCategory(v.wordCategory);
+          const article = v.article ? String(v.article).trim() : undefined;
+          const rawWord = String(v.word || '').trim();
+          const formattedWord = formatGermanNounCasing(rawWord, cat, article);
+          return {
+            word: formattedWord,
+            lemma: formatGermanNounCasing(String(v.lemma || formattedWord).trim(), cat, article),
+            article: article || undefined,
+            plural: v.plural ? String(v.plural).trim() : undefined,
+            wordCategory: cat,
+            meaningAr: String(v.meaningAr || '').trim(),
+            meaningEn: v.meaningEn ? String(v.meaningEn).trim() : undefined,
+            phoneticHint: v.phoneticHint ? String(v.phoneticHint).trim() : undefined,
+            exampleDe: String(v.exampleDe || '').trim(),
+            exampleAr: String(v.exampleAr || '').trim(),
+            exampleOrigin:
+              v.exampleOrigin === 'ai_supplementary' ? 'ai_supplementary' : 'source',
+            sourceRef: v.sourceRef ? String(v.sourceRef).trim() : undefined,
+            cefrLevel: normalizeCefr(v.cefrLevel, cefrFallback),
+            contextualMeaningAr: String(v.contextualMeaningAr || v.meaningAr || '').trim(),
+            verbForms:
+              cat === 'verb' && v.verbForms && typeof v.verbForms === 'object'
+                ? {
+                    infinitive: v.verbForms.infinitive ? String(v.verbForms.infinitive) : undefined,
+                    presentConjugation: v.verbForms.presentConjugation
+                      ? String(v.verbForms.presentConjugation)
+                      : undefined,
+                    pastParticiple: v.verbForms.pastParticiple
+                      ? String(v.verbForms.pastParticiple)
+                      : undefined,
+                    auxiliaryVerb: v.verbForms.auxiliaryVerb
+                      ? String(v.verbForms.auxiliaryVerb)
+                      : undefined,
+                  }
+                : undefined,
+          } as LessonVocabularyItem;
+        })
+        .filter((v) => v.word && v.meaningAr && v.meaningAr.toLowerCase() !== v.word.toLowerCase())
+    : [];
+
+  const grammarInContext: LessonGrammarPoint[] = Array.isArray(parsed.grammarInContext)
+    ? parsed.grammarInContext.slice(0, 4).map((g: any) => ({
+        titleDe: String(g.titleDe || ''),
+        titleAr: String(g.titleAr || ''),
+        explanationAr: String(g.explanationAr || ''),
+        structureFormula: String(g.structureFormula || ''),
+        reasonUsedAr: String(g.reasonUsedAr || ''),
+        examples: Array.isArray(g.examples)
+          ? g.examples.slice(0, 3).map((ex: any) => ({
+              de: String(ex.de || ''),
+              ar: String(ex.ar || ''),
+              origin: ex.origin === 'ai_supplementary' ? 'ai_supplementary' : 'source',
+              sourceRef: ex.sourceRef ? String(ex.sourceRef) : undefined,
+            }))
+          : [],
+        practiceQuestion: {
+          prompt: String(g.practiceQuestion?.prompt || ''),
+          options: Array.isArray(g.practiceQuestion?.options)
+            ? g.practiceQuestion.options.map(String).slice(0, 4)
+            : [],
+          correctIndex: Math.max(
+            0,
+            Math.min(
+              Math.max(0, (g.practiceQuestion?.options?.length || 1) - 1),
+              Number(g.practiceQuestion?.correctIndex || 0)
+            )
+          ),
+          explanationAr: String(g.practiceQuestion?.explanationAr || ''),
+        },
+      }))
+    : [];
+
+  const importantExpressions = Array.isArray(parsed.importantExpressions)
+    ? parsed.importantExpressions.slice(0, 5).map((e: any) => ({
+        expressionDe: String(e.expressionDe || '').trim(),
+        register:
+          e.register === 'formal' ||
+          e.register === 'informal' ||
+          e.register === 'idiomatic' ||
+          e.register === 'collocation'
+            ? e.register
+            : ('collocation' as const),
+        meaningAr: String(e.meaningAr || '').trim(),
+        usageNoteAr: String(e.usageNoteAr || '').trim(),
+        exampleDe: String(e.exampleDe || '').trim(),
+        exampleAr: e.exampleAr ? String(e.exampleAr).trim() : undefined,
+        origin: e.origin === 'ai_supplementary' ? ('ai_supplementary' as const) : ('source' as const),
+        sourceRef: e.sourceRef ? String(e.sourceRef) : undefined,
+      }))
+    : [];
+
+  const sentenceAnalysisBank = Array.isArray(parsed.sentenceAnalysisBank)
+    ? parsed.sentenceAnalysisBank.slice(0, 6).map((s: any) => ({
+        sentenceDe: String(s.sentenceDe || '').trim(),
+        translationAr: String(s.translationAr || '').trim(),
+        grammarNoteAr: String(s.grammarNoteAr || '').trim(),
+        verbIdentified: String(s.verbIdentified || '').trim(),
+        caseAnalysisAr: String(s.caseAnalysisAr || '').trim(),
+        wordOrderNoteAr: String(s.wordOrderNoteAr || '').trim(),
+        sourceRef: s.sourceRef ? String(s.sourceRef) : undefined,
+        wordByWord: Array.isArray(s.wordByWord)
+          ? s.wordByWord.slice(0, 18).map((w: any) => ({
+              token: String(w.token || ''),
+              lemma: String(w.lemma || ''),
+              role: String(w.role || ''),
+              meaningAr: String(w.meaningAr || ''),
+            }))
+          : [],
+      }))
+    : [];
+
+  return {
+    importantVocabulary,
+    grammarInContext,
+    importantExpressions,
+    sentenceAnalysisBank,
+  };
+}
+
+async function runStage45Assessment(params: {
+  ai: GoogleGenAI;
+  input: LearningContentInput;
+  cleanTitle: string;
+  effectiveText: string;
+  stage1: Stage1Understanding;
+  stage23: Stage23Linguistic;
+  signal?: AbortSignal;
+}): Promise<Stage45Assessment> {
+  const { ai, input, cleanTitle, effectiveText, stage1, stage23, signal } = params;
+  const vocabList = stage23.importantVocabulary.map((v) => v.word).slice(0, 8);
+  const weaknessList = (input.learnerWeaknesses || []).slice(0, 5).join(', ') || 'general balance';
+
+  const resp = await withGeminiCall(
+    () =>
+      ai.models.generateContent({
+        model: GEMINI_TEXT_MODEL,
+        contents: `You are DeutschFlow Stage 4 & 5 (Educational Transformation, Reading/Listening Drills, Writing Prompt, and Multi-Format Final Assessment).
+Build assessment modules strictly grounded in the German source content and extracted linguistic items.
+
+TARGET WEAKNESSES TO REINFORCE: ${weaknessList}
+TARGET VOCABULARY: ${vocabList.join(', ')}
+KEY CLAIMS: ${stage1.keyClaims.join(' | ')}
+TITLE: ${cleanTitle}
+SOURCE EXCERPT:
+${effectiveText.slice(0, 6500)}
+
+Produce:
+1. readingComprehension: 4 questions mixing "mcq", "true_false", and 1 "short_answer" (with focus in ["main_idea","detail","argument","cause_effect","speaker_opinion"], options for mcq/true_false, correctAnswer exact string, sourceRef).
+2. listeningComprehension: transcriptExcerptDe (verbatim excerpt from source text, max 420 chars, NEVER fabricated), noteAr, and 2 listening questions.
+3. writingPractice: promptDe, promptAr, targetWords (3-5 from TARGET VOCABULARY), minWords (25..55), modelExampleDe.
+4. finalQuiz: 6 to 7 diverse questions using questionType across:
+   - "mcq" (4 options, correctIndex 0..3)
+   - "true_false" (options ["Richtig","Falsch"], correctIndex 0|1)
+   - "cloze" (sentence with "_____" blank + 4 options + correctIndex)
+   - "translate_de_ar" (4 Arabic options + correctIndex)
+   - "translate_ar_de" (4 German options + correctIndex)
+   - "sentence_order" (include orderedTokens array of 5-7 German tokens from a clear German sentence, options=[], correctIndex=0)
+   - "grammar_correction" (4 options where 1 is grammatically correct + correctIndex)
+   Tag each with skill ("vocabulary"|"grammar"|"comprehension"|"expressions"|"translation"|"syntax") and weaknessTag.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
               readingComprehension: {
                 type: Type.ARRAY,
                 items: {
@@ -340,11 +906,13 @@ Produce JSON matching the schema with:
                   properties: {
                     id: { type: Type.STRING },
                     type: { type: Type.STRING },
+                    focus: { type: Type.STRING },
                     questionDe: { type: Type.STRING },
                     questionAr: { type: Type.STRING },
                     options: { type: Type.ARRAY, items: { type: Type.STRING } },
                     correctAnswer: { type: Type.STRING },
                     explanationAr: { type: Type.STRING },
+                    sourceRef: { type: Type.STRING },
                   },
                   required: ['id', 'type', 'questionDe', 'questionAr', 'correctAnswer', 'explanationAr'],
                 },
@@ -391,153 +959,340 @@ Produce JSON matching the schema with:
                   properties: {
                     id: { type: Type.STRING },
                     skill: { type: Type.STRING },
+                    questionType: { type: Type.STRING },
                     promptDe: { type: Type.STRING },
                     promptAr: { type: Type.STRING },
                     options: { type: Type.ARRAY, items: { type: Type.STRING } },
                     correctIndex: { type: Type.INTEGER },
+                    correctText: { type: Type.STRING },
+                    orderedTokens: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    hintAr: { type: Type.STRING },
+                    sourceRef: { type: Type.STRING },
+                    weaknessTag: { type: Type.STRING },
                     explanationAr: { type: Type.STRING },
                   },
-                  required: ['id', 'skill', 'promptDe', 'promptAr', 'options', 'correctIndex', 'explanationAr'],
+                  required: ['id', 'skill', 'questionType', 'promptDe', 'promptAr', 'options', 'correctIndex', 'explanationAr'],
                 },
               },
             },
-            required: [
-              'overview',
-              'importantVocabulary',
-              'grammarInContext',
-              'importantExpressions',
-              'sentenceAnalysisBank',
-              'readingComprehension',
-              'listeningComprehension',
-              'writingPractice',
-              'finalQuiz',
-            ],
+            required: ['readingComprehension', 'listeningComprehension', 'writingPractice', 'finalQuiz'],
           },
         },
       }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini lesson generation timed out')), 28000)),
-    ]);
+    30000,
+    signal
+  );
 
-    const raw = response.text?.trim();
-    if (!raw) throw new Error('Empty AI lesson payload');
-    const parsed = JSON.parse(raw) as Record<string, any>;
+  const parsed = JSON.parse(resp.text?.trim() || '{}') as Record<string, any>;
 
-    const cefr = normalizeCefr(parsed.overview?.cefrLevel, input.targetCefr || 'B1');
-    const vocabList: LessonVocabularyItem[] = Array.isArray(parsed.importantVocabulary)
-      ? parsed.importantVocabulary.slice(0, 10).map((v: any) => ({
-          word: String(v.word || '').trim(),
-          lemma: String(v.lemma || v.word || '').trim(),
-          article: v.article ? String(v.article).trim() : undefined,
-          plural: v.plural ? String(v.plural).trim() : undefined,
-          wordCategory: normalizeWordCategory(v.wordCategory),
-          meaningAr: String(v.meaningAr || '').trim(),
-          meaningEn: v.meaningEn ? String(v.meaningEn).trim() : undefined,
-          phoneticHint: v.phoneticHint ? String(v.phoneticHint).trim() : undefined,
-          exampleDe: String(v.exampleDe || '').trim(),
-          exampleAr: String(v.exampleAr || '').trim(),
-          cefrLevel: normalizeCefr(v.cefrLevel, cefr),
-          contextualMeaningAr: String(v.contextualMeaningAr || v.meaningAr || '').trim(),
-        })).filter((v) => v.word && v.meaningAr)
+  const mapComp = (arr: unknown, prefix: string): LessonComprehensionQuestion[] =>
+    Array.isArray(arr)
+      ? arr.slice(0, 5).map((q: any, idx: number) => ({
+          id: String(q.id || `${prefix}_${idx}`),
+          type:
+            q.type === 'true_false'
+              ? 'true_false'
+              : q.type === 'short_answer'
+              ? 'short_answer'
+              : 'mcq',
+          focus:
+            q.focus === 'main_idea' ||
+            q.focus === 'detail' ||
+            q.focus === 'argument' ||
+            q.focus === 'cause_effect' ||
+            q.focus === 'speaker_opinion' ||
+            q.focus === 'paragraph_relation'
+              ? q.focus
+              : undefined,
+          questionDe: String(q.questionDe || ''),
+          questionAr: String(q.questionAr || ''),
+          options: Array.isArray(q.options) ? q.options.map(String) : undefined,
+          correctAnswer: String(q.correctAnswer || ''),
+          explanationAr: String(q.explanationAr || ''),
+          sourceRef: q.sourceRef ? String(q.sourceRef) : undefined,
+        }))
       : [];
 
-    const sentences = extractCandidateSentences(cleanTitle, effectiveText);
+  const finalQuiz: LessonQuizQuestion[] = Array.isArray(parsed.finalQuiz)
+    ? parsed.finalQuiz.slice(0, 8).map((q: any, idx: number) => {
+        const qType = normalizeQuizType(q.questionType);
+        const options = Array.isArray(q.options) ? q.options.map(String) : [];
+        const orderedTokens = Array.isArray(q.orderedTokens)
+          ? q.orderedTokens.map(String).filter(Boolean)
+          : undefined;
+        const maxIdx = Math.max(0, options.length - 1);
+        return {
+          id: String(q.id || `fq_${idx}`),
+          skill:
+            q.skill === 'grammar' ||
+            q.skill === 'comprehension' ||
+            q.skill === 'expressions' ||
+            q.skill === 'listening' ||
+            q.skill === 'translation' ||
+            q.skill === 'syntax'
+              ? q.skill
+              : 'vocabulary',
+          questionType: qType,
+          promptDe: String(q.promptDe || ''),
+          promptAr: String(q.promptAr || ''),
+          options,
+          correctIndex: Math.max(0, Math.min(maxIdx, Number(q.correctIndex || 0))),
+          correctText:
+            q.correctText
+              ? String(q.correctText)
+              : orderedTokens && orderedTokens.length > 0
+              ? orderedTokens.join(' ')
+              : options[Number(q.correctIndex || 0)] || undefined,
+          orderedTokens,
+          scrambledTokens: orderedTokens ? deterministicScramble(orderedTokens) : undefined,
+          hintAr: q.hintAr ? String(q.hintAr) : undefined,
+          sourceRef: q.sourceRef ? String(q.sourceRef) : undefined,
+          weaknessTag: q.weaknessTag ? String(q.weaknessTag) : undefined,
+          explanationAr: String(q.explanationAr || ''),
+        };
+      })
+    : [];
+
+  return {
+    readingComprehension: mapComp(parsed.readingComprehension, 'rc'),
+    listeningComprehension: {
+      transcriptExcerptDe: String(
+        parsed.listeningComprehension?.transcriptExcerptDe || effectiveText.slice(0, 420) || cleanTitle
+      ),
+      noteAr: String(parsed.listeningComprehension?.noteAr || ''),
+      questions: mapComp(parsed.listeningComprehension?.questions, 'lc').slice(0, 3),
+    },
+    writingPractice: {
+      promptDe: String(parsed.writingPractice?.promptDe || `Schreiben Sie 3–4 Sätze über „${cleanTitle}“.`),
+      promptAr: String(
+        parsed.writingPractice?.promptAr ||
+          'اكتب 3 إلى 4 جمل بالألمانية تلخص رأيك في هذا المحتوى باستخدام الكلمات المقترحة.'
+      ),
+      targetWords: Array.isArray(parsed.writingPractice?.targetWords)
+        ? parsed.writingPractice.targetWords.map(String).slice(0, 6)
+        : vocabList.slice(0, 4),
+      minWords: Math.max(15, Math.min(75, Number(parsed.writingPractice?.minWords || 25))),
+      modelExampleDe: String(parsed.writingPractice?.modelExampleDe || ''),
+    },
+    finalQuiz,
+  };
+}
+
+function attachSegmentTimestampsToSentences(
+  sentenceBank: Stage23Linguistic['sentenceAnalysisBank'],
+  segments?: TranscriptSegment[]
+): Stage23Linguistic['sentenceAnalysisBank'] {
+  if (!segments?.length) return sentenceBank;
+  return sentenceBank.map((item) => {
+    const snippet = item.sentenceDe.slice(0, 32).toLowerCase();
+    const match = segments.find((seg) => seg.textDe.toLowerCase().includes(snippet));
+    return match ? { ...item, tSec: match.tSec, sourceRef: item.sourceRef || match.paragraphRef } : item;
+  });
+}
+
+export interface GenerateLessonOptions {
+  onProgress?: (stage: LearningJobStage, pct: number, extractionStatus?: ExtractionStatus) => void;
+  signal?: AbortSignal;
+}
+
+export async function generateLearningLesson(
+  input: LearningContentInput,
+  rateKey: string,
+  options?: GenerateLessonOptions
+): Promise<{ ok: true; lesson: LearningLesson } | { ok: false; status: number; error: string }> {
+  const cleanTitle = (input.title || '').trim().slice(0, 260);
+  const cleanText = (input.text || '').trim().slice(0, 8000);
+  const combinedText = `${cleanTitle}\n${cleanText}`.trim();
+
+  if (combinedText.length < 20 || !/[a-zA-ZäöüÄÖÜß]{3,}/.test(combinedText)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'لا يتوفر نص ألماني أو وصف كافٍ لهذا المحتوى لتحويله إلى درس متكامل (قد يفتقر الفيديو أو البودكاست إلى نص تفريغي أو وصف مفصّل).',
+    };
+  }
+
+  const hash = makeContentHash(input);
+  if (!input.forceRefresh) {
+    const cached = LESSON_CACHE.get(hash);
+    if (cached) {
+      ENGINE_TELEMETRY.aiCacheHitsCount += 1;
+      options?.onProgress?.('completed', 100, cached.extractionReport?.status);
+      return { ok: true, lesson: { ...cached, cached: true } };
+    }
+  }
+
+  if (!checkRateLimit(`lesson:${rateKey}`, 30)) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'تم بلوغ الحد المؤقت لإنشاء الدروس الذكية. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
+    };
+  }
+
+  const ai = getGeminiClient();
+
+  // Stage 0: Authentic Extraction & Audio Transcription
+  options?.onProgress?.(input.contentType === 'podcast' ? 'transcribing' : 'extracting', 14);
+  const extracted = await extractAuthenticContent({
+    sourceId: input.sourceId,
+    contentType: input.contentType,
+    title: cleanTitle,
+    currentText: cleanText,
+    sourceUrl: input.sourceUrl,
+    videoId: input.videoId,
+    audioUrl: input.audioUrl,
+    sourceName: input.sourceName,
+    ai,
+  });
+
+  if (options?.signal?.aborted) throw new JobCancelledError();
+
+  const effectiveText = (extracted.textDe || cleanText || cleanTitle).slice(0, 24000);
+  const report = extracted.report;
+  const coverage: LearningLesson['coverage'] =
+    report.status === 'COMPLETE'
+      ? 'full'
+      : report.status === 'PARTIAL'
+      ? 'partial'
+      : 'unavailable';
+  const coverageNoteAr = extracted.sourceKindAr;
+
+  const isLimited = report.status !== 'COMPLETE';
+  const sourceLimitationNoteAr = isLimited ? report.explanationAr : undefined;
+  const sourceLimitationNoteEn = isLimited ? report.explanationEn : undefined;
+
+  try {
+    if (!ai) {
+      throw new GeminiUnavailableError('api_key_missing', 'GEMINI_API_KEY غير مضبوط على الخادم');
+    }
+
+    // Stage 1: Source Understanding & Personalization
+    options?.onProgress?.('analyzing_language', 34, report.status);
+    const stage1 = await runStage1Understanding({
+      ai,
+      input,
+      cleanTitle,
+      effectiveText,
+      extractionReport: report,
+      signal: options?.signal,
+    });
+
+    // Stage 2 & 3: Linguistic Analysis & Arabic Interpretation
+    options?.onProgress?.('translating_arabic', 58, report.status);
+    const stage23 = await runStage23Linguistic({
+      ai,
+      input,
+      cleanTitle,
+      effectiveText,
+      stage1,
+      signal: options?.signal,
+    });
+
+    // Stage 4 & 5: Educational Transformation & Multi-Format Assessment
+    options?.onProgress?.('generating_modules', 80, report.status);
+    const stage45 = await runStage45Assessment({
+      ai,
+      input,
+      cleanTitle,
+      effectiveText,
+      stage1,
+      stage23,
+      signal: options?.signal,
+    });
+
+    // Stage 6: Validation, Grounding & Finalization
+    options?.onProgress?.('validating', 93, report.status);
+    const candidateSentences = extractCandidateSentences(cleanTitle, effectiveText);
+    const sentenceBank = attachSegmentTimestampsToSentences(
+      stage23.sentenceAnalysisBank.length > 0
+        ? stage23.sentenceAnalysisBank
+        : candidateSentences.slice(0, 3).map((s) => ({
+            sentenceDe: s,
+            translationAr: '',
+            grammarNoteAr: '',
+            verbIdentified: '',
+            caseAnalysisAr: '',
+            wordOrderNoteAr: '',
+            wordByWord: [],
+          })),
+      extracted.segments
+    );
+
+    const hasOriginalAudio = Boolean(input.audioUrl);
+    const hasOriginalVideo = Boolean(input.videoId);
+    const audioLabelAr = hasOriginalAudio
+      ? `الصوت الأصلي متاح (${input.sourceName})`
+      : hasOriginalVideo
+      ? `الفيديو الأصلي متاح (${input.sourceName})`
+      : 'متاح عبر النطق المساعد (Browser TTS de-DE)';
+
     const lesson: LearningLesson = {
       lessonId: `eng_${hash}`,
       sourceId: input.sourceId,
       contentType: input.contentType,
       difficulty: input.difficulty,
       provider: 'gemini',
+      aiStatus: 'gemini_verified',
+      aiStatusNoteAr: `تم بناء هذا الدرس وتخصيصه عبر نموذج ${GEMINI_TEXT_MODEL} انطلاقاً من النص الحقيقي للمصدر.`,
+      aiModelUsed: GEMINI_TEXT_MODEL,
+      stagesCompleted: [
+        'extracting',
+        'analyzing_language',
+        'translating_arabic',
+        'generating_modules',
+        'validating',
+        'finalizing',
+      ],
       cached: false,
       createdAt: new Date().toISOString(),
       sourceLimitationNoteAr,
       sourceLimitationNoteEn,
       coverage,
       coverageNoteAr,
-      transcriptSegments: enrichment?.segments?.slice(0, 60),
+      extractionReport: report,
+      transcriptSegments: extracted.segments.slice(0, 120),
       overview: {
         titleDe: cleanTitle,
         sourceName: input.sourceName,
+        publisher: input.sourceName,
         sourceUrl: input.sourceUrl,
-        topicAr: String(parsed.overview?.topicAr || 'الصحافة والإعلام الألماني'),
-        topicEn: String(parsed.overview?.topicEn || 'German Media'),
-        cefrLevel: cefr,
-        summaryDe: String(parsed.overview?.summaryDe || cleanText || cleanTitle),
-        summaryAr: String(parsed.overview?.summaryAr || ''),
-        estimatedMinutes: Math.max(5, Math.min(30, Number(parsed.overview?.estimatedMinutes || 12))),
-        audioAvailable: Boolean(input.audioUrl || cleanText.length >= 25),
+        topicAr: stage1.topicAr,
+        topicEn: stage1.topicEn,
+        cefrLevel: stage1.sourceCefrLevel,
+        sourceCefrLevel: stage1.sourceCefrLevel,
+        learnerTargetCefr: input.targetCefr || stage1.sourceCefrLevel,
+        summaryDe: stage1.summaryDe,
+        summaryAr: stage1.summaryAr,
+        learningObjectivesAr: stage1.learningObjectivesAr,
+        personalizationNoteAr: stage1.personalizationNoteAr,
+        estimatedMinutes: stage1.estimatedMinutes,
+        sourceDurationLabel: formatDurationLabel(report.durationSec),
+        audioAvailable: Boolean(input.audioUrl || input.videoId || effectiveText.length >= 25),
         audioUrl: input.audioUrl,
         videoId: input.videoId,
       },
-      importantVocabulary: vocabList,
-      grammarInContext: Array.isArray(parsed.grammarInContext) ? parsed.grammarInContext.slice(0, 4) : [],
-      importantExpressions: Array.isArray(parsed.importantExpressions) ? parsed.importantExpressions.slice(0, 6) : [],
-      sentenceAnalysisBank:
-        Array.isArray(parsed.sentenceAnalysisBank) && parsed.sentenceAnalysisBank.length > 0
-          ? parsed.sentenceAnalysisBank.slice(0, 6)
-          : sentences.slice(0, 3).map((s) => ({
-              sentenceDe: s,
-              translationAr: '',
-              grammarNoteAr: '',
-              verbIdentified: '',
-              caseAnalysisAr: '',
-              wordOrderNoteAr: '',
-              wordByWord: [],
-            })),
-      readingComprehension: Array.isArray(parsed.readingComprehension)
-        ? parsed.readingComprehension.slice(0, 5).map((q: any, idx: number) => ({
-            id: String(q.id || `rc_${idx}`),
-            type: q.type === 'true_false' ? 'true_false' : q.type === 'short_answer' ? 'short_answer' : 'mcq',
-            questionDe: String(q.questionDe || ''),
-            questionAr: String(q.questionAr || ''),
-            options: Array.isArray(q.options) ? q.options.map(String) : undefined,
-            correctAnswer: String(q.correctAnswer || ''),
-            explanationAr: String(q.explanationAr || ''),
-          }))
-        : [],
+      importantVocabulary: stage23.importantVocabulary,
+      grammarInContext: stage23.grammarInContext,
+      importantExpressions: stage23.importantExpressions,
+      sentenceAnalysisBank: sentenceBank,
+      readingComprehension: stage45.readingComprehension,
       listeningComprehension: {
-        available: Boolean(input.audioUrl || (cleanText || cleanTitle).length > 30),
-        transcriptExcerptDe: String(parsed.listeningComprehension?.transcriptExcerptDe || cleanText.slice(0, 400) || cleanTitle),
-        noteAr: String(
-          parsed.listeningComprehension?.noteAr ||
-            (input.audioUrl
-              ? 'استمع إلى التسجيل الأصلي أو النطق الألماني ثم أجب عن الأسئلة.'
-              : 'تم تفعيل الاستماع عبر النطق الألماني الواضح (de-DE) للنص المتاح من المصدر.')
-        ),
-        questions: Array.isArray(parsed.listeningComprehension?.questions)
-          ? parsed.listeningComprehension.questions.slice(0, 3).map((q: any, idx: number) => ({
-              id: String(q.id || `lc_${idx}`),
-              type: q.type === 'true_false' ? 'true_false' : 'mcq',
-              questionDe: String(q.questionDe || ''),
-              questionAr: String(q.questionAr || ''),
-              options: Array.isArray(q.options) ? q.options.map(String) : undefined,
-              correctAnswer: String(q.correctAnswer || ''),
-              explanationAr: String(q.explanationAr || ''),
-            }))
-          : [],
+        available: Boolean(input.audioUrl || input.videoId || effectiveText.length > 30),
+        hasOriginalAudio,
+        hasOriginalVideo,
+        audioLabelAr,
+        transcriptExcerptDe: stage45.listeningComprehension.transcriptExcerptDe,
+        noteAr:
+          stage45.listeningComprehension.noteAr ||
+          (hasOriginalAudio || hasOriginalVideo
+            ? 'يمكنك تشغيل المصدر الأصلي أو النقر على أي مقطع في النص المفرغ للانتقال مباشرة إلى تلك اللحظة.'
+            : 'يتاح الاستماع عبر نطق المتصفح الألماني الواضح (de-DE TTS).'),
+        questions: stage45.listeningComprehension.questions,
       },
-      writingPractice: {
-        promptDe: String(parsed.writingPractice?.promptDe || `Schreiben Sie 3–4 Sätze über „${cleanTitle}“.`),
-        promptAr: String(parsed.writingPractice?.promptAr || 'اكتب 3 إلى 4 جمل بالألمانية تلخص رأيك في هذا المحتوى باستخدام الكلمات المقترحة.'),
-        targetWords: Array.isArray(parsed.writingPractice?.targetWords)
-          ? parsed.writingPractice.targetWords.map(String).slice(0, 6)
-          : vocabList.slice(0, 4).map((v) => v.word),
-        minWords: Math.max(15, Math.min(80, Number(parsed.writingPractice?.minWords || 25))),
-        modelExampleDe: String(parsed.writingPractice?.modelExampleDe || ''),
-      },
-      finalQuiz: Array.isArray(parsed.finalQuiz)
-        ? parsed.finalQuiz.slice(0, 6).map((q: any, idx: number) => ({
-            id: String(q.id || `fq_${idx}`),
-            skill:
-              q.skill === 'grammar' || q.skill === 'comprehension' || q.skill === 'expressions'
-                ? q.skill
-                : 'vocabulary',
-            promptDe: String(q.promptDe || ''),
-            promptAr: String(q.promptAr || ''),
-            options: Array.isArray(q.options) ? q.options.map(String) : [],
-            correctIndex: Math.max(0, Math.min(3, Number(q.correctIndex || 0))),
-            explanationAr: String(q.explanationAr || ''),
-          }))
-        : [],
+      writingPractice: stage45.writingPractice,
+      finalQuiz: stage45.finalQuiz,
     };
 
     if (LESSON_CACHE.size >= 120) {
@@ -546,24 +1301,37 @@ Produce JSON matching the schema with:
     }
     LESSON_CACHE.set(hash, lesson);
     ENGINE_TELEMETRY.totalLessonsGenerated += 1;
+    options?.onProgress?.('finalizing', 98, report.status);
 
     return { ok: true, lesson };
   } catch (err) {
+    if (err instanceof JobCancelledError) throw err;
+    const reason = classifyGeminiError(err);
     if (!(err instanceof GeminiUnavailableError)) {
       ENGINE_TELEMETRY.aiErrorsCount += 1;
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error('[learningEngine] Gemini lesson generation failed:', errMsg);
-      ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
+      ENGINE_TELEMETRY.lastErrorReason = reason;
+      ENGINE_TELEMETRY.lastGeminiError = (err instanceof Error ? err.message : String(err)).slice(0, 320);
+      console.error('[learningEngine] Gemini lesson pipeline failed:', ENGINE_TELEMETRY.lastGeminiError);
     }
 
-    // Gemini غير مفعّل أو فشل → الدرس المدمج الحتمي بنفس المخطط، مبنياً حصراً
-    // على النص الأصلي — لا ردود فارغة ولا اختراع حقائق.
-    const localLesson = await buildLocalLesson({ ...input, text: effectiveText }, hash);
+    options?.onProgress?.('validating', 90, report.status);
+    const localLesson = await buildLocalLesson({ ...input, text: effectiveText }, hash, extracted.segments);
     if (localLesson) {
+      localLesson.provider = 'structured_fallback';
+      localLesson.aiStatus = 'offline_fallback';
+      localLesson.aiStatusNoteAr = buildHonestFallbackNoteAr(reason);
+      localLesson.aiModelUsed = 'local_deterministic_v2';
+      localLesson.stagesCompleted = ['extracting', 'local_analysis', 'validating', 'finalizing'];
       localLesson.coverage = coverage;
       localLesson.coverageNoteAr = coverageNoteAr;
-      if (enrichment?.segments?.length) {
-        localLesson.transcriptSegments = enrichment.segments.slice(0, 60);
+      localLesson.sourceLimitationNoteAr = sourceLimitationNoteAr;
+      localLesson.sourceLimitationNoteEn = sourceLimitationNoteEn;
+      localLesson.extractionReport = report;
+      if (report.durationSec) {
+        localLesson.overview.sourceDurationLabel = formatDurationLabel(report.durationSec);
+      }
+      if (extracted.segments.length) {
+        localLesson.transcriptSegments = extracted.segments.slice(0, 120);
       }
       if (LESSON_CACHE.size >= 120) {
         const oldestKey = LESSON_CACHE.keys().next().value;
@@ -571,6 +1339,7 @@ Produce JSON matching the schema with:
       }
       LESSON_CACHE.set(hash, localLesson);
       ENGINE_TELEMETRY.totalLessonsGenerated += 1;
+      options?.onProgress?.('finalizing', 98, report.status);
       return { ok: true, lesson: localLesson };
     }
 
@@ -602,42 +1371,49 @@ export async function analyzeGermanSentence(
 
   const ai = getGeminiClient();
   if (ai) {
-    ENGINE_TELEMETRY.aiRequestsCount += 1;
     try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: `Analyze this German sentence pedagogically for an Arabic learner:\n"${clean}"\nProvide: natural Arabic translation, grammar structure in Arabic, main verb(s) identified, German grammatical cases present (Nominativ/Akkusativ/Dativ/Genitiv), word order explanation (V2 / Nebensatz / Klammer), and wordByWord breakdown.`,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                translationAr: { type: Type.STRING },
-                grammarStructureAr: { type: Type.STRING },
-                verbIdentified: { type: Type.STRING },
-                caseAnalysisAr: { type: Type.STRING },
-                wordOrderNoteAr: { type: Type.STRING },
-                wordByWord: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      token: { type: Type.STRING },
-                      lemma: { type: Type.STRING },
-                      role: { type: Type.STRING },
-                      meaningAr: { type: Type.STRING },
+      const response = await withGeminiCall(
+        () =>
+          ai.models.generateContent({
+            model: GEMINI_TEXT_MODEL,
+            contents: `Analyze this German sentence pedagogically for an Arabic learner:\n"${clean}"\nProvide: natural Arabic translation, grammar structure in Arabic, main verb(s) identified, German grammatical cases present (Nominativ/Akkusativ/Dativ/Genitiv), word order explanation (V2 / Nebensatz / Klammer), and wordByWord breakdown.`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  translationAr: { type: Type.STRING },
+                  grammarStructureAr: { type: Type.STRING },
+                  verbIdentified: { type: Type.STRING },
+                  caseAnalysisAr: { type: Type.STRING },
+                  wordOrderNoteAr: { type: Type.STRING },
+                  wordByWord: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        token: { type: Type.STRING },
+                        lemma: { type: Type.STRING },
+                        role: { type: Type.STRING },
+                        meaningAr: { type: Type.STRING },
+                      },
+                      required: ['token', 'lemma', 'role', 'meaningAr'],
                     },
-                    required: ['token', 'lemma', 'role', 'meaningAr'],
                   },
                 },
+                required: [
+                  'translationAr',
+                  'grammarStructureAr',
+                  'verbIdentified',
+                  'caseAnalysisAr',
+                  'wordOrderNoteAr',
+                  'wordByWord',
+                ],
               },
-              required: ['translationAr', 'grammarStructureAr', 'verbIdentified', 'caseAnalysisAr', 'wordOrderNoteAr', 'wordByWord'],
             },
-          },
-        }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Sentence analysis timeout')), 12000)),
-      ]);
+          }),
+        14000
+      );
 
       const raw = response.text?.trim();
       if (raw) {
@@ -656,15 +1432,15 @@ export async function analyzeGermanSentence(
         return { ok: true, analysis: result };
       }
     } catch (err) {
-      ENGINE_TELEMETRY.aiErrorsCount += 1;
-      const errMsg = err instanceof Error ? err.message : String(err);
-      console.error('[learningEngine] Gemini sentence analysis failed:', errMsg);
-      ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
+      console.error('[learningEngine] Gemini sentence analysis fallback:', err instanceof Error ? err.message : err);
     }
   }
 
-  // Honest lexical word-by-word lookup fallback without fabricating grammar claims
-  const tokens = clean.split(/\s+/).map((t) => t.replace(/^[„"«(\[\s']+|[.,!?;:»"')\]…\s']+$/g, '')).filter(Boolean).slice(0, 18);
+  const tokens = clean
+    .split(/\s+/)
+    .map((t) => t.replace(/^[„"«(\[\s']+|[.,!?;:»"')\]…\s']+$/g, ''))
+    .filter(Boolean)
+    .slice(0, 18);
   const wordByWord = await Promise.all(
     tokens.map(async (tok) => {
       const looked = await lookupGermanDictionary({ text: tok, sentence: clean, target: 'ar' }).catch(() => null);
@@ -680,7 +1456,8 @@ export async function analyzeGermanSentence(
   const fallback: SentenceAnalysisResult = {
     sentenceDe: clean,
     translationAr: wordByWord.map((w) => (w.meaningAr !== '—' ? w.meaningAr : w.token)).join(' '),
-    grammarStructureAr: 'تحليل معجمي كلمة بكلمة (التحليل النحوي العميق يتطلب تفعيل خدمة الذكاء الاصطناعي على الخادم).',
+    grammarStructureAr:
+      'تحليل معجمي كلمة بكلمة (وضع عدم الاتصال؛ يتطلب التحليل النحوي العميق توفر حصة Gemini على الخادم).',
     verbIdentified: wordByWord.find((w) => w.role.toLowerCase().includes('verb'))?.token || '—',
     caseAnalysisAr: 'راجع الحالات الإعرابية لكل أداة واسم حسب السياق.',
     wordOrderNoteAr: 'ترتيب الكلمات محفوظ كما في الجملة الأصلية.',
@@ -707,85 +1484,111 @@ export async function evaluateWritingPractice(params: {
   }
 
   const ai = getGeminiClient();
-
   if (!ai) {
-    // لا مفتاح على الخادم → تقييم محلي صادق (مقاييس حتمية) بدل رفض الميزة
     return {
       ok: true,
       evaluation: evaluateWritingLocally({
         promptDe: params.promptDe,
         userText,
         targetWords: params.targetWords,
-        minWords: 30,
+        minWords: 25,
       }),
     };
   }
 
-  ENGINE_TELEMETRY.aiRequestsCount += 1;
   try {
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `Evaluate this German learner's writing response honestly and constructively.
+    const response = await withGeminiCall(
+      () =>
+        ai.models.generateContent({
+          model: GEMINI_TEXT_MODEL,
+          contents: `Evaluate this German learner's writing response honestly and constructively.
 Prompt: "${params.promptDe.slice(0, 300)}"
 Target vocabulary words: ${params.targetWords.join(', ')}
 Target CEFR: ${params.cefrLevel}
 Learner text: "${userText}"
 
 Provide:
-- scorePct (0..100 fair rubric score)
+- scorePct (0..100 overall fair rubric score)
 - correctedGerman (natural corrected German version keeping learner's intended meaning)
 - feedbackAr (2-3 clear sentences in Arabic explaining what worked and what to improve)
 - strengthsAr (2 short bullet points in Arabic)
 - grammarNotesAr (up to 3 specific grammar/spelling fixes explained in Arabic)
-- vocabularyTipAr (1 helpful tip in Arabic about word choice/collocation)`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              scorePct: { type: Type.INTEGER },
-              correctedGerman: { type: Type.STRING },
-              feedbackAr: { type: Type.STRING },
-              strengthsAr: { type: Type.ARRAY, items: { type: Type.STRING } },
-              grammarNotesAr: { type: Type.ARRAY, items: { type: Type.STRING } },
-              vocabularyTipAr: { type: Type.STRING },
+- vocabularyTipAr (1 helpful tip in Arabic about word choice/collocation)
+- rubric: integer 0..100 for each of grammar, vocabulary, spelling, coherence, taskCompletion, cefrFit`,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                scorePct: { type: Type.INTEGER },
+                correctedGerman: { type: Type.STRING },
+                feedbackAr: { type: Type.STRING },
+                strengthsAr: { type: Type.ARRAY, items: { type: Type.STRING } },
+                grammarNotesAr: { type: Type.ARRAY, items: { type: Type.STRING } },
+                vocabularyTipAr: { type: Type.STRING },
+                rubric: {
+                  type: Type.OBJECT,
+                  properties: {
+                    grammar: { type: Type.INTEGER },
+                    vocabulary: { type: Type.INTEGER },
+                    spelling: { type: Type.INTEGER },
+                    coherence: { type: Type.INTEGER },
+                    taskCompletion: { type: Type.INTEGER },
+                    cefrFit: { type: Type.INTEGER },
+                  },
+                  required: ['grammar', 'vocabulary', 'spelling', 'coherence', 'taskCompletion', 'cefrFit'],
+                },
+              },
+              required: [
+                'scorePct',
+                'correctedGerman',
+                'feedbackAr',
+                'strengthsAr',
+                'grammarNotesAr',
+                'vocabularyTipAr',
+                'rubric',
+              ],
             },
-            required: ['scorePct', 'correctedGerman', 'feedbackAr', 'strengthsAr', 'grammarNotesAr', 'vocabularyTipAr'],
           },
-        },
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Writing evaluation timeout')), 15000)),
-    ]);
+        }),
+      16000
+    );
 
     const raw = response.text?.trim();
     if (!raw) throw new Error('Empty evaluation');
     const parsed = JSON.parse(raw) as Omit<WritingEvaluationResult, 'provider'>;
+    const clamp = (n: unknown, def = 70) => Math.max(0, Math.min(100, Number(n ?? def)));
     return {
       ok: true,
       evaluation: {
-        scorePct: Math.max(0, Math.min(100, Number(parsed.scorePct || 70))),
+        scorePct: clamp(parsed.scorePct, 70),
         correctedGerman: String(parsed.correctedGerman || userText),
         feedbackAr: String(parsed.feedbackAr || ''),
         strengthsAr: Array.isArray(parsed.strengthsAr) ? parsed.strengthsAr.map(String) : [],
         grammarNotesAr: Array.isArray(parsed.grammarNotesAr) ? parsed.grammarNotesAr.map(String) : [],
         vocabularyTipAr: String(parsed.vocabularyTipAr || ''),
+        rubric: parsed.rubric
+          ? {
+              grammar: clamp(parsed.rubric.grammar),
+              vocabulary: clamp(parsed.rubric.vocabulary),
+              spelling: clamp(parsed.rubric.spelling),
+              coherence: clamp(parsed.rubric.coherence),
+              taskCompletion: clamp(parsed.rubric.taskCompletion),
+              cefrFit: clamp(parsed.rubric.cefrFit),
+            }
+          : undefined,
         provider: 'gemini',
       },
     };
   } catch (err) {
-    ENGINE_TELEMETRY.aiErrorsCount += 1;
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.error('[learningEngine] Gemini writing evaluation failed:', errMsg);
-    ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
-    // فشل مؤقت من Gemini → التقييم المحلي الصادق بدل رد فاشل
+    console.error('[learningEngine] Gemini writing evaluation fallback:', err instanceof Error ? err.message : err);
     return {
       ok: true,
       evaluation: evaluateWritingLocally({
         promptDe: params.promptDe,
         userText,
         targetWords: params.targetWords,
-        minWords: 30,
+        minWords: 25,
       }),
     };
   }

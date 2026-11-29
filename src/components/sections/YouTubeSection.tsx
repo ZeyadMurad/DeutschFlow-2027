@@ -205,6 +205,17 @@ export const YouTubeSection: React.FC<YouTubeSectionProps> = ({
                       alt={video.title}
                       referrerPolicy="no-referrer"
                       loading="lazy"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        if (img.dataset.fbTried === '2') return;
+                        if (!img.dataset.fbTried) {
+                          img.dataset.fbTried = '1';
+                          img.src = `https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`;
+                        } else {
+                          img.dataset.fbTried = '2';
+                          img.src = `https://i.ytimg.com/vi/${video.videoId}/default.jpg`;
+                        }
+                      }}
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />

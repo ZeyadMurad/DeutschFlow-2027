@@ -260,10 +260,10 @@ export const YOUTUBE_CHANNELS: YouTubeChannelMeta[] = [
   },
   {
     id: 'yt_ntv',
-    channelId: 'UC9TDTjbOjFB9jADmPhSAPsw',
+    channelId: 'UCSeil5V81-mEGB1-VNR7YEA',
     name: 'ntv Nachrichten',
     category: 'news',
-    channelUrl: 'https://www.youtube.com/@ntv',
+    channelUrl: 'https://www.youtube.com/@n-tv',
     descriptionAr: 'أخبار الاقتصاد والسياسة والتطورات اليومية في ألمانيا والعالم.',
     descriptionDe: 'Wirtschaft, Börse und aktuelle Nachrichten aus Deutschland.',
   },

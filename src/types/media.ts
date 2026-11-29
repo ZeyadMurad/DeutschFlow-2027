@@ -524,6 +524,45 @@ export type LearningContentType =
 
 export type LearningDifficulty = 'original' | 'simplified' | 'advanced';
 
+export type ExtractionStatus =
+  | 'COMPLETE'
+  | 'PARTIAL'
+  | 'TRANSCRIPT_UNAVAILABLE'
+  | 'AUDIO_UNAVAILABLE'
+  | 'ARTICLE_ACCESS_RESTRICTED'
+  | 'EXTRACTION_FAILED';
+
+export interface ExtractionAlternative {
+  labelAr: string;
+  labelEn: string;
+  action: 'open_source' | 'supply_text' | 'retry_simplified';
+  url?: string;
+}
+
+export interface ExtractionReport {
+  status: ExtractionStatus;
+  method:
+    | 'article_html'
+    | 'youtube_captions'
+    | 'official_story'
+    | 'audio_transcription'
+    | 'supplied_text'
+    | 'none';
+  sourceId: string;
+  sourceUrl?: string;
+  coveragePct: number;
+  wordCount: number;
+  characterCount: number;
+  headings?: string[];
+  paragraphCount?: number;
+  segmentCount?: number;
+  durationSec?: number;
+  blockReason?: string;
+  explanationAr: string;
+  explanationEn: string;
+  alternatives?: ExtractionAlternative[];
+}
+
 export interface LearningContentInput {
   sourceId: string;
   contentType: LearningContentType;
@@ -535,6 +574,9 @@ export interface LearningContentInput {
   videoId?: string;
   difficulty: LearningDifficulty;
   targetCefr?: CEFRLevel;
+  learnerWeaknesses?: string[];
+  learnerSavedWords?: string[];
+  forceRefresh?: boolean;
 }
 
 export interface LessonVocabularyItem {
@@ -548,6 +590,8 @@ export interface LessonVocabularyItem {
   phoneticHint?: string;
   exampleDe: string;
   exampleAr: string;
+  exampleOrigin?: 'source' | 'ai_supplementary';
+  sourceRef?: string;
   cefrLevel: CEFRLevel;
   contextualMeaningAr: string;
   verbForms?: VocabVerbForms;
@@ -560,7 +604,12 @@ export interface LessonGrammarPoint {
   explanationAr: string;
   structureFormula: string;
   reasonUsedAr: string;
-  examples: Array<{ de: string; ar: string }>;
+  examples: Array<{
+    de: string;
+    ar: string;
+    origin?: 'source' | 'ai_supplementary';
+    sourceRef?: string;
+  }>;
   practiceQuestion: {
     prompt: string;
     options: string[];
@@ -575,6 +624,9 @@ export interface LessonExpressionItem {
   meaningAr: string;
   usageNoteAr: string;
   exampleDe: string;
+  exampleAr?: string;
+  origin?: 'source' | 'ai_supplementary';
+  sourceRef?: string;
 }
 
 export interface LessonSentenceItem {
@@ -584,33 +636,73 @@ export interface LessonSentenceItem {
   verbIdentified: string;
   caseAnalysisAr: string;
   wordOrderNoteAr: string;
+  sourceRef?: string;
+  tSec?: number;
   wordByWord: Array<{ token: string; lemma: string; role: string; meaningAr: string }>;
 }
 
 export interface LessonComprehensionQuestion {
   id: string;
   type: 'mcq' | 'true_false' | 'short_answer';
+  focus?:
+    | 'main_idea'
+    | 'detail'
+    | 'argument'
+    | 'cause_effect'
+    | 'speaker_opinion'
+    | 'paragraph_relation';
   questionDe: string;
   questionAr: string;
   options?: string[];
   correctAnswer: string;
   explanationAr: string;
+  sourceRef?: string;
+  tSec?: number;
 }
+
+export type FinalQuizQuestionType =
+  | 'mcq'
+  | 'true_false'
+  | 'cloze'
+  | 'translate_de_ar'
+  | 'translate_ar_de'
+  | 'sentence_order'
+  | 'grammar_correction'
+  | 'short_answer';
 
 export interface LessonQuizQuestion {
   id: string;
-  skill: 'vocabulary' | 'grammar' | 'comprehension' | 'expressions';
+  skill:
+    | 'vocabulary'
+    | 'grammar'
+    | 'comprehension'
+    | 'expressions'
+    | 'listening'
+    | 'translation'
+    | 'syntax';
+  questionType?: FinalQuizQuestionType;
   promptDe: string;
   promptAr: string;
   options: string[];
   correctIndex: number;
+  correctText?: string;
+  acceptableAnswers?: string[];
+  orderedTokens?: string[];
+  scrambledTokens?: string[];
+  hintAr?: string;
+  sourceRef?: string;
+  weaknessTag?: string;
   explanationAr: string;
 }
 
 export interface TranscriptSegment {
   /** Start time in seconds within the original audio/video. */
   tSec: number;
+  endSec?: number;
   textDe: string;
+  speaker?: string;
+  paragraphRef?: string;
+  sequence?: number;
 }
 
 export interface LearningLesson {
@@ -619,6 +711,10 @@ export interface LearningLesson {
   contentType: LearningContentType;
   difficulty: LearningDifficulty;
   provider: 'gemini' | 'structured_fallback';
+  aiStatus?: 'gemini_verified' | 'offline_fallback';
+  aiStatusNoteAr?: string;
+  aiModelUsed?: string;
+  stagesCompleted?: string[];
   cached: boolean;
   createdAt: string;
   sourceLimitationNoteAr?: string;
@@ -626,18 +722,25 @@ export interface LearningLesson {
   /** Honest coverage indicator: full = built from the actual source content, partial = title/description only. */
   coverage?: 'full' | 'partial' | 'unavailable';
   coverageNoteAr?: string;
+  extractionReport?: ExtractionReport;
   /** Timestamped transcript segments (when the spoken/written content was retrieved). */
   transcriptSegments?: TranscriptSegment[];
   overview: {
     titleDe: string;
     sourceName: string;
+    publisher?: string;
     sourceUrl?: string;
     topicAr: string;
     topicEn: string;
     cefrLevel: CEFRLevel;
+    sourceCefrLevel?: CEFRLevel;
+    learnerTargetCefr?: CEFRLevel;
     summaryDe: string;
     summaryAr: string;
+    learningObjectivesAr?: string[];
+    personalizationNoteAr?: string;
     estimatedMinutes: number;
+    sourceDurationLabel?: string;
     audioAvailable: boolean;
     audioUrl?: string;
     videoId?: string;
@@ -649,6 +752,9 @@ export interface LearningLesson {
   readingComprehension: LessonComprehensionQuestion[];
   listeningComprehension: {
     available: boolean;
+    hasOriginalAudio?: boolean;
+    hasOriginalVideo?: boolean;
+    audioLabelAr?: string;
     transcriptExcerptDe: string;
     noteAr: string;
     questions: LessonComprehensionQuestion[];
@@ -681,7 +787,45 @@ export interface WritingEvaluationResult {
   strengthsAr: string[];
   grammarNotesAr: string[];
   vocabularyTipAr: string;
+  rubric?: {
+    grammar: number;
+    vocabulary: number;
+    spelling: number;
+    coherence: number;
+    taskCompletion: number;
+    cefrFit: number;
+  };
   provider: 'gemini' | 'heuristic';
+}
+
+export type LearningJobStage =
+  | 'queued'
+  | 'extracting'
+  | 'transcribing'
+  | 'analyzing_language'
+  | 'translating_arabic'
+  | 'generating_modules'
+  | 'validating'
+  | 'finalizing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface LearningJobStatus {
+  jobId: string;
+  contentKey: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  stage: LearningJobStage;
+  stageLabelAr: string;
+  stageLabelEn: string;
+  progressPct: number;
+  completedStages: LearningJobStage[];
+  extractionStatus?: ExtractionStatus;
+  createdAt: string;
+  updatedAt: string;
+  lesson?: LearningLesson;
+  error?: string;
+  duplicateCoalesced?: boolean;
 }
 
 export interface LearningEngineErrorReport {

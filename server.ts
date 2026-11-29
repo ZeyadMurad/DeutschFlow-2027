@@ -36,8 +36,14 @@ import {
   analyzeGermanSentence,
   evaluateWritingPractice,
   generateLearningLesson,
+  getLearningEngineStatus,
   getLearningEngineTelemetry,
 } from './server/learningEngine.js';
+import {
+  cancelLearningJob,
+  enqueueOrGetLearningJob,
+  getLearningJob,
+} from './server/learningJobs.js';
 import {
   addLearningErrorReport,
   buildWeeklyReport,
@@ -1666,14 +1672,41 @@ async function startServer() {
     res.json(out);
   });
 
-  app.post('/api/learning-engine/generate', async (req, res) => {
-    const rateKey = getValidatedProfileId(req) || req.ip || 'anon';
-    const body = (req.body || {}) as Partial<LearningContentInput>;
-    if (!body.title && !body.text) {
-      res.status(400).json({ error: 'يرجى تحديد عنوان أو نص المحتوى لتحويله إلى درس.' });
-      return;
+  const buildLearningInputFromReq = (
+    req: express.Request,
+    body: Partial<LearningContentInput>
+  ): LearningContentInput => {
+    const profileId = getValidatedProfileId(req);
+    let learnerWeaknesses = Array.isArray(body.learnerWeaknesses) ? body.learnerWeaknesses.map(String) : undefined;
+    let learnerSavedWords = Array.isArray(body.learnerSavedWords) ? body.learnerSavedWords.map(String) : undefined;
+    let targetCefr = body.targetCefr;
+
+    if (profileId) {
+      try {
+        const profile = getOrCreateProfile(profileId);
+        if (!targetCefr) targetCefr = profile.cefrLevel;
+        if (!learnerSavedWords?.length && profile.vocabulary?.length) {
+          learnerSavedWords = profile.vocabulary.slice(0, 15).map((v) => v.word);
+        }
+        if (!learnerWeaknesses?.length) {
+          const weekly = buildWeeklyReport(profile);
+          const mistakeCats = (profile.mistakes || [])
+            .slice()
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 3)
+            .map((m) => m.category);
+          const merged = [
+            ...(weekly.report.weakestSkill ? [weekly.report.weakestSkill] : []),
+            ...mistakeCats,
+          ];
+          if (merged.length) learnerWeaknesses = Array.from(new Set(merged));
+        }
+      } catch {
+        // Non-blocking personalization lookup
+      }
     }
-    const input: LearningContentInput = {
+
+    return {
       sourceId: String(body.sourceId || `manual_${Date.now()}`),
       contentType: body.contentType || 'article',
       title: String(body.title || ''),
@@ -1686,8 +1719,65 @@ async function startServer() {
         body.difficulty === 'simplified' || body.difficulty === 'advanced'
           ? body.difficulty
           : 'original',
-      targetCefr: body.targetCefr,
+      targetCefr,
+      learnerWeaknesses,
+      learnerSavedWords,
+      forceRefresh: Boolean(body.forceRefresh),
     };
+  };
+
+  app.get('/api/learning-engine/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getLearningEngineStatus());
+  });
+
+  app.post('/api/learning-engine/jobs', (req, res) => {
+    const rateKey = getValidatedProfileId(req) || req.ip || 'anon';
+    const body = (req.body || {}) as Partial<LearningContentInput>;
+    if (!body.title && !body.text) {
+      res.status(400).json({ error: 'يرجى تحديد عنوان أو نص المحتوى لتحويله إلى درس.' });
+      return;
+    }
+    const input = buildLearningInputFromReq(req, body);
+    const combined = `${input.title}\n${input.text}`.trim();
+    if (combined.length < 20 || !/[a-zA-ZäöüÄÖÜß]{3,}/.test(combined)) {
+      res.status(400).json({
+        error:
+          'لا يتوفر نص ألماني أو وصف كافٍ لهذا المحتوى لتحويله إلى درس متكامل.',
+      });
+      return;
+    }
+    const job = enqueueOrGetLearningJob(input, rateKey);
+    res.status(job.status === 'completed' ? 200 : 202).json({ job });
+  });
+
+  app.get('/api/learning-engine/jobs/:jobId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const job = getLearningJob(String(req.params.jobId || ''));
+    if (!job) {
+      res.status(404).json({ error: 'Learning job not found' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.post('/api/learning-engine/jobs/:jobId/cancel', (req, res) => {
+    const job = cancelLearningJob(String(req.params.jobId || ''));
+    if (!job) {
+      res.status(404).json({ error: 'Learning job not found' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.post('/api/learning-engine/generate', async (req, res) => {
+    const rateKey = getValidatedProfileId(req) || req.ip || 'anon';
+    const body = (req.body || {}) as Partial<LearningContentInput>;
+    if (!body.title && !body.text) {
+      res.status(400).json({ error: 'يرجى تحديد عنوان أو نص المحتوى لتحويله إلى درس.' });
+      return;
+    }
+    const input = buildLearningInputFromReq(req, body);
     const result = await generateLearningLesson(input, rateKey);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });

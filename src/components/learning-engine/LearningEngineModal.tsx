@@ -1,16 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   Check,
   CheckCircle2,
+  ExternalLink,
   Flag,
   GraduationCap,
   Headphones,
   Layers,
   Loader2,
   PenLine,
+  Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Sparkles,
   Volume2,
   X,
@@ -19,14 +23,21 @@ import { usePreferences } from '../../context/PreferencesContext';
 import { useUserData } from '../../context/UserDataContext';
 import {
   analyzeSentenceViaEngine,
+  cancelLearningEngineJob,
   evaluateWritingViaEngine,
-  generateLearningEngineCourse,
+  pollLearningEngineJob,
   reportLearningEngineError,
+  startLearningEngineJob,
 } from '../../services/api';
+import { useGlobalAudio } from '../players/GlobalAudioContext';
 import type {
+  ExtractionStatus,
   LearningDifficulty,
+  LearningJobStatus,
   LearningLesson,
+  LessonQuizQuestion,
   SentenceAnalysisResult,
+  TranscriptSegment,
   UserMistake,
   WritingEvaluationResult,
 } from '../../types/media';
@@ -51,6 +62,86 @@ function speakDe(text: string) {
   window.speechSynthesis.speak(utt);
 }
 
+function formatTimestamp(sec?: number): string {
+  if (sec === undefined || !Number.isFinite(sec) || sec < 0) return '00:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function normalizeAnswerText(val: string): string {
+  return val
+    .toLowerCase()
+    .replace(/[.,!?;:„"«»'()[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractionStatusMeta(status?: ExtractionStatus): {
+  labelAr: string;
+  badgeClass: string;
+} {
+  switch (status) {
+    case 'COMPLETE':
+      return {
+        labelAr: 'استخراج كامل من المصدر الأصلي',
+        badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      };
+    case 'PARTIAL':
+      return {
+        labelAr: 'استخراج جزئي موثّق',
+        badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30',
+      };
+    case 'ARTICLE_ACCESS_RESTRICTED':
+      return {
+        labelAr: 'محتوى محمي باشتراك الناشر',
+        badgeClass: 'bg-orange-500/15 text-orange-800 dark:text-orange-300 border-orange-500/30',
+      };
+    case 'TRANSCRIPT_UNAVAILABLE':
+      return {
+        labelAr: 'النص التفريغي الكامل غير متاح',
+        badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30',
+      };
+    case 'AUDIO_UNAVAILABLE':
+      return {
+        labelAr: 'الملف الصوتي غير قابل للجلب المباشر',
+        badgeClass: 'bg-orange-500/15 text-orange-800 dark:text-orange-300 border-orange-500/30',
+      };
+    default:
+      return {
+        labelAr: 'تعذر الاستخراج الكامل',
+        badgeClass: 'bg-[#D85A40]/15 text-[#D85A40] border-[#D85A40]/30',
+      };
+  }
+}
+
+function focusLabelAr(focus?: string): string {
+  switch (focus) {
+    case 'main_idea':
+      return 'الفكرة الرئيسية';
+    case 'detail':
+      return 'تفصيل دقيق';
+    case 'argument':
+      return 'حجة وتحليل';
+    case 'cause_effect':
+      return 'سبب ونتيجة';
+    case 'speaker_opinion':
+      return 'موقف المتحدث';
+    case 'paragraph_relation':
+      return 'ترابط الفقرات';
+    default:
+      return '';
+  }
+}
+
+const JOB_PIPELINE_STAGES = [
+  { id: 'extracting', labelAr: 'الاستخراج' },
+  { id: 'analyzing_language', labelAr: 'فهم المصدر' },
+  { id: 'translating_arabic', labelAr: 'التحليل والترجمة' },
+  { id: 'generating_modules', labelAr: 'الوحدات والأسئلة' },
+  { id: 'validating', labelAr: 'التحقق' },
+] as const;
+
 export const LearningEngineModal: React.FC = () => {
   const { lang } = usePreferences();
   const {
@@ -60,9 +151,11 @@ export const LearningEngineModal: React.FC = () => {
     completeLearningEngineCourseClient,
     learnerProfile,
   } = useUserData();
+  const { playDirectAudioUrl, mode: audioMode, currentTime: audioCurrentTime } = useGlobalAudio();
 
   const [difficulty, setDifficulty] = useState<LearningDifficulty>('original');
   const [lesson, setLesson] = useState<LearningLesson | null>(null);
+  const [jobStatus, setJobStatus] = useState<LearningJobStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [step, setStep] = useState<EngineStep>('overview');
@@ -74,10 +167,18 @@ export const LearningEngineModal: React.FC = () => {
   // Interactive Grammar / Comprehension / Final Quiz answers
   const [grammarAnswers, setGrammarAnswers] = useState<Record<number, number>>({});
   const [readingAnswers, setReadingAnswers] = useState<Record<string, string>>({});
+  const [readingShortRevealed, setReadingShortRevealed] = useState<Record<string, boolean>>({});
   const [listeningAnswers, setListeningAnswers] = useState<Record<string, string>>({});
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizOrderAnswers, setQuizOrderAnswers] = useState<Record<string, string[]>>({});
+  const [quizTextAnswers, setQuizTextAnswers] = useState<Record<string, string>>({});
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [quizScorePct, setQuizScorePct] = useState<number | null>(null);
+
+  // Listening seek tracking
+  const youtubeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [activeSegmentIdx, setActiveSegmentIdx] = useState<number | null>(null);
+  const [ytStartAt, setYtStartAt] = useState<number>(0);
 
   // Sentence Analyzer state
   const [selectedSentenceIdx, setSelectedSentenceIdx] = useState<number>(0);
@@ -98,44 +199,147 @@ export const LearningEngineModal: React.FC = () => {
   const [reportSent, setReportSent] = useState(false);
   const [reportSending, setReportSending] = useState(false);
 
-  const loadCourse = async (diff: LearningDifficulty) => {
-    if (!learningEngineInput) return;
-    setLoading(true);
-    setErrorMsg('');
+  // Active polling / run cancellation guard
+  const activeRunIdRef = useRef<number>(0);
+  const pollTimerRef = useRef<number | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
+
+  const clearPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  const resetLessonUiState = () => {
     setLesson(null);
+    setJobStatus(null);
     setStep('overview');
     setSavedWords({});
     setGrammarAnswers({});
     setReadingAnswers({});
+    setReadingShortRevealed({});
     setListeningAnswers({});
     setQuizAnswers({});
+    setQuizOrderAnswers({});
+    setQuizTextAnswers({});
     setQuizSubmitted(false);
     setQuizScorePct(null);
     setCustomAnalysis(null);
     setWritingText('');
     setWritingEval(null);
     setWritingError('');
+    setActiveSegmentIdx(null);
+    setYtStartAt(0);
+  };
+
+  const loadCourse = async (diff: LearningDifficulty, forceRefresh = false) => {
+    if (!learningEngineInput) return;
+    clearPolling();
+    const runId = ++activeRunIdRef.current;
+    activeJobIdRef.current = null;
+
+    setLoading(true);
+    setErrorMsg('');
+    resetLessonUiState();
+
     try {
-      const res = await generateLearningEngineCourse({
+      const initialJob = await startLearningEngineJob({
         ...learningEngineInput,
         difficulty: diff,
         targetCefr: learnerProfile?.cefrLevel || learningEngineInput.targetCefr,
+        forceRefresh,
       });
-      setLesson(res);
+
+      if (activeRunIdRef.current !== runId) return;
+      activeJobIdRef.current = initialJob.jobId;
+      setJobStatus(initialJob);
+
+      if (initialJob.status === 'completed' && initialJob.lesson) {
+        setLesson(initialJob.lesson);
+        setLoading(false);
+        return;
+      }
+      if (initialJob.status === 'failed') {
+        setErrorMsg(initialJob.error || 'تعذر توليد الدرس الذكي لهذا المحتوى.');
+        setLoading(false);
+        return;
+      }
+      if (initialJob.status === 'cancelled') {
+        setLoading(false);
+        return;
+      }
+
+      const startedAt = Date.now();
+      const pollLoop = async () => {
+        if (activeRunIdRef.current !== runId) return;
+        if (Date.now() - startedAt > 110_000) {
+          setErrorMsg('استغرق بناء الدرس وقتاً أطول من المعتاد. يرجى إعادة المحاولة.');
+          setLoading(false);
+          return;
+        }
+        try {
+          const updated = await pollLearningEngineJob(initialJob.jobId);
+          if (activeRunIdRef.current !== runId) return;
+          setJobStatus(updated);
+
+          if (updated.status === 'completed' && updated.lesson) {
+            setLesson(updated.lesson);
+            setLoading(false);
+            return;
+          }
+          if (updated.status === 'failed') {
+            setErrorMsg(updated.error || 'تعذر توليد الدرس الذكي لهذا المحتوى.');
+            setLoading(false);
+            return;
+          }
+          if (updated.status === 'cancelled') {
+            setErrorMsg('تم إيقاف عملية بناء الدرس.');
+            setLoading(false);
+            return;
+          }
+          pollTimerRef.current = window.setTimeout(pollLoop, 900);
+        } catch (err) {
+          if (activeRunIdRef.current !== runId) return;
+          setErrorMsg(err instanceof Error ? err.message : 'تعذر متابعة حالة الدرس.');
+          setLoading(false);
+        }
+      };
+
+      pollTimerRef.current = window.setTimeout(pollLoop, 750);
     } catch (err) {
+      if (activeRunIdRef.current !== runId) return;
       setErrorMsg(err instanceof Error ? err.message : 'تعذر تحميل الدرس الذكي حالياً.');
-    } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCancelJob = async () => {
+    clearPolling();
+    const jobId = activeJobIdRef.current;
+    activeRunIdRef.current += 1;
+    setLoading(false);
+    setErrorMsg('تم إلغاء إنشاء الدرس.');
+    if (jobId) {
+      await cancelLearningEngineJob(jobId).catch(() => null);
     }
   };
 
   useEffect(() => {
     if (!learningEngineInput) {
+      clearPolling();
+      activeRunIdRef.current += 1;
       setLesson(null);
+      setJobStatus(null);
       return;
     }
     setDifficulty(learningEngineInput.difficulty || 'original');
     void loadCourse(learningEngineInput.difficulty || 'original');
+
+    return () => {
+      clearPolling();
+      activeRunIdRef.current += 1;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [learningEngineInput?.sourceId, learningEngineInput?.title]);
 
@@ -239,21 +443,93 @@ export const LearningEngineModal: React.FC = () => {
     }
   };
 
+  const handleSeekTranscriptSegment = (seg: TranscriptSegment, idx: number) => {
+    setActiveSegmentIdx(idx);
+    if (lesson?.overview.videoId) {
+      const win = youtubeIframeRef.current?.contentWindow;
+      if (win) {
+        win.postMessage(
+          JSON.stringify({ event: 'command', func: 'seekTo', args: [seg.tSec, true] }),
+          '*'
+        );
+        win.postMessage(
+          JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+          '*'
+        );
+      } else {
+        setYtStartAt(Math.max(0, Math.floor(seg.tSec)));
+      }
+      return;
+    }
+    if (lesson?.overview.audioUrl) {
+      playDirectAudioUrl({
+        id: lesson.sourceId,
+        title: lesson.overview.titleDe,
+        subtitle: lesson.overview.sourceName,
+        audioUrl: lesson.overview.audioUrl,
+        url: lesson.overview.sourceUrl,
+        seekSeconds: seg.tSec,
+      });
+      return;
+    }
+    speakDe(seg.textDe);
+  };
+
+  const isQuizQuestionCorrect = (q: LessonQuizQuestion): { correct: boolean; userLabel: string; expectedLabel: string } => {
+    const qType = q.questionType || 'mcq';
+    if (qType === 'sentence_order' && q.orderedTokens?.length) {
+      const chosenTokens = quizOrderAnswers[q.id] || [];
+      const expected = q.orderedTokens.join(' ');
+      const actual = chosenTokens.join(' ');
+      return {
+        correct: normalizeAnswerText(actual) === normalizeAnswerText(expected),
+        userLabel: actual || 'Unanswered',
+        expectedLabel: expected,
+      };
+    }
+    if (qType === 'short_answer' && (!q.options || q.options.length === 0)) {
+      const userVal = quizTextAnswers[q.id] || '';
+      const normUser = normalizeAnswerText(userVal);
+      const validSet = [
+        ...(q.acceptableAnswers || []),
+        ...(q.correctText ? [q.correctText] : []),
+      ].map(normalizeAnswerText).filter(Boolean);
+      const ok = Boolean(normUser && validSet.some((ans) => normUser === ans || normUser.includes(ans)));
+      return {
+        correct: ok,
+        userLabel: userVal || 'Unanswered',
+        expectedLabel: q.correctText || validSet[0] || '',
+      };
+    }
+    const chosen = quizAnswers[q.id];
+    const expected = q.options[q.correctIndex] || q.correctText || '';
+    return {
+      correct: chosen === q.correctIndex,
+      userLabel: typeof chosen === 'number' ? q.options[chosen] || '—' : 'Unanswered',
+      expectedLabel: expected,
+    };
+  };
+
   const handleSubmitFinalQuiz = async () => {
     if (!lesson || !lesson.finalQuiz.length) return;
     let correct = 0;
     const mistakes: Array<Omit<UserMistake, 'id' | 'count' | 'lastSeenAt'>> = [];
 
     for (const q of lesson.finalQuiz) {
-      const chosen = quizAnswers[q.id];
-      if (chosen === q.correctIndex) {
+      const outcome = isQuizQuestionCorrect(q);
+      if (outcome.correct) {
         correct += 1;
       } else {
         mistakes.push({
-          category: q.skill === 'grammar' ? 'grammar' : q.skill === 'comprehension' ? 'comprehension' : 'vocabulary',
+          category:
+            q.skill === 'grammar' || q.skill === 'syntax'
+              ? 'grammar'
+              : q.skill === 'comprehension' || q.skill === 'listening'
+              ? 'comprehension'
+              : 'vocabulary',
           promptDe: q.promptDe,
-          expected: q.options[q.correctIndex] || '',
-          userAnswer: typeof chosen === 'number' ? (q.options[chosen] || '—') : 'Unanswered',
+          expected: outcome.expectedLabel,
+          userAnswer: outcome.userLabel,
           explanationAr: q.explanationAr,
           cefrLevel: lesson.overview.cefrLevel,
         });
@@ -308,6 +584,7 @@ export const LearningEngineModal: React.FC = () => {
   ];
 
   const writingWordCount = writingText.trim() ? writingText.trim().split(/\s+/).length : 0;
+  const extBadge = extractionStatusMeta(lesson?.extractionReport?.status);
 
   return (
     <div
@@ -321,7 +598,7 @@ export const LearningEngineModal: React.FC = () => {
         <div className="px-4 sm:px-6 py-4 bg-gradient-to-r from-[#093D38] via-[#0D4A42] to-[#062B27] text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-[11px] text-[#E8C35A] font-semibold">
-              <GraduationCap className="w-4 h-4" />
+              <GraduationCap className="w-4 h-4 shrink-0" />
               <span>DeutschFlow Learning Engine · From Content to Fluency</span>
             </div>
             <h2 className="text-sm sm:text-lg font-bold font-german truncate mt-0.5" dir="ltr">
@@ -330,10 +607,11 @@ export const LearningEngineModal: React.FC = () => {
             <p className="text-[11px] text-[#DFECE9] truncate">
               {learningEngineInput.sourceName} · {learningEngineInput.contentType}
               {lesson ? ` · ${lesson.overview.cefrLevel} · ~${lesson.overview.estimatedMinutes} min` : ''}
+              {lesson?.overview.sourceDurationLabel ? ` · ${lesson.overview.sourceDurationLabel}` : ''}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             {/* Difficulty Selector */}
             <div className="flex items-center bg-black/25 rounded-xl p-0.5 text-[11px] border border-white/15">
               {(
@@ -360,6 +638,17 @@ export const LearningEngineModal: React.FC = () => {
               ))}
             </div>
 
+            {lesson && !loading && (
+              <button
+                type="button"
+                onClick={() => void loadCourse(difficulty, true)}
+                title="إعادة استخراج وتحديث الدرس"
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-[#7FF9EB] cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -374,7 +663,11 @@ export const LearningEngineModal: React.FC = () => {
 
             <button
               type="button"
-              onClick={closeLearningEngine}
+              onClick={() => {
+                clearPolling();
+                activeRunIdRef.current += 1;
+                closeLearningEngine();
+              }}
               aria-label="Close"
               className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
             >
@@ -429,14 +722,58 @@ export const LearningEngineModal: React.FC = () => {
         {/* Main Scrollable Course Body */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-5">
           {loading ? (
-            <div className="py-16 flex flex-col items-center justify-center text-center space-y-3">
-              <Loader2 className="w-9 h-9 animate-spin text-[#C8962E]" />
-              <p className="text-sm font-semibold text-[#093D38] dark:text-[#7FF9EB]">
-                جارٍ تحويل المحتوى الألماني إلى درس تفاعلي متكامل...
-              </p>
-              <p className="text-xs text-[#52615D] dark:text-[#9EC5BE] max-w-md">
-                يستخرج المحرك المفردات الأساسية، القواعد في السياق، التعابير، تحليل الجمل، وأسئلة الفهم بالاعتماد على النص الحقيقي للمصدر فقط.
-              </p>
+            <div className="py-12 px-4 flex flex-col items-center justify-center text-center space-y-4 max-w-lg mx-auto">
+              <Loader2 className="w-10 h-10 animate-spin text-[#C8962E]" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-[#093D38] dark:text-[#7FF9EB]">
+                  {jobStatus?.stageLabelAr || 'جارٍ تحويل المحتوى الألماني إلى درس تفاعلي متكامل...'}
+                </p>
+                <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
+                  {jobStatus?.stageLabelEn || 'Extracting real German text and constructing 9 interactive modules...'}
+                </p>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="w-full space-y-2">
+                <div className="w-full h-2.5 rounded-full bg-[#093D38]/12 dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#C8962E] to-[#3EF2DF] transition-all duration-500"
+                    style={{ width: `${Math.max(8, jobStatus?.progressPct || 12)}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+                  {JOB_PIPELINE_STAGES.map((st) => {
+                    const done =
+                      jobStatus?.completedStages?.includes(st.id) ||
+                      (st.id === 'extracting' && jobStatus?.completedStages?.includes('transcribing'));
+                    const active =
+                      jobStatus?.stage === st.id ||
+                      (st.id === 'extracting' && jobStatus?.stage === 'transcribing');
+                    return (
+                      <span
+                        key={st.id}
+                        className={`px-2 py-0.5 rounded-lg border ${
+                          done
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                            : active
+                            ? 'bg-[#E8C35A]/20 text-[#966C14] dark:text-[#E8C35A] border-[#E8C35A]/45 font-bold'
+                            : 'bg-white/50 dark:bg-[#05231F] text-[#52615D] dark:text-[#9EC5BE] border-[#0D4A42]/10'
+                        }`}
+                      >
+                        {st.labelAr}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleCancelJob()}
+                className="px-4 py-1.5 rounded-xl bg-white dark:bg-[#072B26] border border-[#D85A40]/35 text-[#D85A40] text-xs font-semibold cursor-pointer hover:bg-[#D85A40]/10"
+              >
+                إيقاف العملية
+              </button>
             </div>
           ) : errorMsg ? (
             <div className="rounded-2xl bg-[#D85A40]/10 border border-[#D85A40]/30 p-6 text-center space-y-3">
@@ -444,7 +781,7 @@ export const LearningEngineModal: React.FC = () => {
               <p className="text-sm font-semibold text-[#172320] dark:text-white">{errorMsg}</p>
               <button
                 type="button"
-                onClick={() => void loadCourse(difficulty)}
+                onClick={() => void loadCourse(difficulty, true)}
                 className="px-4 py-2 rounded-xl bg-[#093D38] text-white text-xs font-semibold cursor-pointer"
               >
                 إعادة المحاولة
@@ -452,12 +789,81 @@ export const LearningEngineModal: React.FC = () => {
             </div>
           ) : lesson ? (
             <>
-              {/* Source Transparency Notice */}
-              {(lesson.sourceLimitationNoteAr || lesson.sourceLimitationNoteEn) && (
-                <div className="rounded-xl bg-[#C8962E]/15 border border-[#C8962E]/35 px-4 py-2.5 text-xs text-[#6E4F12] dark:text-[#FBE8A6]">
-                  {lang === 'ar' ? lesson.sourceLimitationNoteAr : lesson.sourceLimitationNoteEn}
+              {/* Honest Extraction & AI Status Strip */}
+              <div className="rounded-2xl bg-white dark:bg-[#072B26] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/22 p-3.5 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-2.5 py-0.5 rounded-lg border font-semibold ${extBadge.badgeClass}`}>
+                      {extBadge.labelAr}
+                      {lesson.extractionReport ? ` (${lesson.extractionReport.coveragePct}%)` : ''}
+                    </span>
+
+                    <span
+                      className={`px-2.5 py-0.5 rounded-lg border font-semibold ${
+                        lesson.aiStatus === 'gemini_verified'
+                          ? 'bg-[#093D38]/10 text-[#093D38] dark:bg-[#3EF2DF]/15 dark:text-[#7FF9EB] border-[#3EF2DF]/30'
+                          : 'bg-[#C8962E]/15 text-[#7A560F] dark:text-[#FFE99E] border-[#C8962E]/35'
+                      }`}
+                    >
+                      {lesson.aiStatus === 'gemini_verified'
+                        ? `Gemini AI (${lesson.aiModelUsed || 'gemini-4-hydrogen'})`
+                        : 'محلّل لغوي مدمج (وضع عدم الاتصال)'}
+                    </span>
+
+                    {lesson.cached && (
+                      <span className="px-2 py-0.5 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[#52615D] dark:text-[#9EC5BE]">
+                        محفوظ مسبقاً
+                      </span>
+                    )}
+                  </div>
+
+                  {lesson.extractionReport && (
+                    <span className="text-[11px] font-mono-num text-[#52615D] dark:text-[#9EC5BE]">
+                      {lesson.extractionReport.wordCount} كلمة أصلية
+                    </span>
+                  )}
                 </div>
-              )}
+
+                {(lesson.aiStatusNoteAr || lesson.sourceLimitationNoteAr || lesson.coverageNoteAr) && (
+                  <p className="text-[11px] text-[#52615D] dark:text-[#CFE5E0] leading-relaxed">
+                    {lesson.sourceLimitationNoteAr || lesson.coverageNoteAr}
+                    {lesson.aiStatus !== 'gemini_verified' && lesson.aiStatusNoteAr
+                      ? ` — ${lesson.aiStatusNoteAr}`
+                      : ''}
+                  </p>
+                )}
+
+                {lesson.extractionReport?.alternatives && lesson.extractionReport.alternatives.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {lesson.extractionReport.alternatives.map((alt, i) =>
+                      alt.action === 'open_source' && alt.url ? (
+                        <a
+                          key={i}
+                          href={alt.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded-lg bg-[#093D38] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{lang === 'ar' ? alt.labelAr : alt.labelEn}</span>
+                        </a>
+                      ) : alt.action === 'retry_simplified' ? (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => {
+                            setDifficulty('simplified');
+                            void loadCourse('simplified');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#E8C35A]/25 text-[#093D38] dark:text-[#E8C35A] text-[11px] font-semibold cursor-pointer"
+                        >
+                          {lang === 'ar' ? alt.labelAr : alt.labelEn}
+                        </button>
+                      ) : null
+                    )}
+                  </div>
+                )}
+              </div>
 
               {/* STEP 1: OVERVIEW */}
               {step === 'overview' && (
@@ -466,7 +872,10 @@ export const LearningEngineModal: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-xs font-semibold text-[#C8962E]">
-                          {lesson.overview.topicAr} · {lesson.overview.cefrLevel}
+                          {lesson.overview.topicAr} · مستوى المصدر: {lesson.overview.sourceCefrLevel || lesson.overview.cefrLevel}
+                          {lesson.overview.learnerTargetCefr
+                            ? ` · مستواك: ${lesson.overview.learnerTargetCefr}`
+                            : ''}
                         </span>
                         <h3 className="text-lg font-bold font-german text-[#093D38] dark:text-white mt-0.5" dir="ltr">
                           {lesson.overview.titleDe}
@@ -488,6 +897,23 @@ export const LearningEngineModal: React.FC = () => {
                     <p className="text-sm leading-relaxed text-[#52615D] dark:text-[#CFE5E0] border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/20 pt-3">
                       {lesson.overview.summaryAr}
                     </p>
+
+                    {lesson.overview.learningObjectivesAr && lesson.overview.learningObjectivesAr.length > 0 && (
+                      <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3.5 space-y-1.5">
+                        <p className="text-xs font-bold text-[#093D38] dark:text-[#E8C35A]">أهداف هذا الدرس:</p>
+                        <ul className="text-xs space-y-1 text-[#52615D] dark:text-[#CFE5E0] list-disc ps-4">
+                          {lesson.overview.learningObjectivesAr.map((obj, idx) => (
+                            <li key={idx}>{obj}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {lesson.overview.personalizationNoteAr && (
+                      <p className="text-xs text-[#C8962E] font-medium">
+                        تخصيص المسار: {lesson.overview.personalizationNoteAr}
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -582,6 +1008,7 @@ export const LearningEngineModal: React.FC = () => {
                               <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE] mt-0.5">
                                 {v.wordCategory} · {v.cefrLevel}
                                 {v.plural ? ` · Pl.: ${v.plural}` : ''}
+                                {v.sourceRef ? ` · ${v.sourceRef}` : ''}
                                 {v.phoneticHint ? ` · (${v.phoneticHint})` : ''}
                               </p>
                             </div>
@@ -617,6 +1044,15 @@ export const LearningEngineModal: React.FC = () => {
                               ? ` · (${v.contextualMeaningAr})`
                               : ''}
                           </p>
+
+                          {v.verbForms && (v.verbForms.presentConjugation || v.verbForms.pastParticiple) && (
+                            <p className="text-[11px] font-german text-[#093D38] dark:text-[#7FF9EB] bg-[#F7F3EA] dark:bg-[#041B18] rounded-lg px-2.5 py-1" dir="ltr">
+                              {[v.verbForms.infinitive, v.verbForms.presentConjugation, v.verbForms.pastParticiple]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+
                           <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-2.5 text-xs space-y-1">
                             <p className="font-german text-[#172320] dark:text-[#F4EFE3]" dir="ltr">
                               {v.exampleDe}
@@ -655,11 +1091,18 @@ export const LearningEngineModal: React.FC = () => {
                         )}
                         <div className="space-y-1.5">
                           {g.examples.map((ex, i) => (
-                            <div key={i} className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] px-3 py-2 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                              <span className="font-german font-semibold" dir="ltr">
-                                {ex.de}
-                              </span>
-                              <span className="text-[#52615D] dark:text-[#9EC5BE]">{ex.ar}</span>
+                            <div key={i} className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] px-3 py-2 text-xs space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-german font-semibold" dir="ltr">
+                                  {ex.de}
+                                </span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/70 dark:bg-[#072B26] text-[#52615D] dark:text-[#9EC5BE]">
+                                  {ex.origin === 'ai_supplementary'
+                                    ? 'مثال تدريبي إضافي'
+                                    : `من المصدر الأصلي${ex.sourceRef ? ` (${ex.sourceRef})` : ''}`}
+                                </span>
+                              </div>
+                              <p className="text-[#52615D] dark:text-[#9EC5BE]">{ex.ar}</p>
                             </div>
                           ))}
                         </div>
@@ -716,6 +1159,7 @@ export const LearningEngineModal: React.FC = () => {
                         <div>
                           <span className="text-[11px] font-semibold text-[#C8962E] uppercase">
                             {exp.register}
+                            {exp.sourceRef ? ` · ${exp.sourceRef}` : ''}
                           </span>
                           <h4 className="text-base font-bold font-german text-[#093D38] dark:text-[#7FF9EB]" dir="ltr">
                             {exp.expressionDe}
@@ -726,6 +1170,7 @@ export const LearningEngineModal: React.FC = () => {
                           onClick={() =>
                             void handleSaveSingleWord(exp.expressionDe, exp.meaningAr, exp.exampleDe, {
                               wordCategory: 'expression',
+                              exampleAr: exp.exampleAr,
                             })
                           }
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
@@ -741,17 +1186,22 @@ export const LearningEngineModal: React.FC = () => {
                         {exp.meaningAr}
                       </p>
                       <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{exp.usageNoteAr}</p>
-                      <div className="flex items-center justify-between gap-2 bg-[#F7F3EA] dark:bg-[#041B18] rounded-xl px-3 py-2 text-xs">
-                        <span className="font-german" dir="ltr">
-                          {exp.exampleDe}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => speakDe(exp.exampleDe)}
-                          className="p-1 text-[#093D38] dark:text-[#7FF9EB] cursor-pointer"
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                        </button>
+                      <div className="bg-[#F7F3EA] dark:bg-[#041B18] rounded-xl px-3 py-2 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-german" dir="ltr">
+                            {exp.exampleDe}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => speakDe(exp.exampleDe)}
+                            className="p-1 text-[#093D38] dark:text-[#7FF9EB] cursor-pointer shrink-0"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {exp.exampleAr && (
+                          <p className="text-[#52615D] dark:text-[#9EC5BE]">{exp.exampleAr}</p>
+                        )}
                       </div>
                     </article>
                   ))}
@@ -761,7 +1211,6 @@ export const LearningEngineModal: React.FC = () => {
               {/* STEP 5: INTERACTIVE SENTENCE ANALYZER */}
               {step === 'sentences' && (
                 <div className="space-y-4">
-                  {/* Interactive Custom Sentence Analyzer */}
                   <form onSubmit={handleAnalyzeCustomSentence} className="df-card rounded-2xl p-4 space-y-3">
                     <h3 className="text-sm font-bold text-[#093D38] dark:text-[#E8C35A] flex items-center gap-2">
                       <Sparkles className="w-4 h-4" />
@@ -774,7 +1223,7 @@ export const LearningEngineModal: React.FC = () => {
                         onChange={(e) => setCustomSentence(e.target.value)}
                         placeholder="الصق أو اكتب أي جملة ألمانية لتحليل مفرداتها وأفعالها وحالاتها الإعرابية..."
                         dir="ltr"
-                        className="flex-1 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0D4A42]/18 dark:border-[#3EF2DF]/28 text-sm font-german"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0D4A42]/18 dark:border-[#3EF2DF]/28 text-sm font-german"
                       />
                       <button
                         type="submit"
@@ -815,11 +1264,10 @@ export const LearningEngineModal: React.FC = () => {
                     )}
                   </form>
 
-                  {/* Pre-extracted Sentences From Source */}
                   {lesson.sentenceAnalysisBank.length > 0 && (
                     <div className="space-y-3">
                       <div className="flex flex-wrap gap-1.5">
-                        {lesson.sentenceAnalysisBank.map((_, idx) => (
+                        {lesson.sentenceAnalysisBank.map((sent, idx) => (
                           <button
                             key={idx}
                             type="button"
@@ -831,6 +1279,7 @@ export const LearningEngineModal: React.FC = () => {
                             }`}
                           >
                             جملة {idx + 1}
+                            {sent.sourceRef ? ` (${sent.sourceRef})` : ''}
                           </button>
                         ))}
                       </div>
@@ -906,76 +1355,213 @@ export const LearningEngineModal: React.FC = () => {
                       <span>أسئلة فهم المقروء ({lesson.readingComprehension.length})</span>
                     </h3>
                     <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
-                      اختر الإجابة الصحيحة بناءً على النص الفعلي للمحتوى:
+                      اختر الإجابة الصحيحة أو اكتب إجابتك القصيرة بناءً على النص الفعلي للمحتوى:
                     </p>
                   </div>
                   {lesson.readingComprehension.map((q) => {
                     const chosen = readingAnswers[q.id];
+                    const isShort = q.type === 'short_answer' || (!q.options?.length && q.type !== 'true_false');
+                    const revealed = readingShortRevealed[q.id];
+                    const focusText = focusLabelAr(q.focus);
+
                     return (
                       <div key={q.id} className="df-card rounded-2xl p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          {focusText && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#C8962E]/15 text-[#966C14] dark:text-[#E8C35A] font-semibold">
+                              {focusText}
+                            </span>
+                          )}
+                          {q.sourceRef && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#F7F3EA] dark:bg-[#041B18] text-[#52615D] dark:text-[#9EC5BE]">
+                              المرجع: {q.sourceRef}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-sm font-bold font-german" dir="ltr">{q.questionDe}</p>
                         <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.questionAr}</p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {(q.options || ['Richtig', 'Falsch']).map((opt) => {
-                            const isPicked = chosen === opt;
-                            const isRight = opt === q.correctAnswer;
-                            return (
-                              <button
-                                key={opt}
-                                type="button"
-                                onClick={() => setReadingAnswers((p) => ({ ...p, [q.id]: opt }))}
-                                className={`px-3 py-2 rounded-xl text-xs text-start font-german border cursor-pointer ${
-                                  !chosen
-                                    ? 'bg-[#F7F3EA] dark:bg-[#041B18] border-[#0D4A42]/15 dark:border-[#3EF2DF]/22'
-                                    : isRight
-                                    ? 'bg-[#093D38] text-[#7FF9EB] border-[#3EF2DF]'
-                                    : isPicked
-                                    ? 'bg-[#D85A40]/20 text-[#D85A40] border-[#D85A40]'
-                                    : 'opacity-65 bg-[#F7F3EA] dark:bg-[#041B18]'
-                                }`}
+
+                        {isShort ? (
+                          <div className="space-y-2">
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={chosen || ''}
+                                onChange={(e) => setReadingAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                                placeholder="اكتب إجابتك المختصرة هنا..."
                                 dir="ltr"
+                                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0D4A42]/18 dark:border-[#3EF2DF]/24 text-xs font-german"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setReadingShortRevealed((p) => ({ ...p, [q.id]: true }))}
+                                className="px-3.5 py-2 rounded-xl bg-[#093D38] text-white text-xs font-semibold cursor-pointer shrink-0"
                               >
-                                {opt}
+                                تحقق من الإجابة النموذجية
                               </button>
-                            );
-                          })}
-                        </div>
-                        {chosen && <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>}
+                            </div>
+                            {revealed && (
+                              <div className="rounded-xl bg-[#093D38]/10 dark:bg-[#3EF2DF]/10 border border-[#093D38]/20 p-3 text-xs space-y-1">
+                                <p className="font-bold text-[#093D38] dark:text-[#7FF9EB]" dir="ltr">
+                                  الإجابة النموذجية: {q.correctAnswer}
+                                </p>
+                                <p className="text-[#52615D] dark:text-[#CFE5E0]">{q.explanationAr}</p>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {(q.options || ['Richtig', 'Falsch']).map((opt) => {
+                                const isPicked = chosen === opt;
+                                const isRight = opt === q.correctAnswer;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() => setReadingAnswers((p) => ({ ...p, [q.id]: opt }))}
+                                    className={`px-3 py-2 rounded-xl text-xs text-start font-german border cursor-pointer ${
+                                      !chosen
+                                        ? 'bg-[#F7F3EA] dark:bg-[#041B18] border-[#0D4A42]/15 dark:border-[#3EF2DF]/22'
+                                        : isRight
+                                        ? 'bg-[#093D38] text-[#7FF9EB] border-[#3EF2DF]'
+                                        : isPicked
+                                        ? 'bg-[#D85A40]/20 text-[#D85A40] border-[#D85A40]'
+                                        : 'opacity-65 bg-[#F7F3EA] dark:bg-[#041B18]'
+                                    }`}
+                                    dir="ltr"
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {chosen && <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>}
+                          </>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               )}
 
-              {/* STEP 7: LISTENING COMPREHENSION */}
+              {/* STEP 7: LISTENING COMPREHENSION + REAL TIMELINE SEEK */}
               {step === 'listening' && (
                 <div className="space-y-4">
                   <div className="df-card rounded-2xl p-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-base font-bold text-[#093D38] dark:text-[#E8C35A] flex items-center gap-2">
-                        <Headphones className="w-4 h-4" />
-                        <span>التدريب السمعي (Listening Comprehension)</span>
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => speakDe(lesson.listeningComprehension.transcriptExcerptDe)}
-                        className="px-3.5 py-2 rounded-xl bg-[#D85A40] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                        <span>تشغيل المقطع الصوتي (de-DE)</span>
-                      </button>
+                      <div>
+                        <h3 className="text-base font-bold text-[#093D38] dark:text-[#E8C35A] flex items-center gap-2">
+                          <Headphones className="w-4 h-4" />
+                          <span>التدريب السمعي (Listening Comprehension)</span>
+                        </h3>
+                        <p className="text-[11px] font-semibold text-[#C8962E] mt-0.5">
+                          {lesson.listeningComprehension.audioLabelAr ||
+                            (lesson.overview.audioUrl
+                              ? 'التسجيل الصوتي الأصلي'
+                              : lesson.overview.videoId
+                              ? 'الفيديو الأصلي مع التفريغ المتزامن'
+                              : 'النطق المساعد للمتصفح (de-DE TTS)')}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {lesson.overview.audioUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playDirectAudioUrl({
+                                id: lesson.sourceId,
+                                title: lesson.overview.titleDe,
+                                subtitle: lesson.overview.sourceName,
+                                audioUrl: lesson.overview.audioUrl!,
+                                url: lesson.overview.sourceUrl,
+                                seekSeconds: 0,
+                              })
+                            }
+                            className="px-3.5 py-2 rounded-xl bg-[#093D38] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>تشغيل الصوت الأصلي</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => speakDe(lesson.listeningComprehension.transcriptExcerptDe)}
+                          className="px-3.5 py-2 rounded-xl bg-[#D85A40] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Volume2 className="w-4 h-4" />
+                          <span>نطق المقتطف (Browser TTS de-DE)</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {lesson.overview.videoId && (
+                      <div className="aspect-video w-full rounded-2xl overflow-hidden bg-black border border-[#0D4A42]/20">
+                        <iframe
+                          ref={youtubeIframeRef}
+                          title={lesson.overview.titleDe}
+                          src={`https://www.youtube.com/embed/${encodeURIComponent(lesson.overview.videoId)}?enablejsapi=1&rel=0&start=${ytStartAt}`}
+                          className="w-full h-full"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                        />
+                      </div>
+                    )}
+
                     <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
                       {lesson.listeningComprehension.noteAr}
                     </p>
-                    <details className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3 text-xs">
-                      <summary className="cursor-pointer font-semibold text-[#093D38] dark:text-[#7FF9EB]">
-                        إظهار النص المقروء (المقتبس من المصدر فقط)
-                      </summary>
-                      <p className="mt-2 font-german leading-relaxed" dir="ltr">
-                        {lesson.listeningComprehension.transcriptExcerptDe}
-                      </p>
-                    </details>
+
+                    {lesson.transcriptSegments && lesson.transcriptSegments.length > 0 ? (
+                      <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-[#093D38] dark:text-[#7FF9EB]">
+                            النص المفرغ التفاعلي ({lesson.transcriptSegments.length} مقطع — اضغط على أي مقطع للانتقال والاستماع)
+                          </span>
+                          {audioMode === 'podcast' && (
+                            <span className="font-mono-num text-[11px] text-[#C8962E]">
+                              {formatTimestamp(audioCurrentTime)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="max-h-64 overflow-y-auto space-y-1.5 pe-1">
+                          {lesson.transcriptSegments.map((seg, idx) => {
+                            const isActive = activeSegmentIdx === idx;
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => handleSeekTranscriptSegment(seg, idx)}
+                                className={`w-full text-start px-3 py-2 rounded-xl text-xs border transition-colors cursor-pointer flex items-start gap-2.5 ${
+                                  isActive
+                                    ? 'bg-[#093D38] text-white border-[#E8C35A]'
+                                    : 'bg-white dark:bg-[#072B26] border-[#0D4A42]/12 dark:border-[#3EF2DF]/20 hover:border-[#C8962E]'
+                                }`}
+                                dir="ltr"
+                              >
+                                <span className="font-mono-num text-[11px] font-bold text-[#C8962E] shrink-0 mt-0.5">
+                                  {seg.tSec > 0 ? formatTimestamp(seg.tSec) : seg.paragraphRef || `#${idx + 1}`}
+                                </span>
+                                <span className="font-german leading-relaxed">
+                                  {seg.speaker ? <strong className="me-1">{seg.speaker}:</strong> : null}
+                                  {seg.textDe}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <details className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3 text-xs">
+                        <summary className="cursor-pointer font-semibold text-[#093D38] dark:text-[#7FF9EB]">
+                          إظهار النص المقروء (المقتبس من المصدر فقط)
+                        </summary>
+                        <p className="mt-2 font-german leading-relaxed" dir="ltr">
+                          {lesson.listeningComprehension.transcriptExcerptDe}
+                        </p>
+                      </details>
+                    )}
                   </div>
 
                   {lesson.listeningComprehension.questions.map((q) => {
@@ -1016,7 +1602,7 @@ export const LearningEngineModal: React.FC = () => {
                 </div>
               )}
 
-              {/* STEP 8: AI WRITING EVALUATOR */}
+              {/* STEP 8: AI WRITING EVALUATOR WITH 6-METRIC RUBRIC */}
               {step === 'writing' && (
                 <div className="df-card rounded-2xl p-5 space-y-4">
                   <div className="flex items-center gap-2 text-base font-bold text-[#093D38] dark:text-[#E8C35A]">
@@ -1063,10 +1649,15 @@ export const LearningEngineModal: React.FC = () => {
 
                   {writingEval && (
                     <div className="rounded-2xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#3EF2DF]/30 p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#093D38] dark:text-[#7FF9EB]">
-                          التقييم: {writingEval.scorePct}%
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-[#093D38] dark:text-[#7FF9EB]">
+                            التقييم العام: {writingEval.scorePct}%
+                          </span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-white dark:bg-[#072B26] text-[#52615D] dark:text-[#9EC5BE]">
+                            {writingEval.provider === 'gemini' ? 'تقييم Gemini AI' : 'تقييم حتمي مدمج'}
+                          </span>
+                        </div>
                         <button
                           type="button"
                           onClick={() => speakDe(writingEval.correctedGerman)}
@@ -1076,6 +1667,35 @@ export const LearningEngineModal: React.FC = () => {
                           <span>نطق النسخة المصححة</span>
                         </button>
                       </div>
+
+                      {writingEval.rubric && (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                          {(
+                            [
+                              { label: 'القواعد', val: writingEval.rubric.grammar },
+                              { label: 'المفردات', val: writingEval.rubric.vocabulary },
+                              { label: 'الإملاء والكتابة', val: writingEval.rubric.spelling },
+                              { label: 'الترابط', val: writingEval.rubric.coherence },
+                              { label: 'تحقيق المهمة', val: writingEval.rubric.taskCompletion },
+                              { label: 'ملاءمة CEFR', val: writingEval.rubric.cefrFit },
+                            ] as const
+                          ).map((m) => (
+                            <div key={m.label} className="rounded-xl bg-white dark:bg-[#072B26] p-2 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[#52615D] dark:text-[#9EC5BE]">{m.label}</span>
+                                <span className="font-mono-num font-bold">{m.val}%</span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-[#093D38]/12 dark:bg-white/10 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#C8962E]"
+                                  style={{ width: `${m.val}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <div className="rounded-xl bg-white dark:bg-[#072B26] p-3">
                         <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE] mb-1">الصياغة الألمانية المصححة:</p>
                         <p className="text-sm font-german font-semibold text-[#093D38] dark:text-[#7FF9EB]" dir="ltr">
@@ -1098,48 +1718,145 @@ export const LearningEngineModal: React.FC = () => {
                 </div>
               )}
 
-              {/* STEP 9: FINAL QUIZ + COMPLETION */}
+              {/* STEP 9: MULTI-FORMAT FINAL QUIZ + COMPLETION */}
               {step === 'quiz' && (
                 <div className="space-y-4">
                   {lesson.finalQuiz.map((q, qIdx) => {
-                    const picked = quizAnswers[q.id];
+                    const qType = q.questionType || 'mcq';
+                    const outcome = quizSubmitted ? isQuizQuestionCorrect(q) : null;
+
                     return (
                       <div key={q.id} className="df-card rounded-2xl p-4 space-y-2.5">
-                        <div className="text-[11px] font-semibold text-[#C8962E]">
-                          سؤال {qIdx + 1} · {q.skill}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-[#C8962E]">
+                            سؤال {qIdx + 1} · {q.skill} · {qType}
+                          </span>
+                          {q.sourceRef && (
+                            <span className="text-[#52615D] dark:text-[#9EC5BE]">المرجع: {q.sourceRef}</span>
+                          )}
                         </div>
                         <p className="text-sm font-bold font-german" dir="ltr">{q.promptDe}</p>
                         <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.promptAr}</p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {q.options.map((opt, oIdx) => {
-                            const selected = picked === oIdx;
-                            const correct = oIdx === q.correctIndex;
-                            return (
-                              <button
-                                key={oIdx}
-                                type="button"
-                                disabled={quizSubmitted}
-                                onClick={() => setQuizAnswers((p) => ({ ...p, [q.id]: oIdx }))}
-                                className={`px-3 py-2 rounded-xl text-xs text-start font-german border cursor-pointer ${
-                                  !quizSubmitted
-                                    ? selected
-                                      ? 'bg-[#093D38] text-white border-[#E8C35A]'
-                                      : 'bg-[#F7F3EA] dark:bg-[#041B18] border-[#0D4A42]/15 dark:border-[#3EF2DF]/22'
-                                    : correct
-                                    ? 'bg-[#093D38] text-[#7FF9EB] border-[#3EF2DF]'
-                                    : selected
-                                    ? 'bg-[#D85A40]/20 text-[#D85A40] border-[#D85A40]'
-                                    : 'opacity-65 bg-[#F7F3EA] dark:bg-[#041B18]'
-                                }`}
-                                dir="ltr"
-                              >
-                                {opt}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {quizSubmitted && (
-                          <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>
+
+                        {qType === 'sentence_order' && q.scrambledTokens?.length ? (
+                          <div className="space-y-2.5">
+                            <div
+                              className="min-h-[44px] rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-dashed border-[#0D4A42]/25 dark:border-[#3EF2DF]/30 p-2 flex flex-wrap items-center gap-1.5"
+                              dir="ltr"
+                            >
+                              {(quizOrderAnswers[q.id] || []).length === 0 ? (
+                                <span className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
+                                  اضغط على الكلمات أدناه بالترتيب الصحيح...
+                                </span>
+                              ) : (
+                                (quizOrderAnswers[q.id] || []).map((tok, tIdx) => (
+                                  <button
+                                    key={`${tok}_${tIdx}`}
+                                    type="button"
+                                    disabled={quizSubmitted}
+                                    onClick={() =>
+                                      setQuizOrderAnswers((p) => ({
+                                        ...p,
+                                        [q.id]: (p[q.id] || []).filter((_, i) => i !== tIdx),
+                                      }))
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-[#093D38] text-white text-xs font-german font-semibold cursor-pointer"
+                                  >
+                                    {tok}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
+                              {q.scrambledTokens.map((tok, sIdx) => {
+                                const usedCount = (quizOrderAnswers[q.id] || []).filter((t) => t === tok).length;
+                                const totalCount = q.scrambledTokens!.filter((t) => t === tok).length;
+                                const exhausted = usedCount >= totalCount;
+                                return (
+                                  <button
+                                    key={`${tok}_${sIdx}`}
+                                    type="button"
+                                    disabled={quizSubmitted || exhausted}
+                                    onClick={() =>
+                                      setQuizOrderAnswers((p) => ({
+                                        ...p,
+                                        [q.id]: [...(p[q.id] || []), tok],
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded-lg text-xs font-german border cursor-pointer ${
+                                      exhausted
+                                        ? 'opacity-35 bg-[#F7F3EA] dark:bg-[#041B18]'
+                                        : 'bg-white dark:bg-[#05231F] border-[#0D4A42]/20 dark:border-[#3EF2DF]/25 hover:border-[#C8962E]'
+                                    }`}
+                                  >
+                                    {tok}
+                                  </button>
+                                );
+                              })}
+                              {!quizSubmitted && (quizOrderAnswers[q.id]?.length || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setQuizOrderAnswers((p) => ({ ...p, [q.id]: [] }))}
+                                  className="px-2 py-1 rounded-lg text-[11px] text-[#D85A40] inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>إعادة</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ) : qType === 'short_answer' && q.options.length === 0 ? (
+                          <input
+                            type="text"
+                            disabled={quizSubmitted}
+                            value={quizTextAnswers[q.id] || ''}
+                            onChange={(e) => setQuizTextAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                            dir="ltr"
+                            placeholder="اكتب إجابتك هنا..."
+                            className="w-full px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0D4A42]/18 dark:border-[#3EF2DF]/24 text-xs font-german"
+                          />
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {q.options.map((opt, oIdx) => {
+                              const picked = quizAnswers[q.id];
+                              const selected = picked === oIdx;
+                              const correct = oIdx === q.correctIndex;
+                              return (
+                                <button
+                                  key={oIdx}
+                                  type="button"
+                                  disabled={quizSubmitted}
+                                  onClick={() => setQuizAnswers((p) => ({ ...p, [q.id]: oIdx }))}
+                                  className={`px-3 py-2 rounded-xl text-xs text-start font-german border cursor-pointer ${
+                                    !quizSubmitted
+                                      ? selected
+                                        ? 'bg-[#093D38] text-white border-[#E8C35A]'
+                                        : 'bg-[#F7F3EA] dark:bg-[#041B18] border-[#0D4A42]/15 dark:border-[#3EF2DF]/22'
+                                      : correct
+                                      ? 'bg-[#093D38] text-[#7FF9EB] border-[#3EF2DF]'
+                                      : selected
+                                      ? 'bg-[#D85A40]/20 text-[#D85A40] border-[#D85A40]'
+                                      : 'opacity-65 bg-[#F7F3EA] dark:bg-[#041B18]'
+                                  }`}
+                                  dir="ltr"
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {quizSubmitted && outcome && (
+                          <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-2.5 text-xs space-y-1">
+                            <p className={`font-bold ${outcome.correct ? 'text-emerald-700 dark:text-emerald-300' : 'text-[#D85A40]'}`}>
+                              {outcome.correct
+                                ? 'إجابة صحيحة'
+                                : `الإجابة الصحيحة: ${outcome.expectedLabel}`}
+                            </p>
+                            <p className="text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>
+                          </div>
                         )}
                       </div>
                     );
@@ -1154,7 +1871,7 @@ export const LearningEngineModal: React.FC = () => {
                             النتيجة النهائية: {quizScorePct}%
                           </p>
                           <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
-                            تم تسجيل إتمام الدرس وحفظ النقاط في ملفك التعليمي.
+                            تم تسجيل إتمام الدرس وحفظ النقاط ونقاط الضعف في ملفك التعليمي.
                           </p>
                         </div>
                       </div>

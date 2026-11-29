@@ -16,6 +16,7 @@ import type {
   LearningActivityType,
   LearningContentInput,
   LearningEngineErrorReport,
+  LearningJobStatus,
   LearningLesson,
   LearningTelemetryStats,
   MovieSeriesTitle,
@@ -784,6 +785,66 @@ export async function fetchWeeklyReport(weekKey?: string): Promise<{
   }>(res);
   if (!res.ok) throw new Error(data.error || 'Failed to fetch weekly report');
   return data;
+}
+
+export interface LearningEngineStatusInfo {
+  geminiConfigured: boolean;
+  textModel: string;
+  transcriptionModel: string;
+  telemetry: {
+    totalLessonsGenerated: number;
+    aiRequestsCount: number;
+    aiCacheHitsCount: number;
+    aiErrorsCount: number;
+    quotaExceededCount?: number;
+    lastGeminiError?: string;
+    lastErrorReason?: string;
+  };
+}
+
+export async function fetchLearningEngineStatus(): Promise<LearningEngineStatusInfo> {
+  const res = await fetch('/api/learning-engine/status', {
+    headers: { Accept: 'application/json' },
+  });
+  const data = await parseJsonSafely<LearningEngineStatusInfo & { error?: string }>(res);
+  if (!res.ok) throw new Error(data.error || 'Failed to read learning engine status');
+  return data;
+}
+
+export async function startLearningEngineJob(
+  input: LearningContentInput
+): Promise<LearningJobStatus> {
+  const res = await fetch('/api/learning-engine/jobs', {
+    method: 'POST',
+    headers: learningHeaders(),
+    body: JSON.stringify(input),
+  });
+  const data = await parseJsonSafely<{ job?: LearningJobStatus; error?: string }>(res);
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'تعذر بدء بناء الدرس الذكي لهذا المحتوى.');
+  }
+  return data.job;
+}
+
+export async function pollLearningEngineJob(jobId: string): Promise<LearningJobStatus> {
+  const res = await fetch(`/api/learning-engine/jobs/${encodeURIComponent(jobId)}`, {
+    headers: { Accept: 'application/json', 'X-DeutschFlow-Profile': getOrCreateLearnerProfileId() },
+  });
+  const data = await parseJsonSafely<{ job?: LearningJobStatus; error?: string }>(res);
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'تعذر متابعة حالة الدرس.');
+  }
+  return data.job;
+}
+
+export async function cancelLearningEngineJob(jobId: string): Promise<LearningJobStatus | null> {
+  const res = await fetch(`/api/learning-engine/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    headers: learningHeaders(),
+    body: JSON.stringify({}),
+  });
+  const data = await parseJsonSafely<{ job?: LearningJobStatus }>(res);
+  return data.job || null;
 }
 
 export async function generateLearningEngineCourse(
