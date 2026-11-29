@@ -27,6 +27,7 @@ const ENGINE_TELEMETRY = {
   aiRequestsCount: 0,
   aiCacheHitsCount: 0,
   aiErrorsCount: 0,
+  lastGeminiError: '',
 };
 
 export function getLearningEngineTelemetry() {
@@ -550,7 +551,9 @@ Produce JSON matching the schema with:
   } catch (err) {
     if (!(err instanceof GeminiUnavailableError)) {
       ENGINE_TELEMETRY.aiErrorsCount += 1;
-      console.error('[learningEngine] Gemini lesson generation failed:', err instanceof Error ? err.message : err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[learningEngine] Gemini lesson generation failed:', errMsg);
+      ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
     }
 
     // Gemini غير مفعّل أو فشل → الدرس المدمج الحتمي بنفس المخطط، مبنياً حصراً
@@ -654,7 +657,9 @@ export async function analyzeGermanSentence(
       }
     } catch (err) {
       ENGINE_TELEMETRY.aiErrorsCount += 1;
-      console.error('[learningEngine] Gemini sentence analysis failed:', err instanceof Error ? err.message : err);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[learningEngine] Gemini sentence analysis failed:', errMsg);
+      ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
     }
   }
 
@@ -770,7 +775,9 @@ Provide:
     };
   } catch (err) {
     ENGINE_TELEMETRY.aiErrorsCount += 1;
-    console.error('[learningEngine] Gemini writing evaluation failed:', err instanceof Error ? err.message : err);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.error('[learningEngine] Gemini writing evaluation failed:', errMsg);
+    ENGINE_TELEMETRY.lastGeminiError = errMsg.slice(0, 300);
     // فشل مؤقت من Gemini → التقييم المحلي الصادق بدل رد فاشل
     return {
       ok: true,

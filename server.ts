@@ -36,6 +36,7 @@ import {
   analyzeGermanSentence,
   evaluateWritingPractice,
   generateLearningLesson,
+  getLearningEngineTelemetry,
 } from './server/learningEngine.js';
 import {
   addLearningErrorReport,
@@ -928,6 +929,12 @@ async function startServer() {
   app.get('/api/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ name: 'DeutschFlow', buildId: SERVER_BUILD_ID });
+  });
+
+  // Non-secret engine diagnostics: counters + last Gemini error message.
+  app.get('/api/learning-engine/telemetry', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ telemetry: getLearningEngineTelemetry() });
   });
 
   app.get('/api/app-config', (_req, res) => {
