@@ -446,7 +446,7 @@ Return JSON with:
     geminiSchema: stage1Schema,
     jsonSchemaHint:
       '{"topicAr":"string","topicEn":"string","sourceCefrLevel":"B1","summaryDe":"string","summaryAr":"string","learningObjectivesAr":["string"],"personalizationNoteAr":"string","keyClaims":["string"],"estimatedMinutes":12}',
-    timeoutMs: 28000,
+    timeoutMs: 90000,
     signal,
   });
 

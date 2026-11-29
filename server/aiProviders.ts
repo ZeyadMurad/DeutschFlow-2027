@@ -427,7 +427,7 @@ async function callGeminiText(
             responseMimeType: 'application/json',
           },
     }),
-    req.timeoutMs || 28000,
+    req.timeoutMs || 90000,
     req.signal
   );
   return parseJsonObjectFromLlm(response.text || '');
@@ -443,7 +443,7 @@ async function callOpenAICompatibleText(params: {
 }): Promise<Record<string, unknown>> {
   const { endpoint, apiKey, model, extraHeaders, req, supportsJsonObjectFormat = true } = params;
   const controller = new AbortController();
-  const timeoutMs = req.timeoutMs || 28000;
+  const timeoutMs = req.timeoutMs || 90000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onAbort = () => controller.abort();
   req.signal?.addEventListener('abort', onAbort, { once: true });
