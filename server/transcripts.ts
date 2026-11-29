@@ -5,11 +5,8 @@
 //   - articles / reading     -> full article body, headings, ordered paragraphs + paywall detection
 //   - videos / documentaries -> authorized German YouTube captions (json3 / srv1 XML) with timestamps,
 //                               or official publisher story fallback (tagged PARTIAL, never COMPLETE)
-//   - podcasts               -> accessible RSS audio enclosure -> verbatim transcription via
-//                               Gemini 'gemini-3.5-transcribe' with speaker/timestamp parsing
-import type { GoogleGenAI } from '@google/genai';
+//   - podcasts               -> decoupled multi-provider audio transcription engine (server/transcriptionEngine.ts)
 import type {
-  ExtractionAlternative,
   ExtractionReport,
   ExtractionStatus,
   LearningContentType,
@@ -604,16 +601,31 @@ export async function fetchYouTubeTranscriptDetailed(videoId: string): Promise<T
       /* fall through */
     }
 
-    // Path 2: InnerTube player endpoint (best effort; often blocked from cloud IPs)
+    // Path 2: InnerTube Android player endpoint (best effort when HTML watch page hides captions)
     try {
-      const res = await fetchT(
-        'https://www.youtube.com/youtubei/v1/player',
-        12000,
-        {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
           'Content-Type': 'application/json',
           'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
-        }
-      );
+          'Accept-Language': 'de-DE,de;q=0.9',
+        },
+        body: JSON.stringify({
+          videoId,
+          context: {
+            client: {
+              clientName: 'ANDROID',
+              clientVersion: '20.10.38',
+              androidSdkVersion: 34,
+              hl: 'de',
+              gl: 'DE',
+            },
+          },
+        }),
+      }).finally(() => clearTimeout(timer));
       if (res.ok) {
         const player = (await res.json()) as Record<string, unknown>;
         const fromApi = await captionsFromPlayerResponse(player);
@@ -649,535 +661,6 @@ export async function fetchYouTubeTranscript(
     : null;
 }
 
-// ---------------------------------------------------------------------------
-// Podcast Audio Transcription via Gemini ('gemini-3.5-transcribe')
-// ---------------------------------------------------------------------------
-
-function parseTimedTranscriptSegments(
-  transcriptText: string,
-  durationHintSec?: number
-): TranscriptSegment[] {
-  const lines = transcriptText
-    .split(/\n+/)
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 6);
-
-  const parsedSegments: TranscriptSegment[] = [];
-  for (const line of lines) {
-    const match = line.match(/^(?:\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]\s*)?(?:(Sprecher\s*\d+|Host|Gast|Moderator)\s*:\s*)?(.*)$/i);
-    if (!match) continue;
-    const body = collapseWs(match[5] || '');
-    if (body.length < 4) continue;
-    let tSec = 0;
-    if (match[1] !== undefined && match[2] !== undefined) {
-      if (match[3] !== undefined) {
-        tSec = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
-      } else {
-        tSec = Number(match[1]) * 60 + Number(match[2]);
-      }
-    }
-    parsedSegments.push({
-      tSec,
-      textDe: body,
-      speaker: match[4] ? match[4].trim() : undefined,
-      sequence: parsedSegments.length + 1,
-    });
-  }
-
-  // Fallback: split into sentence segments if model returned continuous prose without newlines/timestamps
-  if (parsedSegments.length <= 1) {
-    const sentences = transcriptText
-      .split(/(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 10);
-    const totalDur = durationHintSec && durationHintSec > 20 ? durationHintSec : sentences.length * 8;
-    const step = totalDur / Math.max(1, sentences.length);
-    return sentences.slice(0, 120).map((s, i) => ({
-      tSec: Math.round(i * step),
-      endSec: Math.round((i + 1) * step),
-      textDe: s,
-      sequence: i + 1,
-    }));
-  }
-
-  // Fill missing timestamps monotonically when partial timestamps exist
-  const totalDur = durationHintSec && durationHintSec > 20 ? durationHintSec : parsedSegments.length * 10;
-  const hasAnyTimestamps = parsedSegments.some((s) => s.tSec > 0);
-  if (!hasAnyTimestamps) {
-    const step = totalDur / Math.max(1, parsedSegments.length);
-    return parsedSegments.slice(0, 120).map((seg, i) => ({
-      ...seg,
-      tSec: Math.round(i * step),
-      endSec: Math.round((i + 1) * step),
-    }));
-  }
-
-  return parsedSegments.slice(0, 120);
-}
-
-export async function transcribeAudioWithGeminiDetailed(
-  ai: InstanceType<typeof GoogleGenAI> | null,
-  audioUrl: string,
-  durationHintSec?: number
-): Promise<{
-  status: ExtractionStatus;
-  textDe: string;
-  segments: TranscriptSegment[];
-  partialRange: boolean;
-  blockReason?: string;
-}> {
-  const validAudio = validatePublicHttpUrl(audioUrl);
-  if (!validAudio) {
-    return {
-      status: 'AUDIO_UNAVAILABLE',
-      textDe: '',
-      segments: [],
-      partialRange: false,
-      blockReason: 'رابط الصوت غير صالح أو محجوب أمنياً.',
-    };
-  }
-  if (!ai) {
-    return {
-      status: 'AUDIO_UNAVAILABLE',
-      textDe: '',
-      segments: [],
-      partialRange: false,
-      blockReason: 'يتطلب التفريغ الصوتي الآلي ضبط GEMINI_API_KEY على الخادم.',
-    };
-  }
-
-  try {
-    // Request full audio up to 16 MB; if larger, request an initial 14 MB range for partial grounded coverage
-    const maxBytes = 15 * 1024 * 1024;
-    let res = await fetchT(validAudio.toString(), 32000);
-    if (!res.ok) {
-      return {
-        status: 'AUDIO_UNAVAILABLE',
-        textDe: '',
-        segments: [],
-        partialRange: false,
-        blockReason: `تعذر تنزيل الملف الصوتي من الناشر (HTTP ${res.status}).`,
-      };
-    }
-
-    const declaredLen = Number(res.headers.get('content-length') || 0);
-    let partialRange = false;
-    if (declaredLen > maxBytes) {
-      try {
-        const rangeRes = await fetchT(validAudio.toString(), 32000, {
-          Range: `bytes=0-${maxBytes - 1}`,
-        });
-        if (rangeRes.status === 206 || rangeRes.ok) {
-          res = rangeRes;
-          partialRange = rangeRes.status === 206;
-        }
-      } catch {
-        /* use original response capped at maxBytes below */
-      }
-    }
-
-    const ct = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim().toLowerCase();
-    if (!ct.startsWith('audio') && !ct.includes('octet-stream') && !ct.includes('mp4')) {
-      return {
-        status: 'AUDIO_UNAVAILABLE',
-        textDe: '',
-        segments: [],
-        partialRange: false,
-        blockReason: `الرابط لم يُرجع ملفاً صوتياً مباشراً (${ct}).`,
-      };
-    }
-
-    const rawBuf = Buffer.from(await res.arrayBuffer());
-    const buf = rawBuf.length > maxBytes ? ((partialRange = true), rawBuf.subarray(0, maxBytes)) : rawBuf;
-    if (buf.length < 16000) {
-      return {
-        status: 'AUDIO_UNAVAILABLE',
-        textDe: '',
-        segments: [],
-        partialRange: false,
-        blockReason: 'الملف الصوتي قصير جداً أو فارغ.',
-      };
-    }
-
-    // Per gemini-api speech_and_audio.md: use 'gemini-3.5-transcribe' for pre-recorded audio
-    const mimeType = ct === 'application/octet-stream' ? 'audio/mp3' : ct;
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data: buf.toString('base64') } },
-            {
-              text:
-                'Transcribe this German audio verbatim with accurate German spelling and capitalization. ' +
-                'Preserve exact wording and sentence boundaries. Start each spoken turn or paragraph on a new line ' +
-                'with [MM:SS] timestamp and speaker label (e.g. [00:14] Sprecher 1:) when identifiable. ' +
-                'Output only the German transcript.',
-            },
-          ],
-        },
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Audio transcription timed out')), 180000)),
-    ]);
-
-    const rawText = (response as { text?: string }).text?.trim() || '';
-    if (rawText.length < MIN_SUBSTANTIVE_CHARS) {
-      return {
-        status: 'TRANSCRIPT_UNAVAILABLE',
-        textDe: '',
-        segments: [],
-        partialRange,
-        blockReason: 'لم يُرجع التفريغ الصوتي نصاً ألمانياً كافياً.',
-      };
-    }
-
-    const textDe = rawText.slice(0, MAX_SOURCE_CHARS);
-    const segments = parseTimedTranscriptSegments(textDe, durationHintSec);
-    return {
-      status: partialRange ? 'PARTIAL' : 'COMPLETE',
-      textDe,
-      segments,
-      partialRange,
-      blockReason: partialRange
-        ? 'الحلقة طويلة جداً؛ تم تفريغ الجزء الافتتاحي المعتمد ضمن حد الحجم الآمن (حوالي أول ١٥ ميغابايت).'
-        : undefined,
-    };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : 'Audio transcription error';
-    return {
-      status: 'TRANSCRIPT_UNAVAILABLE',
-      textDe: '',
-      segments: [],
-      partialRange: false,
-      blockReason: /429|quota/i.test(msg)
-        ? 'تم تجاوز حصة Gemini API للتفريغ الصوتي حالياً (HTTP 429).'
-        : `تعذر التفريغ الصوتي للملف: ${msg.slice(0, 140)}`,
-    };
-  }
-}
-
-export async function transcribeAudioWithGemini(
-  ai: InstanceType<typeof GoogleGenAI>,
-  _model: string,
-  audioUrl: string
-): Promise<string | null> {
-  const out = await transcribeAudioWithGeminiDetailed(ai, audioUrl);
-  return out.textDe.length >= MIN_SUBSTANTIVE_CHARS ? out.textDe : null;
-}
-
-// ---------------------------------------------------------------------------
-// Orchestrator with Authentic Status & Provenance Reporting
-// ---------------------------------------------------------------------------
-
-function buildAlternatives(
-  contentType: LearningContentType,
-  sourceUrl?: string
-): ExtractionAlternative[] {
-  const alts: ExtractionAlternative[] = [];
-  if (sourceUrl) {
-    alts.push({
-      labelAr: 'فتح المصدر الأصلي عند الناشر',
-      labelEn: 'Open original publisher source',
-      action: 'open_source',
-      url: sourceUrl,
-    });
-  }
-  alts.push({
-    labelAr:
-      contentType === 'video' || contentType === 'podcast'
-        ? 'العمل على الوصف والعنوان المتاحين أو لصق النص يدوياً في «محتوى مخصص»'
-        : 'العمل على المقتطف المتاح بمستوى مبسّط',
-    labelEn: 'Study available metadata or paste full German text manually',
-    action: 'retry_simplified',
-  });
-  return alts;
-}
-
-function findOfficialArticleLinkInText(text: string): string | undefined {
-  const matches = text.match(/https?:\/\/(?:www\.)?(?:tagesschau\.de|dw\.com|zdf\.de|ardmediathek\.de|deutschlandfunk\.de|ndr\.de|br\.de|wdr\.de)\/[^\s)>"]+/gi);
-  if (!matches) return undefined;
-  for (const m of matches) {
-    if (validatePublicHttpUrl(m)) return m;
-  }
-  return undefined;
-}
-
-export async function extractAuthenticContent(args: {
-  sourceId: string;
-  contentType: LearningContentType;
-  title: string;
-  currentText: string;
-  sourceUrl?: string;
-  videoId?: string;
-  audioUrl?: string;
-  sourceName?: string;
-  ai: InstanceType<typeof GoogleGenAI> | null;
-}): Promise<{
-  textDe: string;
-  segments: TranscriptSegment[];
-  sourceKindAr: string;
-  report: ExtractionReport;
-  didEnrich: boolean;
-}> {
-  const { sourceId, contentType, title, currentText, sourceUrl, videoId, audioUrl, sourceName, ai } = args;
-  const trimmedCurrent = currentText.trim();
-  const alts = buildAlternatives(contentType, sourceUrl);
-
-  // 1) Articles & Reading -> ALWAYS attempt full article extraction if URL exists & currentText < 1800
-  if (contentType === 'article' || contentType === 'reading') {
-    if (sourceUrl && trimmedCurrent.length < 1800) {
-      const outcome = await fetchArticleBodyDetailed(sourceUrl);
-      if (outcome.textDe.length >= MIN_SUBSTANTIVE_CHARS) {
-        const isComplete = outcome.status === 'COMPLETE';
-        const coveragePct = isComplete ? 96 : Math.min(75, Math.max(35, Math.round((outcome.textDe.length / 2400) * 100)));
-        const explanationAr = isComplete
-          ? 'تم استخراج النص الكامل للمقال مباشرة من صفحة الناشر الرسمية مع حفظ ترتيب الفقرات والعناوين.'
-          : outcome.blockReason || 'تم استخراج جزء من المقال الأصلي فقط؛ باقي النص مقيد أو غير مكشوف.';
-        const explanationEn = isComplete
-          ? 'Full German article body extracted directly from the official publisher page.'
-          : outcome.blockReason || 'Partial article body extracted from publisher page.';
-        return {
-          textDe: outcome.textDe,
-          segments: outcome.segments,
-          sourceKindAr: explanationAr,
-          didEnrich: true,
-          report: {
-            status: outcome.status,
-            method: 'article_html',
-            sourceId,
-            sourceUrl,
-            coveragePct,
-            wordCount: countWords(outcome.textDe),
-            characterCount: outcome.textDe.length,
-            headings: outcome.headings,
-            paragraphCount: outcome.segments.length,
-            blockReason: outcome.blockReason,
-            explanationAr,
-            explanationEn,
-            alternatives: isComplete ? undefined : alts,
-          },
-        };
-      }
-
-      // Extraction failed or paywalled -> fall back honestly to supplied RSS excerpt
-      const fallbackText = trimmedCurrent || title;
-      const status: ExtractionStatus =
-        outcome.status === 'ARTICLE_ACCESS_RESTRICTED'
-          ? 'ARTICLE_ACCESS_RESTRICTED'
-          : trimmedCurrent.length >= 160
-          ? 'PARTIAL'
-          : 'EXTRACTION_FAILED';
-      const explanationAr =
-        outcome.status === 'ARTICLE_ACCESS_RESTRICTED'
-          ? `${outcome.blockReason} يعتمد الدرس بصدق على المقتطف المتاح رسمياً فقط دون اختلاق.`
-          : `تعذر جلب كامل المقال من صفحة الناشر (${outcome.blockReason || 'غير متاح'}). يعتمد الدرس على المقتطف الرسمي المتاح من RSS فقط.`;
-      return {
-        textDe: fallbackText,
-        segments: fallbackText
-          ? [{ tSec: 0, textDe: fallbackText, paragraphRef: 'P1', sequence: 1 }]
-          : [],
-        sourceKindAr: explanationAr,
-        didEnrich: false,
-        report: {
-          status,
-          method: 'supplied_text',
-          sourceId,
-          sourceUrl,
-          coveragePct: trimmedCurrent.length >= 220 ? 32 : 15,
-          wordCount: countWords(fallbackText),
-          characterCount: fallbackText.length,
-          blockReason: outcome.blockReason,
-          explanationAr,
-          explanationEn: outcome.blockReason || 'Publisher full-text extraction unavailable; using RSS excerpt.',
-          alternatives: alts,
-        },
-      };
-    }
-  }
-
-  // 2) Videos & Documentaries -> Try authorized YouTube captions first, then official story fallback
-  if (contentType === 'video' || contentType === 'documentary') {
-    if (videoId) {
-      const ytOut = await fetchYouTubeTranscriptDetailed(videoId);
-      if (ytOut.status === 'COMPLETE' && ytOut.textDe.length >= MIN_SUBSTANTIVE_CHARS) {
-        const explanationAr =
-          'تم استخراج التفريغ النصي الألماني الرسمي للفيديو مع الطوابع الزمنية الدقيقة لكل جملة.';
-        return {
-          textDe: ytOut.textDe,
-          segments: ytOut.segments,
-          sourceKindAr: explanationAr,
-          didEnrich: true,
-          report: {
-            status: 'COMPLETE',
-            method: 'youtube_captions',
-            sourceId,
-            sourceUrl,
-            coveragePct: 95,
-            wordCount: countWords(ytOut.textDe),
-            characterCount: ytOut.textDe.length,
-            segmentCount: ytOut.segments.length,
-            durationSec: ytOut.durationSec,
-            explanationAr,
-            explanationEn: 'Official German YouTube caption track extracted with sentence timestamps.',
-          },
-        };
-      }
-    }
-
-    // Fallback A: Official written story from tagesschau.de or trusted German broadcaster URL in description
-    let officialStory: string | null = null;
-    if (/tagesschau|ard\b|daily/i.test(sourceName || '')) {
-      officialStory = await fetchTagesschauStoryByTitle(title);
-    }
-    if (!officialStory) {
-      const linkedStoryUrl = findOfficialArticleLinkInText(trimmedCurrent);
-      if (linkedStoryUrl) {
-        const linked = await fetchArticleBodyDetailed(linkedStoryUrl);
-        if (linked.textDe.length >= MIN_SUBSTANTIVE_CHARS) officialStory = linked.textDe;
-      }
-    }
-    if (!officialStory && contentType === 'documentary' && sourceUrl && !/youtube\.com|youtu\.be/i.test(sourceUrl)) {
-      const docPage = await fetchArticleBodyDetailed(sourceUrl);
-      if (docPage.textDe.length >= MIN_SUBSTANTIVE_CHARS) officialStory = docPage.textDe;
-    }
-
-    if (officialStory) {
-      const explanationAr =
-        'تعذر جلب مسار الترجمة النصية (Captions) مباشرة من YouTube، لذا استُخدم التقرير المكتوب الرسمي المطابق من الناشر كمصدر جزئي (PARTIAL) دون اختراع نص منطوق.';
-      return {
-        textDe: officialStory,
-        segments: officialStory
-          .split(/\n+/)
-          .filter(Boolean)
-          .slice(0, 60)
-          .map((p, idx) => ({ tSec: 0, textDe: p, paragraphRef: `P${idx + 1}`, sequence: idx + 1 })),
-        sourceKindAr: explanationAr,
-        didEnrich: true,
-        report: {
-          status: 'PARTIAL',
-          method: 'official_story',
-          sourceId,
-          sourceUrl,
-          coveragePct: 68,
-          wordCount: countWords(officialStory),
-          characterCount: officialStory.length,
-          blockReason: 'مسار الترجمة المضمّن في YouTube غير متاح للخادم.',
-          explanationAr,
-          explanationEn: 'YouTube captions unavailable from server IP; grounded in matching official publisher report.',
-          alternatives: alts,
-        },
-      };
-    }
-
-    // Fallback B: Honest TRANSCRIPT_UNAVAILABLE using title + description
-    const fallbackText = trimmedCurrent || title;
-    const explanationAr =
-      'النص التفريغي الكامل للفيديو غير متاح للخادم (TRANSCRIPT_UNAVAILABLE)؛ بُني الدرس بأمانة على العنوان والوصف الرسمي المنشور فقط.';
-    return {
-      textDe: fallbackText,
-      segments: [],
-      sourceKindAr: explanationAr,
-      didEnrich: false,
-      report: {
-        status: 'TRANSCRIPT_UNAVAILABLE',
-        method: 'supplied_text',
-        sourceId,
-        sourceUrl,
-        coveragePct: trimmedCurrent.length > 180 ? 22 : 10,
-        wordCount: countWords(fallbackText),
-        characterCount: fallbackText.length,
-        blockReason: 'لم يكشف الفيديو عن ترجمة ألمانية نصية متاحة برمجياً.',
-        explanationAr,
-        explanationEn: 'Full video transcript unavailable; lesson grounded strictly in official title and description.',
-        alternatives: alts,
-      },
-    };
-  }
-
-  // 3) Podcasts -> Verbatim speech transcription via Gemini 'gemini-3.5-transcribe'
-  if (contentType === 'podcast') {
-    if (audioUrl && trimmedCurrent.length < 1500) {
-      const podOut = await transcribeAudioWithGeminiDetailed(ai, audioUrl);
-      if (podOut.textDe.length >= MIN_SUBSTANTIVE_CHARS) {
-        const explanationAr =
-          podOut.status === 'PARTIAL'
-            ? podOut.blockReason || 'تم تفريغ الجزء المتاح من الحلقة صوتياً عبر Gemini.'
-            : 'تم تفريغ الصوت الحقيقي للحلقة حرفياً عبر نموذج gemini-3.5-transcribe مع الطوابع الزمنية.';
-        return {
-          textDe: podOut.textDe,
-          segments: podOut.segments,
-          sourceKindAr: explanationAr,
-          didEnrich: true,
-          report: {
-            status: podOut.status,
-            method: 'audio_transcription',
-            sourceId,
-            sourceUrl,
-            coveragePct: podOut.status === 'COMPLETE' ? 94 : 58,
-            wordCount: countWords(podOut.textDe),
-            characterCount: podOut.textDe.length,
-            segmentCount: podOut.segments.length,
-            blockReason: podOut.blockReason,
-            explanationAr,
-            explanationEn: 'Spoken German podcast audio transcribed verbatim with gemini-3.5-transcribe.',
-            alternatives: podOut.status === 'COMPLETE' ? undefined : alts,
-          },
-        };
-      }
-
-      const fallbackText = trimmedCurrent || title;
-      const explanationAr = `${podOut.blockReason || 'تعذر تفريغ الملف الصوتي.'} يعتمد الدرس على عنوان ووصف الحلقة الرسمي فقط.`;
-      return {
-        textDe: fallbackText,
-        segments: [],
-        sourceKindAr: explanationAr,
-        didEnrich: false,
-        report: {
-          status: podOut.status,
-          method: 'supplied_text',
-          sourceId,
-          sourceUrl,
-          coveragePct: trimmedCurrent.length > 180 ? 20 : 10,
-          wordCount: countWords(fallbackText),
-          characterCount: fallbackText.length,
-          blockReason: podOut.blockReason,
-          explanationAr,
-          explanationEn: podOut.blockReason || 'Audio transcription unavailable.',
-          alternatives: alts,
-        },
-      };
-    }
-  }
-
-  // 4) Manual or pre-supplied substantive text
-  const finalText = trimmedCurrent || title;
-  const isSubstantive = finalText.length >= MIN_SUBSTANTIVE_CHARS;
-  const explanationAr = isSubstantive
-    ? 'الدرس مبني على النص الألماني الكامل المزوّد مباشرة للمحرك.'
-    : 'النص المزوّد مختصر؛ يعكس الدرس المحتوى المتاح فقط.';
-  return {
-    textDe: finalText,
-    segments: finalText
-      .split(/(?<=[.!?])\s+/)
-      .filter((s) => s.length >= 16)
-      .slice(0, 60)
-      .map((s, idx) => ({ tSec: 0, textDe: s, paragraphRef: `P${idx + 1}`, sequence: idx + 1 })),
-    sourceKindAr: explanationAr,
-    didEnrich: false,
-    report: {
-      status: isSubstantive ? 'COMPLETE' : 'PARTIAL',
-      method: 'supplied_text',
-      sourceId,
-      sourceUrl,
-      coveragePct: isSubstantive ? 100 : 35,
-      wordCount: countWords(finalText),
-      characterCount: finalText.length,
-      explanationAr,
-      explanationEn: isSubstantive ? 'Grounded in full supplied German text.' : 'Grounded in supplied excerpt.',
-    },
-  };
-}
-
 /** Legacy-compatible helper preserved for scripts/dev-test-enrichment.ts. */
 export async function enrichLearningContent(args: {
   contentType: LearningContentType;
@@ -1187,10 +670,11 @@ export async function enrichLearningContent(args: {
   videoId?: string;
   audioUrl?: string;
   sourceName?: string;
-  ai: InstanceType<typeof GoogleGenAI> | null;
-  model: string;
+  ai?: unknown;
+  model?: string;
 }): Promise<ContentEnrichment | null> {
   if (args.currentText.length >= 400 && args.contentType === 'manual') return null;
+  const { extractAuthenticContent } = await import('./transcriptionEngine.js');
   const res = await extractAuthenticContent({
     sourceId: args.videoId || args.sourceUrl || 'manual',
     contentType: args.contentType,
@@ -1200,7 +684,6 @@ export async function enrichLearningContent(args: {
     videoId: args.videoId,
     audioUrl: args.audioUrl,
     sourceName: args.sourceName,
-    ai: args.ai,
   });
   if (!res.didEnrich) return null;
   return {

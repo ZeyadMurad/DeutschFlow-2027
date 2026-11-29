@@ -1,10 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Headphones, Play, Sparkles, Volume2 } from 'lucide-react';
-import { fetchNewsFeed, fetchPodcasts, fetchYouTubeVideos } from '../../services/api';
+import {
+  Activity,
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  Headphones,
+  Link2,
+  Loader2,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
+import {
+  fetchLearningEngineProviders,
+  fetchNewsFeed,
+  fetchPodcasts,
+  fetchYouTubeVideos,
+  resolveClassroomMediaUrlClient,
+} from '../../services/api';
 import type {
+  AIProviderSnapshot,
   CEFRLevel,
   NewsArticle,
   PodcastShowWithEpisodes,
+  ResolvedMediaClassroomTarget,
   UILanguage,
   YouTubeVideo,
 } from '../../types/media';
@@ -29,6 +49,19 @@ const CEFR_FILTERS: Array<{ id: 'all' | CEFRLevel; label: string }> = [
   { id: 'C2', label: 'C2 إتقان' },
 ];
 
+function resolvedKindLabelAr(kind: ResolvedMediaClassroomTarget['resolvedKind']): string {
+  switch (kind) {
+    case 'youtube_video':
+      return 'فيديو YouTube';
+    case 'podcast_audio':
+      return 'ملف بودكاست صوتي';
+    case 'podcast_rss':
+      return 'خلاصة بودكاست RSS';
+    default:
+      return 'مقال ألماني';
+  }
+}
+
 export const LearningSection: React.FC<LearningSectionProps> = ({
   lang,
   onBack,
@@ -36,12 +69,20 @@ export const LearningSection: React.FC<LearningSectionProps> = ({
   onSelectVideo,
 }) => {
   const { playPodcastEpisode, playArticleAudio } = useGlobalAudio();
-  const { openLearningEngine } = useUserData();
+  const { openLearningEngine, learnerProfile } = useUserData();
   const [cefr, setCefr] = useState<'all' | CEFRLevel>('all');
   const [simplifiedNews, setSimplifiedNews] = useState<NewsArticle[]>([]);
   const [learningPodcasts, setLearningPodcasts] = useState<PodcastShowWithEpisodes[]>([]);
   const [learningVideos, setLearningVideos] = useState<YouTubeVideo[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Smart Media Classroom URL Launcher + Provider Readiness State
+  const [classroomUrl, setClassroomUrl] = useState('');
+  const [resolvingUrl, setResolvingUrl] = useState(false);
+  const [resolveError, setResolveError] = useState('');
+  const [resolvedTarget, setResolvedTarget] = useState<ResolvedMediaClassroomTarget | null>(null);
+  const [providers, setProviders] = useState<AIProviderSnapshot[]>([]);
+  const [probingProviders, setProbingProviders] = useState(false);
 
   const loadAll = async (force = false) => {
     setLoading(true);
@@ -59,27 +100,55 @@ export const LearningSection: React.FC<LearningSectionProps> = ({
     }
   };
 
+  const loadProviders = async (probe = false) => {
+    if (probe) setProbingProviders(true);
+    try {
+      const list = await fetchLearningEngineProviders(probe);
+      setProviders(list);
+    } catch {
+      // Non-blocking
+    } finally {
+      if (probe) setProbingProviders(false);
+    }
+  };
+
   useEffect(() => {
     void loadAll(false);
+    void loadProviders(false);
   }, []);
 
+  const handleResolveUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!classroomUrl.trim()) return;
+    setResolvingUrl(true);
+    setResolveError('');
+    setResolvedTarget(null);
+    try {
+      const target = await resolveClassroomMediaUrlClient(classroomUrl);
+      setResolvedTarget(target);
+    } catch (err) {
+      setResolveError(err instanceof Error ? err.message : 'تعذر تحليل الرابط حالياً.');
+    } finally {
+      setResolvingUrl(false);
+    }
+  };
+
   const filteredNews = useMemo(
-    () =>
-      simplifiedNews.filter((a) => cefr === 'all' || a.cefrLevel === cefr),
+    () => simplifiedNews.filter((a) => cefr === 'all' || a.cefrLevel === cefr),
     [cefr, simplifiedNews]
   );
 
   const filteredPodcasts = useMemo(
-    () =>
-      learningPodcasts.filter((p) => cefr === 'all' || p.cefrLevel === cefr),
+    () => learningPodcasts.filter((p) => cefr === 'all' || p.cefrLevel === cefr),
     [cefr, learningPodcasts]
   );
 
   const filteredVideos = useMemo(
-    () =>
-      learningVideos.filter((v) => cefr === 'all' || v.cefrLevel === cefr),
+    () => learningVideos.filter((v) => cefr === 'all' || v.cefrLevel === cefr),
     [cefr, learningVideos]
   );
+
+  const configuredProviders = useMemo(() => providers.filter((p) => p.configured), [providers]);
 
   return (
     <SectionShell
@@ -89,6 +158,198 @@ export const LearningSection: React.FC<LearningSectionProps> = ({
       onRefresh={() => void loadAll(true)}
       refreshing={loading}
     >
+      {/* Smart Media Classroom URL Launcher & Provider Readiness */}
+      <div className="bg-white dark:bg-[#072B26] rounded-2xl border border-[#0E4B4B]/14 dark:border-[#3EF2DF]/28 p-4 sm:p-5 mb-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-[#0E4B4B] dark:text-[#E8C35A] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>غرفة الوسائط الذكية — حوّل أي رابط إلى درس ألماني تفاعلي</span>
+            </h2>
+            <p className="text-xs text-[#52615D] dark:text-[#9EC5BE] mt-0.5">
+              الصق رابط فيديو YouTube أو حلقة بودكاست (MP3 / RSS) أو مقال ألماني لتحليله واستخراج مفرداته وقواعده واختباره.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={probingProviders}
+            onClick={() => void loadProviders(true)}
+            className="px-3 py-1.5 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/25 text-[11px] font-semibold text-[#0E4B4B] dark:text-[#7FF9EB] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            {probingProviders ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>فحص المزودين الآن</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleResolveUrl} className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Link2 className="w-4 h-4 text-[#52615D] dark:text-[#9EC5BE] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              type="url"
+              value={classroomUrl}
+              onChange={(e) => setClassroomUrl(e.target.value)}
+              dir="ltr"
+              placeholder="https://www.youtube.com/watch?v=... | https://.../podcast.mp3 | https://.../feed.xml | https://..."
+              className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/18 dark:border-[#3EF2DF]/25 text-xs sm:text-sm font-german"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={resolvingUrl || !classroomUrl.trim()}
+            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#E8C35A] to-[#C8962E] text-[#041B18] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {resolvingUrl ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            <span>{resolvingUrl ? 'جارٍ التحليل...' : 'تحليل وفتح الدرس'}</span>
+          </button>
+        </form>
+
+        {resolveError && (
+          <div className="rounded-xl bg-[#D85A40]/12 border border-[#D85A40]/30 px-3 py-2 text-xs text-[#D85A40] flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{resolveError}</span>
+          </div>
+        )}
+
+        {resolvedTarget && (
+          <div className="rounded-xl bg-[#FAF7F0] dark:bg-[#041B18] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/25 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                {resolvedTarget.displayMeta.thumbnailUrl && (
+                  <img
+                    src={resolvedTarget.displayMeta.thumbnailUrl}
+                    alt={resolvedTarget.displayMeta.title}
+                    referrerPolicy="no-referrer"
+                    className="w-20 h-12 rounded-lg object-cover shrink-0"
+                  />
+                )}
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="px-2 py-0.5 rounded-md bg-[#0E4B4B] text-white font-semibold">
+                      {resolvedKindLabelAr(resolvedTarget.resolvedKind)}
+                    </span>
+                    <span className="text-[#52615D] dark:text-[#9EC5BE]">
+                      {resolvedTarget.displayMeta.sourceName}
+                      {resolvedTarget.displayMeta.durationHint
+                        ? ` · ${resolvedTarget.displayMeta.durationHint}`
+                        : ''}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold font-german text-[#1A2421] dark:text-white truncate mt-1" dir="ltr">
+                    {resolvedTarget.displayMeta.title}
+                  </p>
+                </div>
+              </div>
+
+              {resolvedTarget.resolvedKind !== 'podcast_rss' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openLearningEngine({
+                      ...resolvedTarget.contentInput,
+                      targetCefr: learnerProfile?.cefrLevel || 'B1',
+                    })
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#0E4B4B] dark:bg-[#3EF2DF] text-white dark:text-[#041B18] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>بدء الدرس التفاعلي</span>
+                </button>
+              )}
+            </div>
+
+            {resolvedTarget.resolvedKind === 'podcast_rss' && resolvedTarget.episodesPreview && (
+              <div className="space-y-1.5 pt-2 border-t border-[#0E4B4B]/10 dark:border-[#3EF2DF]/20">
+                <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#9EC5BE]">
+                  اختر حلقة من الخلاصة ({resolvedTarget.episodesPreview.length}):
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {resolvedTarget.episodesPreview.slice(0, 6).map((ep) => (
+                    <div
+                      key={ep.id}
+                      className="p-2.5 rounded-xl bg-white dark:bg-[#072B26] border border-[#0E4B4B]/10 dark:border-[#3EF2DF]/20 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold font-german truncate" dir="ltr">
+                          {ep.title}
+                        </p>
+                        {ep.duration && (
+                          <span className="text-[10px] font-mono-num text-[#52615D] dark:text-[#9EC5BE]">
+                            {ep.duration}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openLearningEngine({
+                            sourceId: ep.id,
+                            contentType: ep.audioUrl ? 'podcast' : 'article',
+                            title: ep.title,
+                            text: `${ep.title}. ${ep.description}`.trim(),
+                            sourceName: resolvedTarget.displayMeta.title,
+                            sourceUrl: ep.link,
+                            audioUrl: ep.audioUrl,
+                            difficulty: 'original',
+                            targetCefr: learnerProfile?.cefrLevel || 'B1',
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-[#E8C35A]/24 text-[#7A5710] dark:text-[#E8C35A] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>بدء الدرس</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Honest Multi-Provider AI Readiness Strip */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+          <span className="inline-flex items-center gap-1 text-[#52615D] dark:text-[#9EC5BE] font-semibold me-1">
+            <Activity className="w-3.5 h-3.5" />
+            <span>جاهزية المحرك:</span>
+          </span>
+          {configuredProviders.map((p) => {
+            const cls =
+              p.healthStatus === 'verified'
+                ? 'bg-emerald-500/14 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                : p.healthStatus === 'quota_exceeded'
+                ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                : p.healthStatus === 'down'
+                ? 'bg-[#D85A40]/14 text-[#D85A40] border-[#D85A40]/30'
+                : 'bg-[#F7F3EA] dark:bg-[#041B18] text-[#52615D] dark:text-[#CFE5E0] border-[#0E4B4B]/12';
+            const statusText =
+              p.healthStatus === 'verified'
+                ? 'مُختبَر ونشط'
+                : p.healthStatus === 'quota_exceeded'
+                ? 'حصة منتهية 429'
+                : p.healthStatus === 'down'
+                ? 'متوقف مؤقتاً'
+                : 'مهيأ (اضغط فحص)';
+            return (
+              <span key={p.id} className={`px-2 py-0.5 rounded-lg border ${cls}`}>
+                {p.name}: {statusText}
+              </span>
+            );
+          })}
+          <span className="px-2 py-0.5 rounded-lg border bg-[#0E4B4B]/10 dark:bg-[#3EF2DF]/12 text-[#0E4B4B] dark:text-[#7FF9EB] border-[#0E4B4B]/20 inline-flex items-center gap-1">
+            <CheckCircle2 className="w-3 h-3" />
+            <span>محلّل لغوي مدمج: جاهز دائماً</span>
+          </span>
+        </div>
+      </div>
+
       {/* Level selector */}
       <div className="bg-white dark:bg-[#072B26] rounded-2xl border border-[#0E4B4B]/12 dark:border-[#3EF2DF]/24 p-4 sm:p-5 mb-6 space-y-3">
         <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
@@ -226,19 +487,42 @@ export const LearningSection: React.FC<LearningSectionProps> = ({
                     key={ep.id}
                     className="p-2.5 rounded-xl bg-[#FAF7F0] dark:bg-[#05231F] flex items-center justify-between gap-2"
                   >
-                    <span className="text-xs font-german text-[#1A2421] dark:text-[#F4EFE3] line-clamp-1" dir="ltr">
+                    <span className="text-xs font-german text-[#1A2421] dark:text-[#F4EFE3] line-clamp-1 flex-1 min-w-0" dir="ltr">
                       {ep.title}
                     </span>
-                    {ep.hasAudio && (
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => playPodcastEpisode(ep, show.episodes)}
-                        className="p-1.5 rounded-lg bg-[#0E4B4B] text-white shrink-0 cursor-pointer"
-                        title="تشغيل الحلقة"
+                        onClick={() =>
+                          openLearningEngine({
+                            sourceId: ep.id,
+                            contentType: 'podcast',
+                            title: ep.title,
+                            text: `${ep.title}. ${ep.description}`.trim(),
+                            sourceName: show.title,
+                            sourceUrl: ep.link,
+                            audioUrl: ep.audioUrl,
+                            difficulty: 'simplified',
+                            targetCefr: show.cefrLevel,
+                          })
+                        }
+                        className="px-2 py-1 rounded-lg bg-[#E8C35A]/22 text-[#7A5710] dark:text-[#E8C35A] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        title="تحويل الحلقة إلى درس تفاعلي"
                       >
-                        <Play className="w-3.5 h-3.5" />
+                        <Sparkles className="w-3 h-3" />
+                        <span>تعلّم</span>
                       </button>
-                    )}
+                      {ep.hasAudio && (
+                        <button
+                          type="button"
+                          onClick={() => playPodcastEpisode(ep, show.episodes)}
+                          className="p-1.5 rounded-lg bg-[#0E4B4B] text-white shrink-0 cursor-pointer"
+                          title="تشغيل الحلقة"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

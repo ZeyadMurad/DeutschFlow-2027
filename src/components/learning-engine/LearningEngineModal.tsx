@@ -160,9 +160,10 @@ export const LearningEngineModal: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [step, setStep] = useState<EngineStep>('overview');
 
-  // Saved word tracking
+  // Saved word tracking & vocabulary row expansion
   const [savedWords, setSavedWords] = useState<Record<string, boolean>>({});
   const [savingAll, setSavingAll] = useState(false);
+  const [expandedVocab, setExpandedVocab] = useState<Record<string, boolean>>({});
 
   // Interactive Grammar / Comprehension / Final Quiz answers
   const [grammarAnswers, setGrammarAnswers] = useState<Record<number, number>>({});
@@ -175,8 +176,9 @@ export const LearningEngineModal: React.FC = () => {
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [quizScorePct, setQuizScorePct] = useState<number | null>(null);
 
-  // Listening seek tracking
+  // Listening seek tracking & real-time auto-scroll refs
   const youtubeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const segRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activeSegmentIdx, setActiveSegmentIdx] = useState<number | null>(null);
   const [ytStartAt, setYtStartAt] = useState<number>(0);
 
@@ -216,6 +218,7 @@ export const LearningEngineModal: React.FC = () => {
     setJobStatus(null);
     setStep('overview');
     setSavedWords({});
+    setExpandedVocab({});
     setGrammarAnswers({});
     setReadingAnswers({});
     setReadingShortRevealed({});
@@ -342,6 +345,31 @@ export const LearningEngineModal: React.FC = () => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [learningEngineInput?.sourceId, learningEngineInput?.title]);
+
+  // Real-time audio-to-transcript highlight & auto-scroll sync when audio plays
+  useEffect(() => {
+    if (step !== 'listening' || audioMode !== 'podcast' || !lesson?.transcriptSegments?.length) {
+      return;
+    }
+    const segs = lesson.transcriptSegments;
+    const hasTimed = segs.some((s) => s.tSec > 0);
+    if (!hasTimed) return;
+
+    let matchedIdx: number | null = null;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const nextStart = segs[i + 1]?.tSec;
+      const segEnd = seg.endSec ?? (nextStart !== undefined && nextStart > seg.tSec ? nextStart : seg.tSec + 8);
+      if (audioCurrentTime >= seg.tSec && audioCurrentTime < segEnd) {
+        matchedIdx = i;
+        break;
+      }
+    }
+    if (matchedIdx !== null && matchedIdx !== activeSegmentIdx) {
+      setActiveSegmentIdx(matchedIdx);
+      segRefs.current[matchedIdx]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [step, audioMode, audioCurrentTime, lesson, activeSegmentIdx]);
 
   if (!learningEngineInput) return null;
 
@@ -789,7 +817,7 @@ export const LearningEngineModal: React.FC = () => {
             </div>
           ) : lesson ? (
             <>
-              {/* Honest Extraction & AI Status Strip */}
+              {/* Honest Extraction, Multi-Provider AI & Quality Gate Status Strip */}
               <div className="rounded-2xl bg-white dark:bg-[#072B26] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/22 p-3.5 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -800,15 +828,33 @@ export const LearningEngineModal: React.FC = () => {
 
                     <span
                       className={`px-2.5 py-0.5 rounded-lg border font-semibold ${
-                        lesson.aiStatus === 'gemini_verified'
+                        lesson.aiStatus === 'gemini_verified' || lesson.aiStatus === 'ai_verified'
                           ? 'bg-[#093D38]/10 text-[#093D38] dark:bg-[#3EF2DF]/15 dark:text-[#7FF9EB] border-[#3EF2DF]/30'
                           : 'bg-[#C8962E]/15 text-[#7A560F] dark:text-[#FFE99E] border-[#C8962E]/35'
                       }`}
                     >
-                      {lesson.aiStatus === 'gemini_verified'
-                        ? `Gemini AI (${lesson.aiModelUsed || 'gemini-4-hydrogen'})`
+                      {lesson.aiStatus === 'gemini_verified' || lesson.aiStatus === 'ai_verified'
+                        ? `${lesson.providerName || 'Cloud AI'}${lesson.aiModelUsed ? ` (${lesson.aiModelUsed})` : ''}`
                         : 'محلّل لغوي مدمج (وضع عدم الاتصال)'}
                     </span>
+
+                    {lesson.failoverTriggered && (
+                      <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-semibold">
+                        تحويل احتياطي تلقائي
+                      </span>
+                    )}
+
+                    {lesson.qualityReport && (
+                      <span
+                        className={`px-2 py-0.5 rounded-lg border font-semibold font-mono-num ${
+                          lesson.qualityReport.passed
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        جودة الدرس: {lesson.qualityReport.scorePct}%
+                      </span>
+                    )}
 
                     {lesson.cached && (
                       <span className="px-2 py-0.5 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[#52615D] dark:text-[#9EC5BE]">
@@ -827,10 +873,27 @@ export const LearningEngineModal: React.FC = () => {
                 {(lesson.aiStatusNoteAr || lesson.sourceLimitationNoteAr || lesson.coverageNoteAr) && (
                   <p className="text-[11px] text-[#52615D] dark:text-[#CFE5E0] leading-relaxed">
                     {lesson.sourceLimitationNoteAr || lesson.coverageNoteAr}
-                    {lesson.aiStatus !== 'gemini_verified' && lesson.aiStatusNoteAr
+                    {lesson.aiStatus === 'offline_fallback' && lesson.aiStatusNoteAr
                       ? ` — ${lesson.aiStatusNoteAr}`
                       : ''}
                   </p>
+                )}
+
+                {((lesson.failoverNotes && lesson.failoverNotes.length > 0) ||
+                  (lesson.qualityReport?.warnings && lesson.qualityReport.warnings.length > 0)) && (
+                  <details className="text-[11px] text-[#52615D] dark:text-[#9EC5BE]">
+                    <summary className="cursor-pointer font-semibold text-[#093D38] dark:text-[#E8C35A]">
+                      تفاصيل المسار والتحقق من الجودة
+                    </summary>
+                    <div className="mt-1.5 space-y-1 ps-3 border-s-2 border-[#C8962E]/35">
+                      {lesson.failoverNotes?.map((note, idx) => (
+                        <p key={`fo_${idx}`}>{note}</p>
+                      ))}
+                      {lesson.qualityReport?.warnings?.map((w, idx) => (
+                        <p key={`qw_${idx}`}>{w}</p>
+                      ))}
+                    </div>
+                  </details>
                 )}
 
                 {lesson.extractionReport?.alternatives && lesson.extractionReport.alternatives.length > 0 && (
@@ -865,7 +928,7 @@ export const LearningEngineModal: React.FC = () => {
                 )}
               </div>
 
-              {/* STEP 1: OVERVIEW */}
+              {/* STEP 1: OVERVIEW (GERMAN-FIRST + COLLAPSIBLE ARABIC SUPPORT) */}
               {step === 'overview' && (
                 <div className="space-y-4">
                   <div className="df-card rounded-2xl p-5 space-y-3">
@@ -891,28 +954,34 @@ export const LearningEngineModal: React.FC = () => {
                       </button>
                     </div>
 
-                    <p className="text-sm font-german leading-relaxed text-[#172320] dark:text-[#F4EFE3]" dir="ltr" lang="de">
+                    <p className="text-base font-german leading-relaxed text-[#172320] dark:text-[#F4EFE3]" dir="ltr" lang="de">
                       {lesson.overview.summaryDe}
                     </p>
-                    <p className="text-sm leading-relaxed text-[#52615D] dark:text-[#CFE5E0] border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/20 pt-3">
+                    <p className="text-xs sm:text-sm leading-relaxed text-[#52615D] dark:text-[#CFE5E0] border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/20 pt-2.5">
                       {lesson.overview.summaryAr}
                     </p>
 
-                    {lesson.overview.learningObjectivesAr && lesson.overview.learningObjectivesAr.length > 0 && (
-                      <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3.5 space-y-1.5">
-                        <p className="text-xs font-bold text-[#093D38] dark:text-[#E8C35A]">أهداف هذا الدرس:</p>
-                        <ul className="text-xs space-y-1 text-[#52615D] dark:text-[#CFE5E0] list-disc ps-4">
-                          {lesson.overview.learningObjectivesAr.map((obj, idx) => (
-                            <li key={idx}>{obj}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {lesson.overview.personalizationNoteAr && (
-                      <p className="text-xs text-[#C8962E] font-medium">
-                        تخصيص المسار: {lesson.overview.personalizationNoteAr}
-                      </p>
+                    {((lesson.overview.learningObjectivesAr && lesson.overview.learningObjectivesAr.length > 0) ||
+                      lesson.overview.personalizationNoteAr) && (
+                      <details className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-3 text-xs">
+                        <summary className="cursor-pointer font-bold text-[#093D38] dark:text-[#E8C35A]">
+                          أهداف الدرس وتخصيص المسار (اضغط للعرض)
+                        </summary>
+                        <div className="mt-2 space-y-1.5">
+                          {lesson.overview.learningObjectivesAr && lesson.overview.learningObjectivesAr.length > 0 && (
+                            <ul className="space-y-1 text-[#52615D] dark:text-[#CFE5E0] list-disc ps-4">
+                              {lesson.overview.learningObjectivesAr.map((obj, idx) => (
+                                <li key={idx}>{obj}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {lesson.overview.personalizationNoteAr && (
+                            <p className="text-[#C8962E] font-medium pt-1">
+                              {lesson.overview.personalizationNoteAr}
+                            </p>
+                          )}
+                        </div>
+                      </details>
                     )}
                   </div>
 
@@ -961,7 +1030,7 @@ export const LearningEngineModal: React.FC = () => {
                 </div>
               )}
 
-              {/* STEP 2: IMPORTANT VOCABULARY + ONE-CLICK SAVE ALL */}
+              {/* STEP 2: STRUCTURED VOCABULARY TABLE/LIST + ONE-CLICK SAVE ALL */}
               {step === 'vocab' && (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -970,7 +1039,7 @@ export const LearningEngineModal: React.FC = () => {
                         المفردات الأساسية من هذا المحتوى ({lesson.importantVocabulary.length})
                       </h3>
                       <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
-                        أضف أي كلمة أو جميع الكلمات مباشرة إلى بنك المفردات الذكي (My Vocabulary) للمراجعة المتباعدة SM-2.
+                        جدول منظم للكلمات والأدوات مع حفظ مباشر في بنك المفردات للمراجعة المتباعدة SM-2.
                       </p>
                     </div>
                     <button
@@ -984,35 +1053,135 @@ export const LearningEngineModal: React.FC = () => {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {/* Desktop Structured Table */}
+                  <div className="hidden md:block overflow-hidden rounded-2xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/24 bg-white dark:bg-[#072B26]">
+                    <table className="w-full text-xs">
+                      <thead className="bg-[#F7F3EA] dark:bg-[#041B18] text-[#52615D] dark:text-[#9EC5BE]">
+                        <tr>
+                          <th className="py-2.5 px-3 text-start font-semibold">الكلمة والأداة</th>
+                          <th className="py-2.5 px-3 text-start font-semibold">التصنيف والصيغ</th>
+                          <th className="py-2.5 px-3 text-start font-semibold">المعنى العربي</th>
+                          <th className="py-2.5 px-3 text-end font-semibold">إجراء</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#0D4A42]/10 dark:divide-[#3EF2DF]/15">
+                        {lesson.importantVocabulary.map((v) => {
+                          const isSaved = Boolean(savedWords[v.word]);
+                          const isExpanded = Boolean(expandedVocab[v.word]);
+                          return (
+                            <React.Fragment key={v.word}>
+                              <tr className="hover:bg-[#FAF7F0]/60 dark:hover:bg-[#05231F]/60">
+                                <td className="py-2.5 px-3 align-middle">
+                                  <div className="flex items-center gap-2" dir="ltr">
+                                    <button
+                                      type="button"
+                                      onClick={() => speakDe(v.article ? `${v.article} ${v.word}` : v.word)}
+                                      className="p-1 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[#093D38] dark:text-[#7FF9EB] cursor-pointer shrink-0"
+                                      title="نطق"
+                                    >
+                                      <Volume2 className="w-3.5 h-3.5" />
+                                    </button>
+                                    <span className="text-sm font-bold font-german text-[#093D38] dark:text-[#7FF9EB]">
+                                      {v.article ? `${v.article} ` : ''}
+                                      {v.word}
+                                    </span>
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 align-middle text-[#52615D] dark:text-[#9EC5BE]">
+                                  <span>
+                                    {v.wordCategory} · {v.cefrLevel}
+                                    {v.plural ? ` · Pl.: ${v.plural}` : ''}
+                                  </span>
+                                  {v.verbForms && (v.verbForms.presentConjugation || v.verbForms.pastParticiple) && (
+                                    <span className="block text-[11px] font-german text-[#093D38] dark:text-[#CFE5E0]" dir="ltr">
+                                      {[v.verbForms.presentConjugation, v.verbForms.pastParticiple].filter(Boolean).join(' · ')}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 align-middle font-semibold text-[#D85A40] dark:text-[#FF957E]">
+                                  {v.meaningAr}
+                                </td>
+                                <td className="py-2.5 px-3 align-middle">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedVocab((prev) => ({ ...prev, [v.word]: !prev[v.word] }))
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      {isExpanded ? 'إخفاء المثال' : 'مثال'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSaveSingleWord(v.word, v.meaningAr, v.exampleDe, {
+                                          article: v.article,
+                                          plural: v.plural,
+                                          lemma: v.lemma,
+                                          wordCategory: v.wordCategory,
+                                          phonetic: v.phoneticHint,
+                                          cefrLevel: v.cefrLevel,
+                                          exampleAr: v.exampleAr,
+                                          meaningEn: v.meaningEn,
+                                        })
+                                      }
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                                        isSaved
+                                          ? 'bg-[#093D38] text-[#7FF9EB]'
+                                          : 'bg-[#D85A40] text-white hover:brightness-105'
+                                      }`}
+                                    >
+                                      {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                                      <span>{isSaved ? 'في مفرداتي' : 'حفظ'}</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              {isExpanded && (
+                                <tr className="bg-[#FAF7F0] dark:bg-[#041B18]">
+                                  <td colSpan={4} className="px-4 py-2.5 text-xs space-y-1">
+                                    <p className="font-german text-[#172320] dark:text-[#F4EFE3]" dir="ltr">
+                                      {v.exampleDe}
+                                    </p>
+                                    <p className="text-[#52615D] dark:text-[#9EC5BE]">{v.exampleAr}</p>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Compact Vocabulary List */}
+                  <div className="md:hidden space-y-2.5">
                     {lesson.importantVocabulary.map((v) => {
                       const isSaved = Boolean(savedWords[v.word]);
+                      const isExpanded = Boolean(expandedVocab[v.word]);
                       return (
-                        <article key={v.word} className="df-card rounded-2xl p-4 space-y-2.5">
+                        <article key={v.word} className="df-card rounded-2xl p-3.5 space-y-2">
                           <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-base font-bold font-german text-[#093D38] dark:text-[#7FF9EB]" dir="ltr">
-                                  {v.article ? `${v.article} ` : ''}
-                                  {v.word}
-                                </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5" dir="ltr">
                                 <button
                                   type="button"
                                   onClick={() => speakDe(v.article ? `${v.article} ${v.word}` : v.word)}
-                                  className="p-1 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[#093D38] dark:text-[#7FF9EB] cursor-pointer"
-                                  title="نطق"
+                                  className="p-1 rounded-lg bg-[#F7F3EA] dark:bg-[#041B18] text-[#093D38] dark:text-[#7FF9EB] cursor-pointer shrink-0"
                                 >
                                   <Volume2 className="w-3.5 h-3.5" />
                                 </button>
+                                <span className="text-sm font-bold font-german text-[#093D38] dark:text-[#7FF9EB] truncate">
+                                  {v.article ? `${v.article} ` : ''}
+                                  {v.word}
+                                </span>
                               </div>
                               <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE] mt-0.5">
                                 {v.wordCategory} · {v.cefrLevel}
                                 {v.plural ? ` · Pl.: ${v.plural}` : ''}
-                                {v.sourceRef ? ` · ${v.sourceRef}` : ''}
-                                {v.phoneticHint ? ` · (${v.phoneticHint})` : ''}
                               </p>
                             </div>
-
                             <button
                               type="button"
                               onClick={() =>
@@ -1027,38 +1196,34 @@ export const LearningEngineModal: React.FC = () => {
                                   meaningEn: v.meaningEn,
                                 })
                               }
-                              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
-                                isSaved
-                                  ? 'bg-[#093D38] text-[#7FF9EB]'
-                                  : 'bg-[#D85A40] text-white hover:brightness-105'
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                                isSaved ? 'bg-[#093D38] text-[#7FF9EB]' : 'bg-[#D85A40] text-white'
                               }`}
                             >
-                              {isSaved ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                              <span>{isSaved ? 'في مفرداتي' : '+ أضف لمفرداتي'}</span>
+                              {isSaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                              <span>{isSaved ? 'محفوظ' : 'حفظ'}</span>
                             </button>
                           </div>
 
-                          <p className="text-sm font-semibold text-[#D85A40] dark:text-[#FF957E]">
-                            {v.meaningAr}
-                            {v.contextualMeaningAr && v.contextualMeaningAr !== v.meaningAr
-                              ? ` · (${v.contextualMeaningAr})`
-                              : ''}
-                          </p>
-
-                          {v.verbForms && (v.verbForms.presentConjugation || v.verbForms.pastParticiple) && (
-                            <p className="text-[11px] font-german text-[#093D38] dark:text-[#7FF9EB] bg-[#F7F3EA] dark:bg-[#041B18] rounded-lg px-2.5 py-1" dir="ltr">
-                              {[v.verbForms.infinitive, v.verbForms.presentConjugation, v.verbForms.pastParticiple]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          )}
-
-                          <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-2.5 text-xs space-y-1">
-                            <p className="font-german text-[#172320] dark:text-[#F4EFE3]" dir="ltr">
-                              {v.exampleDe}
-                            </p>
-                            <p className="text-[#52615D] dark:text-[#9EC5BE]">{v.exampleAr}</p>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-[#D85A40] dark:text-[#FF957E]">{v.meaningAr}</p>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedVocab((prev) => ({ ...prev, [v.word]: !prev[v.word] }))}
+                              className="text-[11px] text-[#093D38] dark:text-[#7FF9EB] font-semibold cursor-pointer"
+                            >
+                              {isExpanded ? 'إخفاء المثال' : 'عرض المثال'}
+                            </button>
                           </div>
+
+                          {isExpanded && (
+                            <div className="rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] p-2.5 text-xs space-y-1">
+                              <p className="font-german text-[#172320] dark:text-[#F4EFE3]" dir="ltr">
+                                {v.exampleDe}
+                              </p>
+                              <p className="text-[#52615D] dark:text-[#9EC5BE]">{v.exampleAr}</p>
+                            </div>
+                          )}
                         </article>
                       );
                     })}
@@ -1083,11 +1248,14 @@ export const LearningEngineModal: React.FC = () => {
                             </code>
                           )}
                         </div>
-                        <p className="text-sm leading-relaxed">{g.explanationAr}</p>
+                        <p className="text-xs sm:text-sm leading-relaxed">{g.explanationAr}</p>
                         {g.reasonUsedAr && (
-                          <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
-                            لماذا استُخدمت هنا؟ {g.reasonUsedAr}
-                          </p>
+                          <details className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
+                            <summary className="cursor-pointer font-semibold text-[#093D38] dark:text-[#E8C35A]">
+                              لماذا استُخدمت هذه القاعدة هنا؟
+                            </summary>
+                            <p className="mt-1">{g.reasonUsedAr}</p>
+                          </details>
                         )}
                         <div className="space-y-1.5">
                           {g.examples.map((ex, i) => (
@@ -1313,10 +1481,18 @@ export const LearningEngineModal: React.FC = () => {
                               {lesson.sentenceAnalysisBank[selectedSentenceIdx].caseAnalysisAr || '—'}
                             </div>
                           </div>
-                          <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
-                            {lesson.sentenceAnalysisBank[selectedSentenceIdx].grammarNoteAr}{' '}
-                            {lesson.sentenceAnalysisBank[selectedSentenceIdx].wordOrderNoteAr}
-                          </p>
+                          {(lesson.sentenceAnalysisBank[selectedSentenceIdx].grammarNoteAr ||
+                            lesson.sentenceAnalysisBank[selectedSentenceIdx].wordOrderNoteAr) && (
+                            <details className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
+                              <summary className="cursor-pointer font-semibold text-[#093D38] dark:text-[#E8C35A]">
+                                شرح القاعدة وترتيب الجملة
+                              </summary>
+                              <p className="mt-1">
+                                {lesson.sentenceAnalysisBank[selectedSentenceIdx].grammarNoteAr}{' '}
+                                {lesson.sentenceAnalysisBank[selectedSentenceIdx].wordOrderNoteAr}
+                              </p>
+                            </details>
+                          )}
                           {lesson.sentenceAnalysisBank[selectedSentenceIdx].wordByWord.length > 0 && (
                             <div className="flex flex-wrap gap-2 pt-2">
                               {lesson.sentenceAnalysisBank[selectedSentenceIdx].wordByWord.map((w, i) => (
@@ -1531,6 +1707,9 @@ export const LearningEngineModal: React.FC = () => {
                             return (
                               <button
                                 key={idx}
+                                ref={(el) => {
+                                  segRefs.current[idx] = el;
+                                }}
                                 type="button"
                                 onClick={() => handleSeekTranscriptSegment(seg, idx)}
                                 className={`w-full text-start px-3 py-2 rounded-xl text-xs border transition-colors cursor-pointer flex items-start gap-2.5 ${
@@ -1655,7 +1834,9 @@ export const LearningEngineModal: React.FC = () => {
                             التقييم العام: {writingEval.scorePct}%
                           </span>
                           <span className="text-[11px] px-2 py-0.5 rounded-md bg-white dark:bg-[#072B26] text-[#52615D] dark:text-[#9EC5BE]">
-                            {writingEval.provider === 'gemini' ? 'تقييم Gemini AI' : 'تقييم حتمي مدمج'}
+                            {writingEval.provider === 'gemini' || writingEval.provider === 'cloud_llm'
+                              ? `تقييم ${writingEval.providerName || 'الذكاء الاصطناعي'}`
+                              : 'تقييم حتمي مدمج'}
                           </span>
                         </div>
                         <button
@@ -1728,15 +1909,42 @@ export const LearningEngineModal: React.FC = () => {
                     return (
                       <div key={q.id} className="df-card rounded-2xl p-4 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span className="font-semibold text-[#C8962E]">
-                            سؤال {qIdx + 1} · {q.skill} · {qType}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-[#C8962E]">
+                              سؤال {qIdx + 1} · {q.skill} · {qType}
+                            </span>
+                            {q.difficultyTier && (
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-semibold ${
+                                  q.difficultyTier === 'foundation'
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : q.difficultyTier === 'challenge'
+                                    ? 'bg-[#D85A40]/15 text-[#D85A40]'
+                                    : 'bg-[#093D38]/12 text-[#093D38] dark:text-[#7FF9EB]'
+                                }`}
+                              >
+                                {q.difficultyTier === 'foundation'
+                                  ? 'أساسي'
+                                  : q.difficultyTier === 'challenge'
+                                  ? 'تحدي'
+                                  : 'متوسط'}
+                              </span>
+                            )}
+                          </div>
                           {q.sourceRef && (
                             <span className="text-[#52615D] dark:text-[#9EC5BE]">المرجع: {q.sourceRef}</span>
                           )}
                         </div>
                         <p className="text-sm font-bold font-german" dir="ltr">{q.promptDe}</p>
                         <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.promptAr}</p>
+                        {q.hintAr && !quizSubmitted && (
+                          <details className="text-[11px] text-[#52615D] dark:text-[#9EC5BE]">
+                            <summary className="cursor-pointer font-semibold text-[#C8962E]">
+                              عرض تلميح مساعد
+                            </summary>
+                            <p className="mt-1">{q.hintAr}</p>
+                          </details>
+                        )}
 
                         {qType === 'sentence_order' && q.scrambledTokens?.length ? (
                           <div className="space-y-2.5">

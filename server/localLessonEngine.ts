@@ -956,6 +956,7 @@ export async function buildLocalLesson(
 
   // ---- Final Quiz (Multi-format: mcq, true_false, cloze, sentence_order, grammar_correction, translate_de_ar) ----
   const finalQuiz: LessonQuizQuestion[] = [];
+  const weaknessSet = new Set((input.learnerWeaknesses || []).map((w) => w.toLowerCase()));
 
   if (vocabItems.length >= 4) {
     const v = vocabItems[0];
@@ -965,6 +966,7 @@ export async function buildLocalLesson(
       id: `fq_${finalQuiz.length}`,
       skill: 'vocabulary',
       questionType: 'mcq',
+      difficultyTier: 'foundation',
       promptDe: `Was bedeutet „${v.article ? `${v.article} ` : ''}${v.word}“?`,
       promptAr: `اختر المعنى العربي الدقيق لكلمة «${v.word}»:`,
       options,
@@ -985,6 +987,7 @@ export async function buildLocalLesson(
         id: `fq_${finalQuiz.length}`,
         skill: 'vocabulary',
         questionType: 'cloze',
+        difficultyTier: 'core',
         promptDe: clozeSentence,
         promptAr: `أكمل الفراغ بالكلمة الألمانية المناسبة (المعنى: ${vCloze.meaningAr}):`,
         options: clozeOptions,
@@ -1005,6 +1008,7 @@ export async function buildLocalLesson(
       id: `fq_${finalQuiz.length}`,
       skill: 'grammar',
       questionType: 'grammar_correction',
+      difficultyTier: 'core',
       promptDe: gp.practiceQuestion.prompt,
       promptAr: 'تحقق من القاعدة النحوية واختر الصيغة الألمانية السليمة:',
       options: gp.practiceQuestion.options,
@@ -1012,6 +1016,24 @@ export async function buildLocalLesson(
       correctText: gp.practiceQuestion.options[gp.practiceQuestion.correctIndex],
       weaknessTag: 'grammar',
       explanationAr: gp.practiceQuestion.explanationAr,
+    });
+  }
+
+  // Additional adaptive grammar drill when learner weakness targets grammar/article
+  if (grammarPoints.length > 1 && (weaknessSet.has('grammar') || weaknessSet.has('article') || isAdvanced)) {
+    const gp2 = grammarPoints[1];
+    finalQuiz.push({
+      id: `fq_${finalQuiz.length}`,
+      skill: 'grammar',
+      questionType: 'mcq',
+      difficultyTier: 'challenge',
+      promptDe: gp2.practiceQuestion.prompt,
+      promptAr: 'تدريب إضافي لدعم القواعد:',
+      options: gp2.practiceQuestion.options,
+      correctIndex: gp2.practiceQuestion.correctIndex,
+      correctText: gp2.practiceQuestion.options[gp2.practiceQuestion.correctIndex],
+      weaknessTag: 'grammar',
+      explanationAr: gp2.practiceQuestion.explanationAr,
     });
   }
 
@@ -1026,8 +1048,9 @@ export async function buildLocalLesson(
         id: `fq_${finalQuiz.length}`,
         skill: 'syntax',
         questionType: 'sentence_order',
+        difficultyTier: 'challenge',
         promptDe: 'Ordnen Sie die Wörter zu einem korrekten deutschen Satz aus dem Inhalt:',
-        promptAr: 'رتّب الكلمات التالية لتكوين الجملة الألمانية الصحيحة كما وردت في المحتوى:',
+        promptAr: 'رتّب الكلمات لتكوين الجملة الألمانية الصحيحة:',
         options: [],
         correctIndex: 0,
         orderedTokens: rawParts,
@@ -1048,8 +1071,9 @@ export async function buildLocalLesson(
       id: `fq_${finalQuiz.length}`,
       skill: 'expressions',
       questionType: 'translate_de_ar',
+      difficultyTier: 'core',
       promptDe: `Übersetzen Sie den Ausdruck: „${expr.expressionDe}“`,
-      promptAr: `ما الترجمة العربية الأدق للتعبير «${expr.expressionDe}»؟`,
+      promptAr: `ما الترجمة الأدق للتعبير «${expr.expressionDe}»؟`,
       options,
       correctIndex: options.indexOf(expr.meaningAr),
       correctText: expr.meaningAr,
@@ -1065,6 +1089,7 @@ export async function buildLocalLesson(
       id: `fq_${finalQuiz.length}`,
       skill: 'comprehension',
       questionType: rc.type === 'true_false' ? 'true_false' : 'mcq',
+      difficultyTier: 'foundation',
       promptDe: rc.questionDe,
       promptAr: rc.questionAr,
       options: rc.options || ['Richtig', 'Falsch'],
@@ -1075,8 +1100,18 @@ export async function buildLocalLesson(
     });
   }
 
+  // Prioritize weak skills gently toward earlier practice without dropping foundation items
+  if (weaknessSet.size > 0 && finalQuiz.length > 2) {
+    finalQuiz.sort((a, b) => {
+      const aMatch = weaknessSet.has(a.skill) || (a.weaknessTag && weaknessSet.has(a.weaknessTag)) ? 1 : 0;
+      const bMatch = weaknessSet.has(b.skill) || (b.weaknessTag && weaknessSet.has(b.weaknessTag)) ? 1 : 0;
+      return bMatch - aMatch;
+    });
+  }
+
   const summaryDe = (allSentences.slice(0, isSimplified ? 2 : 3).join(' ') || cleanTitle).slice(0, 750);
   const estimatedMinutes = Math.max(5, Math.min(25, Math.round(5 + cleanText.length / 750)));
+  const weaknessListAr = Array.from(weaknessSet).slice(0, 3).join('، ');
 
   return {
     lessonId: `eng_${hash}`,
@@ -1098,12 +1133,15 @@ export async function buildLocalLesson(
       sourceCefrLevel: cefr,
       learnerTargetCefr: input.targetCefr || cefr,
       summaryDe,
-      summaryAr: `ملخص مبني على المحلّل اللغوي المدمج (وضع عدم اتصال الذكاء الاصطناعي): يدور النص حول ${topic?.topicAr || 'موضوع إعلامي ألماني'} بمستوى ${cefr}. يعرض الدرس المفردات بالكتابة الألمانية السليمة، والتراكيب النحوية المرصودة فعلياً في النص، وتحليل الجمل، وأسئلة فهم وتقييم.`,
+      summaryAr: `ملخص موضوعي (${cefr}): يدور المحتوى حول ${topic?.topicAr || 'موضوع ألماني معاصر'}، مع ${vocabItems.length} مفردة بأدواتها و${grammarPoints.length} قاعدة نحوية من النص.`,
       learningObjectivesAr: [
-        `فهم الفكرة المحورية والتفاصيل الأساسية حول ${topic?.topicAr || 'المحتوى'}.`,
-        `إتقان ${vocabItems.length} مفردة ألمانية أساسية بأدواتها وسياقها.`,
-        `التعرف على ${grammarPoints.length} تراكيب نحوية واردة فعلياً في المصدر.`,
+        `فهم الفكرة المحورية حول ${topic?.topicAr || 'المحتوى'}.`,
+        `إتقان ${vocabItems.length} مفردة أساسية بأدواتها وسياقها.`,
+        `تطبيق ${grammarPoints.length} تراكيب نحوية واردة في النص.`,
       ],
+      personalizationNoteAr: weaknessListAr
+        ? `مكيّف لمستوى ${input.targetCefr || cefr} مع أولوية لتعزيز: ${weaknessListAr}.`
+        : undefined,
       estimatedMinutes,
       audioAvailable: Boolean(input.audioUrl),
       audioUrl: input.audioUrl,
@@ -1127,8 +1165,8 @@ export async function buildLocalLesson(
       noteAr: input.audioUrl
         ? 'يمكنك تشغيل التسجيل الصوتي الأصلي للحلقة والنقر على مقاطع النص للانتقال إليها.'
         : input.videoId
-        ? 'يمكنك تشغيل الفيديو الأصلي في الأسفل والنقر على المقاطع المؤقتة (إن وُجدت) للانتقال مباشرة.'
-        : 'لا يتوفر تسجيل صوتي مباشر لهذا النص؛ يتاح الاستماع عبر نطق المتصفح المساعد (de-DE TTS).',
+        ? 'يمكنك تشغيل الفيديو الأصلي والنقر على المقاطع المؤقتة للانتقال مباشرة.'
+        : 'يتاح الاستماع عبر نطق المتصفح المساعد (de-DE TTS).',
       questions: listeningQuestions,
     },
     writingPractice,

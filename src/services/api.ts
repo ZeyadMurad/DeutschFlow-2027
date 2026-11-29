@@ -5,6 +5,7 @@ import type {
   RegistrationResponseJSON,
 } from '@simplewebauthn/browser';
 import type {
+  AIProviderSnapshot,
   CEFRLevel,
   CurriculumUnit,
   CustomRSSSource,
@@ -28,6 +29,7 @@ import type {
   PodcastShowWithEpisodes,
   RadioCategory,
   RadioStation,
+  ResolvedMediaClassroomTarget,
   SentenceAnalysisResult,
   SourceHealthStatus,
   StreamingPlatform,
@@ -791,6 +793,8 @@ export interface LearningEngineStatusInfo {
   geminiConfigured: boolean;
   textModel: string;
   transcriptionModel: string;
+  activeTextProvider?: string | null;
+  providers?: AIProviderSnapshot[];
   telemetry: {
     totalLessonsGenerated: number;
     aiRequestsCount: number;
@@ -809,6 +813,32 @@ export async function fetchLearningEngineStatus(): Promise<LearningEngineStatusI
   const data = await parseJsonSafely<LearningEngineStatusInfo & { error?: string }>(res);
   if (!res.ok) throw new Error(data.error || 'Failed to read learning engine status');
   return data;
+}
+
+export async function fetchLearningEngineProviders(probe = false): Promise<AIProviderSnapshot[]> {
+  const res = await fetch(`/api/learning-engine/providers${probe ? '?probe=1' : ''}`, {
+    headers: { Accept: 'application/json' },
+  });
+  const data = await parseJsonSafely<{ providers?: AIProviderSnapshot[]; error?: string }>(res);
+  if (!res.ok || !Array.isArray(data.providers)) {
+    throw new Error(data.error || 'تعذر قراءة حالة مزودي الذكاء الاصطناعي.');
+  }
+  return data.providers;
+}
+
+export async function resolveClassroomMediaUrlClient(
+  url: string
+): Promise<ResolvedMediaClassroomTarget> {
+  const res = await fetch('/api/learning-engine/resolve-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ url: url.trim() }),
+  });
+  const data = await parseJsonSafely<{ target?: ResolvedMediaClassroomTarget; error?: string }>(res);
+  if (!res.ok || !data.target) {
+    throw new Error(data.error || 'تعذر تحليل الرابط. تأكد من إدخال رابط YouTube أو Podcast أو مقال ألماني عام.');
+  }
+  return data.target;
 }
 
 export async function startLearningEngineJob(

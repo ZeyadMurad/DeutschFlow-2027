@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { ProviderCancelledError, getBestActiveTextProvider } from './aiProviders.js';
 import {
   JobCancelledError,
   generateLearningLesson,
@@ -141,9 +142,13 @@ export function enqueueOrGetLearningJob(
   if (!input.forceRefresh) {
     const cachedLesson = lessonsMap.get(contentKey);
     if (cachedLesson) {
+      const bestActive = getBestActiveTextProvider();
+      const shouldBypassStaleFallback =
+        cachedLesson.aiStatus === 'offline_fallback' && bestActive?.healthStatus === 'verified';
       const isFreshFallback =
         cachedLesson.aiStatus !== 'offline_fallback' ||
-        Date.now() - new Date(cachedLesson.createdAt || 0).getTime() < FALLBACK_DISK_TTL_MS;
+        (!shouldBypassStaleFallback &&
+          Date.now() - new Date(cachedLesson.createdAt || 0).getTime() < FALLBACK_DISK_TTL_MS);
       if (isFreshFallback) {
         const jobId = `job_hit_${crypto.randomBytes(4).toString('hex')}`;
         const completedJob: LearningJobStatus = {
@@ -238,7 +243,11 @@ export function enqueueOrGetLearningJob(
     } catch (err) {
       const target = jobsMap.get(jobId);
       if (!target) return;
-      if (err instanceof JobCancelledError || target.status === 'cancelled') {
+      if (
+        err instanceof JobCancelledError ||
+        err instanceof ProviderCancelledError ||
+        target.status === 'cancelled'
+      ) {
         target.status = 'cancelled';
         target.stage = 'cancelled';
         target.stageLabelAr = STAGE_LABELS.cancelled.ar;

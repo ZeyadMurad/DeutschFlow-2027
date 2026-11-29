@@ -660,6 +660,69 @@ export interface LessonComprehensionQuestion {
   tSec?: number;
 }
 
+export type AIProviderId =
+  | 'gemini_primary'
+  | 'gemini_fallback'
+  | 'groq'
+  | 'openai'
+  | 'openrouter'
+  | 'mistral'
+  | 'deepgram'
+  | 'local_deterministic';
+
+export type AIProviderCircuitState = 'closed' | 'open' | 'half_open';
+export type AIProviderHealthStatus = 'verified' | 'quota_exceeded' | 'unconfigured' | 'down' | 'unknown';
+export type AIProviderCapability = 'text' | 'transcription';
+
+export interface AIProviderSnapshot {
+  id: AIProviderId;
+  name: string;
+  labelAr: string;
+  capability: AIProviderCapability;
+  configured: boolean;
+  model: string;
+  circuitState: AIProviderCircuitState;
+  healthStatus: AIProviderHealthStatus;
+  lastCheckedAt?: string;
+  lastSuccessAt?: string;
+  lastError?: string;
+  latencyMs?: number;
+  successCount: number;
+  errorCount: number;
+  cooldownUntil?: string;
+}
+
+export interface LessonQualityReport {
+  scorePct: number;
+  passed: boolean;
+  checksPassed: string[];
+  warnings: string[];
+  repairedCount: number;
+  germanWordCount: number;
+  arabicRatioOk: boolean;
+}
+
+export interface ResolvedMediaClassroomTarget {
+  resolvedKind: 'youtube_video' | 'podcast_audio' | 'podcast_rss' | 'article';
+  contentInput: LearningContentInput;
+  displayMeta: {
+    title: string;
+    sourceName: string;
+    thumbnailUrl?: string;
+    durationHint?: string;
+    episodeCount?: number;
+  };
+  episodesPreview?: Array<{
+    id: string;
+    title: string;
+    audioUrl?: string;
+    publishedAt: string;
+    duration?: string;
+    description: string;
+    link: string;
+  }>;
+}
+
 export type FinalQuizQuestionType =
   | 'mcq'
   | 'true_false'
@@ -681,6 +744,7 @@ export interface LessonQuizQuestion {
     | 'translation'
     | 'syntax';
   questionType?: FinalQuizQuestionType;
+  difficultyTier?: 'foundation' | 'core' | 'challenge';
   promptDe: string;
   promptAr: string;
   options: string[];
@@ -710,10 +774,15 @@ export interface LearningLesson {
   sourceId: string;
   contentType: LearningContentType;
   difficulty: LearningDifficulty;
-  provider: 'gemini' | 'structured_fallback';
-  aiStatus?: 'gemini_verified' | 'offline_fallback';
+  provider: 'gemini' | 'cloud_llm' | 'structured_fallback';
+  aiStatus?: 'gemini_verified' | 'ai_verified' | 'offline_fallback';
   aiStatusNoteAr?: string;
   aiModelUsed?: string;
+  providerUsed?: AIProviderId;
+  providerName?: string;
+  failoverTriggered?: boolean;
+  failoverNotes?: string[];
+  qualityReport?: LessonQualityReport;
   stagesCompleted?: string[];
   cached: boolean;
   createdAt: string;
@@ -777,7 +846,8 @@ export interface SentenceAnalysisResult {
   caseAnalysisAr: string;
   wordOrderNoteAr: string;
   wordByWord: Array<{ token: string; lemma: string; role: string; meaningAr: string }>;
-  provider: 'gemini' | 'heuristic';
+  provider: 'gemini' | 'cloud_llm' | 'heuristic';
+  providerName?: string;
 }
 
 export interface WritingEvaluationResult {
@@ -795,7 +865,8 @@ export interface WritingEvaluationResult {
     taskCompletion: number;
     cefrFit: number;
   };
-  provider: 'gemini' | 'heuristic';
+  provider: 'gemini' | 'cloud_llm' | 'heuristic';
+  providerName?: string;
 }
 
 export type LearningJobStage =

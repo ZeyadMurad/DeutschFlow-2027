@@ -32,6 +32,7 @@ import {
   IMPORTANT_SENTENCES_LIBRARY,
   PLACEMENT_QUESTIONS,
 } from './server/cefrCurriculum.js';
+import { getProviderSnapshots, probeConfiguredProviders } from './server/aiProviders.js';
 import {
   analyzeGermanSentence,
   evaluateWritingPractice,
@@ -44,6 +45,7 @@ import {
   enqueueOrGetLearningJob,
   getLearningJob,
 } from './server/learningJobs.js';
+import { resolveClassroomMediaUrl } from './server/transcriptionEngine.js';
 import {
   addLearningErrorReport,
   buildWeeklyReport,
@@ -1729,6 +1731,32 @@ async function startServer() {
   app.get('/api/learning-engine/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(getLearningEngineStatus());
+  });
+
+  app.get('/api/learning-engine/providers', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.query.probe === '1') {
+      const providers = await probeConfiguredProviders();
+      res.json({ providers });
+      return;
+    }
+    res.json({ providers: getProviderSnapshots() });
+  });
+
+  app.post('/api/learning-engine/resolve-url', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).json({ error: 'يرجى لصق رابط فيديو يوتيوب أو بودكاست أو مقال ألماني صالح.' });
+      return;
+    }
+    try {
+      const target = await resolveClassroomMediaUrl(rawUrl);
+      res.json({ ok: true, target });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'تعذر تحليل هذا الرابط حالياً.',
+      });
+    }
   });
 
   app.post('/api/learning-engine/jobs', (req, res) => {
