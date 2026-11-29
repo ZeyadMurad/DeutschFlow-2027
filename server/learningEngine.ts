@@ -550,6 +550,7 @@ Produce JSON matching the schema with:
   } catch (err) {
     if (!(err instanceof GeminiUnavailableError)) {
       ENGINE_TELEMETRY.aiErrorsCount += 1;
+      console.error('[learningEngine] Gemini lesson generation failed:', err instanceof Error ? err.message : err);
     }
 
     // Gemini غير مفعّل أو فشل → الدرس المدمج الحتمي بنفس المخطط، مبنياً حصراً
@@ -651,8 +652,9 @@ export async function analyzeGermanSentence(
         SENTENCE_CACHE.set(cacheKey, result);
         return { ok: true, analysis: result };
       }
-    } catch {
+    } catch (err) {
       ENGINE_TELEMETRY.aiErrorsCount += 1;
+      console.error('[learningEngine] Gemini sentence analysis failed:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -766,8 +768,9 @@ Provide:
         provider: 'gemini',
       },
     };
-  } catch {
+  } catch (err) {
     ENGINE_TELEMETRY.aiErrorsCount += 1;
+    console.error('[learningEngine] Gemini writing evaluation failed:', err instanceof Error ? err.message : err);
     // فشل مؤقت من Gemini → التقييم المحلي الصادق بدل رد فاشل
     return {
       ok: true,
