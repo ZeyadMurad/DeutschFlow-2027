@@ -17,7 +17,18 @@ import {
   startBiometricRegistration,
   storeAuthToken,
   type BiometricAuthSession,
+  type BiometricRegistrationProfile,
 } from '../services/api';
+import {
+  completeAccountOnboarding,
+  fetchAccountCapabilities,
+  logoutAccount,
+  updateAccountProfile,
+  uploadAccountAvatar,
+  type AccountCapabilities,
+  type OnboardingPayload,
+} from '../services/accountApi';
+import type { CEFRLevel } from '../types/media';
 
 const FINGERPRINT_HINT_KEY = 'df_biometric_hint_v1';
 
@@ -73,6 +84,44 @@ function withCeremonyTimeout<T>(ceremony: Promise<T>): Promise<T> {
   });
 }
 
+/** Read the OAuth result out of the URL: `#token=…` after a Google redirect
+ *  (the fragment never reaches servers/logs) and `?authError=…` on failure. */
+function readOAuthResultFromUrl(): { token?: string; error?: string } {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const error = params.get('authError') || undefined;
+    const hash = window.location.hash.replace(/^#/, '');
+    let token: string | undefined;
+    if (hash.startsWith('token=')) {
+      token = decodeURIComponent(hash.slice('token='.length)) || undefined;
+    }
+    return { token, error };
+  } catch {
+    return {};
+  }
+}
+
+function clearOAuthResultFromUrl(): void {
+  try {
+    const url = new URL(window.location.href);
+    let touched = false;
+    for (const key of ['authError', 'googleAuth', 'newAccount']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        touched = true;
+      }
+    }
+    if (touched) {
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+    if (window.location.hash.startsWith('#token=')) {
+      window.history.replaceState(null, '', url.pathname + url.search);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 interface AuthContextValue {
   /** null = signed out / unknown yet */
   session: BiometricAuthSession | null;
@@ -82,10 +131,25 @@ interface AuthContextValue {
   biometricSupported: boolean;
   /** has any fingerprint been registered on this device before */
   hasLocalHint: boolean;
+  /** server capabilities (database / google / passkey gating for the UI) */
+  capabilities: AccountCapabilities | null;
+  /** true when THIS page load completed a Google OAuth redirect */
+  googleJustSignedIn: boolean;
+  /** error arriving back from a failed Google redirect */
+  authError: string | null;
+  clearAuthError: () => void;
   /** register the fingerprint (first time) and sign in */
-  registerFingerprint: (userId: string, deviceName: string) => Promise<void>;
+  registerFingerprint: (userId: string, deviceName: string, profile?: BiometricRegistrationProfile) => Promise<void>;
   /** recognise the fingerprint (later visits) and sign in */
-  loginWithFingerprint: () => Promise<void>;
+  loginWithFingerprint: (options?: { username?: string }) => Promise<void>;
+  /** finish the onboarding wizard: username, country, German level, avatar */
+  completeOnboarding: (payload: OnboardingPayload) => Promise<void>;
+  /** update permitted profile fields (username is immutable) */
+  updateProfile: (patch: { display_name?: string; country?: string; german_level?: string; avatarDataUrl?: string }) => Promise<void>;
+  /** re-read the session + profile from the server */
+  refreshSession: () => Promise<void>;
+  /** begin the Google OAuth redirect (sign-in or, when signed in, link mode) */
+  startGoogleSignIn: (mode?: 'signin' | 'link') => void;
   signOut: () => void;
 }
 
@@ -111,13 +175,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   });
   const [hasLocalHint, setHasLocalHint] = useState(false);
+  const [capabilities, setCapabilities] = useState<AccountCapabilities | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  /** true only when a Google redirect delivered a token in THIS page load —
+   *  used to auto-enter the workspace right after the OAuth round-trip. A
+   *  merely *restored* session (stored token) never unlocks automatically:
+   *  the biometric gate stays the intended entry. */
+  const [googleJustSignedIn, setGoogleJustSignedIn] = useState(false);
 
   useEffect(() => {
     setHasLocalHint(readLocalHint());
 
-    if (!biometricSupported) {
-      setInitializing(false);
-      return;
+    // Capabilities gate the UI (Google button, account features)
+    void fetchAccountCapabilities()
+      .then((caps) => setCapabilities(caps))
+      .catch(() => setCapabilities(null));
+
+    // Google OAuth redirect result
+    const oauth = readOAuthResultFromUrl();
+    if (oauth.error) {
+      setAuthError(oauth.error);
+    }
+    if (oauth.token) {
+      storeAuthToken(oauth.token);
+      setGoogleJustSignedIn(true);
+    }
+    if (oauth.token || oauth.error) {
+      clearOAuthResultFromUrl();
     }
 
     // Restore session silently: a stored token means the fingerprint was
@@ -140,57 +224,122 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .finally(() => setInitializing(false));
   }, []);
 
-  const registerFingerprint = useCallback(async (userId: string, deviceName: string) => {
-    // Reuse the device's stable learner id (the 2.0 learning profile id)
-    // instead of an empty one: after a server-side data wipe the fingerprint
-    // is re-enrolled under the SAME account, so the phone replaces its
-    // existing passkey for this site rather than accumulating new ones.
-    const stableUserId = userId || getOrCreateLearnerProfileId();
-    const { userId: confirmedUserId, options } = await startBiometricRegistration(stableUserId, deviceName);
-    let attResp: Awaited<ReturnType<typeof startRegistration>>;
-    try {
-      attResp = await withCeremonyTimeout(startRegistration({ optionsJSON: options }));
-    } catch (err) {
-      throw new BiometricCeremonyError(ceremonyFailReason(err));
-    }
-    const { token } = await finishBiometricRegistration(
-      confirmedUserId,
-      attResp as Parameters<typeof finishBiometricRegistration>[1],
-      deviceName
-    );
-    storeAuthToken(token);
-    try {
-      localStorage.setItem(FINGERPRINT_HINT_KEY, '1');
-    } catch {
-      // Ignore quota errors
-    }
-    setHasLocalHint(true);
-    setSession({ userId: confirmedUserId, displayName: 'DeutschFlow Learner' });
-  }, []);
+  const registerFingerprint = useCallback(
+    async (userId: string, deviceName: string, profile?: BiometricRegistrationProfile) => {
+      // Reuse the device's stable learner id (the 2.0 learning profile id)
+      // instead of an empty one: after a server-side data wipe the fingerprint
+      // is re-enrolled under the SAME account, so the phone replaces its
+      // existing passkey for this site rather than accumulating new ones.
+      const stableUserId = userId || getOrCreateLearnerProfileId();
+      const { userId: confirmedUserId, options } = await startBiometricRegistration(stableUserId, deviceName);
+      let attResp: Awaited<ReturnType<typeof startRegistration>>;
+      try {
+        attResp = await withCeremonyTimeout(startRegistration({ optionsJSON: options }));
+      } catch (err) {
+        throw new BiometricCeremonyError(ceremonyFailReason(err));
+      }
+      const result = await finishBiometricRegistration(
+        confirmedUserId,
+        attResp as Parameters<typeof finishBiometricRegistration>[1],
+        deviceName,
+        profile
+      );
+      storeAuthToken(result.token);
+      try {
+        localStorage.setItem(FINGERPRINT_HINT_KEY, '1');
+      } catch {
+        // Ignore quota errors
+      }
+      setHasLocalHint(true);
+      setSession({
+        userId: result.userId,
+        displayName: 'DeutschFlow Learner',
+        username: result.username,
+        profileComplete: result.profileComplete,
+      });
+    },
+    []
+  );
 
-  const loginWithFingerprint = useCallback(async () => {
-    const { options, requestId } = await startBiometricLogin();
+  const loginWithFingerprint = useCallback(async (options?: { username?: string }) => {
+    const loginStart = await startBiometricLogin(options?.username ? { username: options.username } : undefined);
     let asseResp: Awaited<ReturnType<typeof startAuthentication>>;
     try {
-      asseResp = await withCeremonyTimeout(startAuthentication({ optionsJSON: options }));
+      asseResp = await withCeremonyTimeout(startAuthentication({ optionsJSON: loginStart.options }));
     } catch (err) {
       throw new BiometricCeremonyError(ceremonyFailReason(err));
     }
-    const { token, userId, displayName } = await finishBiometricLogin(
+    const result = await finishBiometricLogin(
       asseResp as Parameters<typeof finishBiometricLogin>[0],
-      requestId
+      loginStart.requestId
     );
-    storeAuthToken(token);
+    storeAuthToken(result.token);
     try {
       localStorage.setItem(FINGERPRINT_HINT_KEY, '1');
     } catch {
       // Ignore quota errors
     }
     setHasLocalHint(true);
-    setSession({ userId, displayName });
+    setSession({
+      userId: result.userId,
+      displayName: result.displayName,
+      username: result.username,
+      profileComplete: result.profileComplete,
+    });
+  }, []);
+
+  const completeOnboarding = useCallback(
+    async (payload: OnboardingPayload) => {
+      if (!session) throw new Error('لا توجد جلسة نشطة.');
+      const profile = await completeAccountOnboarding(payload);
+      setSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              username: profile.username,
+              displayName: profile.display_name || prev.displayName,
+              profileComplete: true,
+            }
+          : prev
+      );
+    },
+    [session]
+  );
+
+  const updateProfile = useCallback(
+    async (patch: { display_name?: string; country?: string; german_level?: string; avatarDataUrl?: string }) => {
+      if (!session) throw new Error('لا توجد جلسة نشطة.');
+      const { avatarDataUrl, ...fields } = patch;
+      const updated = await updateAccountProfile({
+        display_name: fields.display_name,
+        country: fields.country,
+        german_level: fields.german_level as CEFRLevel | undefined,
+      });
+      if (avatarDataUrl) {
+        const mime = avatarDataUrl.slice(5, avatarDataUrl.indexOf(';')) || 'image/jpeg';
+        await uploadAccountAvatar({ data: avatarDataUrl, mime });
+      }
+      setSession((prev) =>
+        prev ? { ...prev, displayName: updated.display_name || prev.displayName } : prev
+      );
+    },
+    [session]
+  );
+
+  const refreshSession = useCallback(async () => {
+    const token = getStoredAuthToken();
+    if (!token) return;
+    const restored = await checkAuthSession(token);
+    setSession(restored);
+  }, []);
+
+  const startGoogleSignIn = useCallback((mode: 'signin' | 'link' = 'signin') => {
+    window.location.href = mode === 'link' ? '/api/auth/google/start?mode=link' : '/api/auth/google/start';
   }, []);
 
   const signOut = useCallback(() => {
+    // Revoke the server-side session row (database), then discard the token
+    void logoutAccount();
     void logoutBiometric();
     clearAuthToken();
     setSession(null);
@@ -202,11 +351,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       initializing,
       biometricSupported,
       hasLocalHint,
+      capabilities,
+      googleJustSignedIn,
+      authError,
+      clearAuthError: () => setAuthError(null),
       registerFingerprint,
       loginWithFingerprint,
+      completeOnboarding,
+      updateProfile,
+      refreshSession,
+      startGoogleSignIn,
       signOut,
     }),
-    [session, initializing, biometricSupported, hasLocalHint, registerFingerprint, loginWithFingerprint, signOut]
+    [
+      session,
+      initializing,
+      biometricSupported,
+      hasLocalHint,
+      capabilities,
+      googleJustSignedIn,
+      authError,
+      registerFingerprint,
+      loginWithFingerprint,
+      completeOnboarding,
+      updateProfile,
+      refreshSession,
+      startGoogleSignIn,
+      signOut,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

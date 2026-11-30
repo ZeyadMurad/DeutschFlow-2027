@@ -964,6 +964,10 @@ export async function reportLearningEngineError(payload: {
 export interface BiometricAuthSession {
   userId: string;
   displayName: string;
+  /** canonical username when the unified account system knows one */
+  username?: string;
+  /** true once username/country/level are set (onboarding done) */
+  profileComplete?: boolean;
 }
 
 /** Machine-readable reasons the auth endpoints attach to an error, so the UI
@@ -1031,10 +1035,22 @@ export async function checkAuthSession(token: string): Promise<BiometricAuthSess
   const res = await fetch('/api/auth/session', {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
   });
-  const data = await parseJsonSafely<{ authenticated?: boolean; userId?: string; displayName?: string; error?: string }>(res);
+  const data = await parseJsonSafely<{
+    authenticated?: boolean;
+    userId?: string;
+    displayName?: string;
+    username?: string;
+    profileComplete?: boolean;
+    error?: string;
+  }>(res);
   if (!res.ok) return null;
   return data.authenticated && data.userId
-    ? { userId: data.userId, displayName: data.displayName || 'DeutschFlow Learner' }
+    ? {
+        userId: data.userId,
+        displayName: data.displayName || 'DeutschFlow Learner',
+        username: data.username,
+        profileComplete: data.profileComplete,
+      }
     : null;
 }
 
@@ -1063,20 +1079,29 @@ export async function startBiometricRegistration(
   return { userId: data.userId, options: data.options };
 }
 
+export interface BiometricRegistrationProfile {
+  username?: string;
+  country?: string;
+  german_level?: string;
+}
+
 export async function finishBiometricRegistration(
   userId: string,
   credential: RegistrationResponseJSON,
-  deviceName: string
-): Promise<{ token: string; userId: string }> {
+  deviceName: string,
+  profile?: BiometricRegistrationProfile
+): Promise<{ token: string; userId: string; username?: string; profileComplete?: boolean }> {
   const res = await fetch('/api/auth/register/finish', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ userId, credential, deviceName }),
+    body: JSON.stringify({ userId, credential, deviceName, profile }),
   });
   const data = await parseJsonSafely<{
     ok?: boolean;
     userId?: string;
     token?: string;
+    username?: string;
+    profileComplete?: boolean;
     error?: string;
     code?: string;
   }>(res);
@@ -1087,20 +1112,23 @@ export async function finishBiometricRegistration(
       biometricErrorCode(res.status, data.code)
     );
   }
-  return { token: data.token, userId: data.userId };
+  return { token: data.token, userId: data.userId, username: data.username, profileComplete: data.profileComplete };
 }
 
 /** Begins a fingerprint sign-in. `requestId` identifies this attempt on the
  *  server, so the finish step checks exactly this attempt's challenge even
- *  when an earlier attempt was cancelled and is still pending. */
-export async function startBiometricLogin(): Promise<{
+ *  when an earlier attempt was cancelled and is still pending. An optional
+ *  username scopes the allowed credentials to that account (§5). */
+export async function startBiometricLogin(usernameOptions?: {
+  username?: string;
+}): Promise<{
   options: PublicKeyCredentialRequestOptionsJSON;
   requestId: string;
 }> {
   const res = await fetch('/api/auth/login/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({}),
+    body: JSON.stringify(usernameOptions || {}),
   });
   const data = await parseJsonSafely<{
     options?: PublicKeyCredentialRequestOptionsJSON;
@@ -1121,7 +1149,7 @@ export async function startBiometricLogin(): Promise<{
 export async function finishBiometricLogin(
   credential: AuthenticationResponseJSON,
   requestId: string
-): Promise<{ token: string; userId: string; displayName: string }> {
+): Promise<{ token: string; userId: string; displayName: string; username?: string; profileComplete?: boolean }> {
   const res = await fetch('/api/auth/login/finish', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -1132,6 +1160,8 @@ export async function finishBiometricLogin(
     userId?: string;
     token?: string;
     displayName?: string;
+    username?: string;
+    profileComplete?: boolean;
     error?: string;
     code?: string;
   }>(res);
@@ -1142,7 +1172,13 @@ export async function finishBiometricLogin(
       biometricErrorCode(res.status, data.code)
     );
   }
-  return { token: data.token, userId: data.userId, displayName: data.displayName || 'DeutschFlow Learner' };
+  return {
+    token: data.token,
+    userId: data.userId,
+    displayName: data.displayName || 'DeutschFlow Learner',
+    username: data.username,
+    profileComplete: data.profileComplete,
+  };
 }
 
 export async function logoutBiometric(): Promise<void> {

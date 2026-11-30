@@ -1,4 +1,5 @@
 # Render Blueprint — DeutschFlow-2027 with biometric (WebAuthn) authentication
+# and the unified account system backed by a persistent PostgreSQL database.
 # Deploy: Render Dashboard → New → Blueprint → select this repo. Everything
 # (build command, start command, env vars) is preconfigured below.
 services:
@@ -20,6 +21,19 @@ services:
       # Secret for signing biometric user sessions — keep stable across deploys
       - key: AUTH_SESSION_SECRET
         generateValue: true
+      # Persistent learning database (PostgreSQL). Point at Render Postgres or
+      # Supabase Postgres; the schema (server/db/schema.sql) applies itself on
+      # boot and the legacy JSON stores are imported once, with backup.
+      - key: DATABASE_URL
+        sync: false
+      # Google OAuth (optional): create an OAuth client in Google Cloud Console
+      # with the authorized redirect URI
+      #   https://<your-app>.onrender.com/api/auth/google/callback
+      # then set both values. The Google button stays hidden until both exist.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
       # WebAuthn Relying Party: set these to your final Render URL once known
       # (e.g. rp id deutschflow-2027.onrender.com, origin https://…)
       - key: WEBAUTHN_RP_ID
@@ -32,3 +46,4 @@ services:
       # Optional admin passcode (owner email is zeadmorud2030@gmail.com, fixed in code)
       - key: ADMIN_PASSCODE
         sync: false
+

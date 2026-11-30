@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { UserDataProvider, useUserData } from './context/UserDataContext';
+import { OnboardingModal } from './components/account/OnboardingModal';
 import { GlobalAudioProvider } from './components/players/GlobalAudioContext';
 import { PersistentAudioBar } from './components/players/PersistentAudioBar';
 import { YouTubeModalPlayer } from './components/players/YouTubeModalPlayer';
@@ -719,6 +720,9 @@ const DeutschFlowWorkspace: React.FC = () => {
 
       <OfflineIndicator lang={lang} />
       <PersistentAudioBar hasBottomNav />
+      {/* Unified account onboarding: username + country + German level wizard,
+          shown once after sign-in when the canonical profile is incomplete. */}
+      <OnboardingModal lang={lang} />
     </div>
   );
 };

@@ -15,6 +15,20 @@ import type {
   AuthenticationResponseJSON,
   RegistrationResponseJSON,
 } from '@simplewebauthn/server';
+import { isDatabaseConfigured, tryQuery } from './db/pool.js';
+import {
+  createSession,
+  findUserIdByIdentityKey,
+  getCredential,
+  isSessionActive,
+  linkIdentity,
+  listUserCredentials,
+  revokeSession,
+  updateCredentialCounter,
+  upsertCredential,
+} from './db/accountsRepo.js';
+import { sanitizeUsername } from './profileValidation.js';
+import { query } from './db/pool.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const WEBAUTHN_STORE_PATH = path.join(DATA_DIR, 'deutschflow-webauthn.json');
@@ -223,15 +237,30 @@ export function extractSessionToken(req: express.Request): string | null {
   return match?.[1]?.trim() || null;
 }
 
-export function requireUserSession(
+export async function requireUserSession(
   req: express.Request,
   res: express.Response,
   next: express.NextFunction
-): void {
-  const session = verifyUserSession(extractSessionToken(req));
+): Promise<void> {
+  const token = extractSessionToken(req);
+  const session = verifyUserSession(token);
   if (!session) {
-    res.status(401).json({ error: 'انتهت صلاحية جلسة الدخول. يرجى تسجيل الدخول بالبصمة مجدداً.' });
+    res.status(401).json({ error: 'انتهت صلاحية جلسة الدخول. يرجى تسجيل الدخول مجدداً.' });
     return;
+  }
+  // Server-side revocation (Brief §7): when the database is available, the
+  // token must still map to an active session row. On DB outage the HMAC
+  // signature remains authoritative so users are never locked out.
+  if (token && isDatabaseConfigured()) {
+    try {
+      const active = await isSessionActive(token);
+      if (!active) {
+        res.status(401).json({ error: 'تم إنهاء هذه الجلسة. يرجى تسجيل الدخول من جديد.' });
+        return;
+      }
+    } catch {
+      // Revocation check unavailable — stateless signature stands
+    }
   }
   (req as express.Request & { userSession?: UserSessionPayload }).userSession = session;
   next();
@@ -365,6 +394,146 @@ export async function handleRegistrationStart(
   res.json({ userId, options, deviceName });
 }
 
+// ---------------------------------------------------------------------------
+// Canonical account resolution — maps a passkey enrollment to the ONE
+// canonical user identity (Brief §2/§3). Falls back to the legacy JSON store
+// whenever the database is unavailable; never blocks authentication.
+// ---------------------------------------------------------------------------
+
+interface CanonicalUserResolution {
+  userId: string;
+  username: string;
+  displayName: string;
+  profileComplete: boolean;
+  isNew: boolean;
+}
+
+async function uniqueUsernameInDb(base: string): Promise<string> {
+  let candidate = base;
+  for (let i = 0; i < 10; i++) {
+    const clash = await query<{ user_id: string }>(
+      `SELECT user_id FROM user_profiles WHERE username = $1 LIMIT 1`,
+      [candidate]
+    );
+    if (clash.rows.length === 0) return candidate;
+    candidate = `${base.slice(0, 26)}_${crypto.randomBytes(2).toString('hex')}`;
+  }
+  return `learner_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+async function resolveOrCreateCanonicalUser(params: {
+  legacyUserId: string;
+  credentialId: string;
+  publicKeyB64: string;
+  counter: number;
+  transports: string[];
+  deviceName?: string;
+  profile?: { username?: string; country?: string; german_level?: string };
+}): Promise<CanonicalUserResolution | null> {
+  if (!isDatabaseConfigured()) return null;
+  try {
+    // 1) The credential may already be enrolled to an existing account
+    const existingCred = await getCredential(params.credentialId);
+    if (existingCred) {
+      await upsertCredential({
+        credentialId: params.credentialId,
+        userId: existingCred.user_id,
+        publicKeyB64: params.publicKeyB64,
+        counter: params.counter,
+        transports: params.transports,
+        deviceName: params.deviceName,
+      });
+      const profile = await tryQuery<Record<string, unknown>>(
+        `SELECT username, display_name, profile_complete FROM user_profiles WHERE user_id = $1`,
+        [existingCred.user_id]
+      );
+      const p = profile?.rows[0];
+      return {
+        userId: existingCred.user_id,
+        username: String(p?.username || params.legacyUserId),
+        displayName: String(p?.display_name || 'DeutschFlow Learner'),
+        profileComplete: Boolean(p?.profile_complete),
+        isNew: false,
+      };
+    }
+
+    // 2) The legacy learner id may have been imported into the database
+    const legacyUserId = await findUserIdByIdentityKey(`legacy:${params.legacyUserId}`);
+    if (legacyUserId) {
+      await upsertCredential({
+        credentialId: params.credentialId,
+        userId: legacyUserId,
+        publicKeyB64: params.publicKeyB64,
+        counter: params.counter,
+        transports: params.transports,
+        deviceName: params.deviceName,
+      });
+      await linkIdentity({
+        userId: legacyUserId,
+        identityType: 'passkey',
+        identityKey: params.credentialId,
+        provider: 'webauthn',
+        details: { deviceName: params.deviceName || null },
+      }).catch(() => {});
+      const profile = await tryQuery<Record<string, unknown>>(
+        `SELECT username, display_name, profile_complete FROM user_profiles WHERE user_id = $1`,
+        [legacyUserId]
+      );
+      const p = profile?.rows[0];
+      return {
+        userId: legacyUserId,
+        username: String(p?.username || params.legacyUserId),
+        displayName: String(p?.display_name || 'DeutschFlow Learner'),
+        profileComplete: Boolean(p?.profile_complete),
+        isNew: false,
+      };
+    }
+
+    // 3) Fresh canonical account
+    const wanted = params.profile?.username || sanitizeUsername(params.legacyUserId);
+    const username = await uniqueUsernameInDb(wanted || `learner_${crypto.randomBytes(4).toString('hex')}`);
+    const profileComplete = Boolean(params.profile?.username && params.profile?.country && params.profile?.german_level);
+    const inserted = await query<Record<string, unknown>>(
+      `INSERT INTO user_profiles (username, display_name, country, german_level, profile_complete)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING user_id, username, display_name, profile_complete`,
+      [
+        username,
+        'DeutschFlow Learner',
+        params.profile?.country || null,
+        params.profile?.german_level || null,
+        profileComplete,
+      ]
+    );
+    const userId = String(inserted.rows[0].user_id);
+    await upsertCredential({
+      credentialId: params.credentialId,
+      userId,
+      publicKeyB64: params.publicKeyB64,
+      counter: params.counter,
+      transports: params.transports,
+      deviceName: params.deviceName,
+    });
+    await linkIdentity({
+      userId,
+      identityType: 'passkey',
+      identityKey: params.credentialId,
+      provider: 'webauthn',
+      details: { legacyUserId: params.legacyUserId },
+    }).catch(() => {});
+    return {
+      userId,
+      username: String(inserted.rows[0].username),
+      displayName: String(inserted.rows[0].display_name),
+      profileComplete: Boolean(inserted.rows[0].profile_complete),
+      isNew: true,
+    };
+  } catch (err) {
+    console.warn('[webauthn] canonical account resolution failed (legacy fallback):', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 export async function handleRegistrationFinish(
   req: express.Request,
   res: express.Response
@@ -374,10 +543,12 @@ export async function handleRegistrationFinish(
     userId?: string;
     deviceName?: string;
     credential?: RegistrationResponseJSON;
+    profile?: { username?: string; country?: string; german_level?: string };
   };
   const userId = typeof body.userId === 'string' ? body.userId.trim().toLowerCase() : '';
   const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 60) : '';
   const credential = body.credential;
+  const profileInput = body.profile && typeof body.profile === 'object' ? body.profile : undefined;
 
   const pending = userId ? inMemoryChallenges.register[userId] : undefined;
   if (!pending || pending.purpose !== 'register') {
@@ -439,13 +610,34 @@ export async function handleRegistrationFinish(
     writeStore(store);
     delete inMemoryChallenges.register[userId];
 
-    const sessionToken = signUserSession(userId, user.displayName);
+    // Canonical identity (database) — best-effort, legacy store stays truth
+    // when the DB is unavailable.
+    const canonical = await resolveOrCreateCanonicalUser({
+      legacyUserId: userId,
+      credentialId: regCredential.id,
+      publicKeyB64: stored.publicKeyB64 as string,
+      counter: stored.counter,
+      transports: stored.transports || [],
+      deviceName: deviceName || undefined,
+      profile: profileInput,
+    });
+    const sessionToken = signUserSession(canonical?.userId || userId, canonical?.displayName || user.displayName);
+    if (canonical) {
+      await createSession({
+        userId: canonical.userId,
+        token: sessionToken,
+        expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+      }).catch(() => {});
+    }
+
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      userId,
+      userId: canonical?.userId || userId,
       token: sessionToken,
-      displayName: user.displayName,
+      displayName: canonical?.displayName || user.displayName,
+      username: canonical?.username,
+      profileComplete: canonical ? canonical.profileComplete : false,
       deviceCount: user.credentials.length,
     });
   } catch (err) {
@@ -459,22 +651,52 @@ export async function handleAuthenticationStart(
   res: express.Response
 ): Promise<void> {
   pruneChallenges();
-  const store = readStore();
-  const allCredentials: Array<{ userId: string; cred: StoredCredential }> = [];
-  for (const [userId, user] of Object.entries(store.users)) {
-    for (const cred of user.credentials) {
-      allCredentials.push({ userId, cred });
+  const body = (req.body || {}) as { username?: string };
+  const wantedUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+
+  // Database-backed credential listing (canonical accounts, cross-device)
+  let allowedCredentials: Array<{ id: string }> = [];
+  if (isDatabaseConfigured()) {
+    try {
+      if (wantedUsername) {
+        // Username-assisted passkey sign-in (Brief §5)
+        const prof = await query<{ user_id: string }>(
+          `SELECT user_id FROM user_profiles WHERE username = $1 LIMIT 1`,
+          [wantedUsername]
+        );
+        if (prof.rows[0]) {
+          const creds = await listUserCredentials(String(prof.rows[0].user_id));
+          allowedCredentials = creds.map((c) => ({ id: c.credential_id }));
+        }
+      } else {
+        const rows = await query<{ credential_id: string }>(
+          `SELECT credential_id FROM webauthn_credentials`
+        );
+        allowedCredentials = rows.rows.map((r) => ({ id: r.credential_id }));
+      }
+    } catch (err) {
+      console.warn('[webauthn] DB credential listing failed (legacy fallback):', err instanceof Error ? err.message : err);
     }
   }
-  if (allCredentials.length === 0) {
-    // code: lets the client tell "nobody enrolled" apart from other failures
-    res.status(404).json({ error: 'لا توجد بصمات مسجّلة على هذا الخادم بعد.', code: 'NOT_ENROLLED' });
-    return;
+
+  if (allowedCredentials.length === 0) {
+    // Legacy JSON store fallback (also covers DB outages)
+    const store = readStore();
+    const filtered = wantedUsername ? Object.entries(store.users).filter(([id]) => id === wantedUsername) : Object.entries(store.users);
+    const allCredentials: Array<{ cred: StoredCredential }> = [];
+    for (const [, user] of filtered) {
+      for (const cred of user.credentials) {
+        allCredentials.push({ cred });
+      }
+    }
+    if (allCredentials.length === 0) {
+      // code: lets the client tell "nobody enrolled" apart from other failures
+      res.status(404).json({ error: 'لا توجد بصمات مسجّلة على هذا الخادم بعد.', code: 'NOT_ENROLLED' });
+      return;
+    }
+    allowedCredentials = allCredentials.map(({ cred }) => ({ id: cred.id }));
   }
 
-  // Every enrolled credential is offered so no user is ever refused because
-  // of list truncation; the device only signs with the one it actually holds.
-  const allowedCredentials = allCredentials.map(({ cred }) => ({ id: cred.id }));
   const options = await generateAuthenticationOptions({
     rpID: rpID(req),
     userVerification: 'required',
@@ -507,7 +729,84 @@ export async function handleAuthenticationFinish(
     return;
   }
 
-  // Which enrolled user owns the credential that answered?
+  // The challenge is the one issued to this attempt. A requestId that is not
+  // pending any more is an expired attempt and is refused as such; only when
+  // the client sends none at all are the other pending challenges tried.
+  const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+  const own = requestId ? inMemoryChallenges.auth[requestId] : undefined;
+  const candidates: Array<[string, AuthChallenge]> = requestId
+    ? own
+      ? [[requestId, own]]
+      : []
+    : Object.entries(inMemoryChallenges.auth).filter(([, entry]) => entry.allowed?.includes(credential.id));
+  if (candidates.length === 0) {
+    // Unknown attempt, or older than CHALLENGE_TTL_MS — the user just retries
+    res.status(400).json({ error: 'انتهت صلاحية طلب الدخول. أعد المحاولة.', code: 'CHALLENGE_EXPIRED' });
+    return;
+  }
+
+  // Preferred path: the credential lives in the database (canonical account)
+  if (isDatabaseConfigured()) {
+    try {
+      const dbCred = await getCredential(credential.id);
+      if (dbCred) {
+        for (const [challengeKey, entry] of candidates) {
+          try {
+            const verification = await verifyAuthenticationResponse({
+              response: credential as AuthenticationResponseJSON,
+              expectedChallenge: entry.challenge,
+              expectedOrigin: rpOrigin(req),
+              expectedRPID: rpID(req),
+              credential: {
+                id: dbCred.credential_id,
+                publicKey: new Uint8Array(Buffer.from(dbCred.public_key_b64, 'base64')),
+                counter: Number(dbCred.counter),
+                transports: Array.isArray(dbCred.transports) ? dbCred.transports : [],
+              },
+              requireUserVerification: true,
+            });
+            if (!verification.verified) continue;
+
+            await updateCredentialCounter(dbCred.credential_id, verification.authenticationInfo.newCounter);
+            delete inMemoryChallenges.auth[challengeKey];
+
+            const prof = await tryQuery<Record<string, unknown>>(
+              `SELECT username, display_name, profile_complete FROM user_profiles WHERE user_id = $1`,
+              [dbCred.user_id]
+            );
+            const p = prof?.rows[0];
+            const displayName = String(p?.display_name || 'DeutschFlow Learner');
+            const sessionToken = signUserSession(dbCred.user_id, displayName);
+            await createSession({
+              userId: dbCred.user_id,
+              token: sessionToken,
+              expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+            }).catch(() => {});
+
+            res.setHeader('Cache-Control', 'no-store');
+            res.json({
+              ok: true,
+              userId: dbCred.user_id,
+              token: sessionToken,
+              displayName,
+              username: p?.username || undefined,
+              profileComplete: Boolean(p?.profile_complete),
+            });
+            return;
+          } catch {
+            // Not the challenge the device signed — try the next pending one
+          }
+        }
+        // The credential IS known but answered no valid challenge / failed.
+        res.status(401).json({ error: 'فشل التحقق من البصمة. أعد المحاولة.' });
+        return;
+      }
+    } catch (err) {
+      console.warn('[webauthn] DB authentication failed (legacy fallback):', err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Legacy JSON-store path (unchanged behaviour when DB is off/unavailable)
   const store = readStore();
   let ownerUserId: string | null = null;
   let matched: StoredCredential | null = null;
@@ -522,22 +821,6 @@ export async function handleAuthenticationFinish(
   if (!ownerUserId || !matched) {
     // The device holds a passkey this server no longer knows (its data was reset)
     res.status(400).json({ error: 'البصمة غير مسجّلة على هذا الخادم.', code: 'UNKNOWN_CREDENTIAL' });
-    return;
-  }
-
-  // The challenge is the one issued to this attempt. A requestId that is not
-  // pending any more is an expired attempt and is refused as such; only when
-  // the client sends none at all are the other pending challenges tried.
-  const requestId = typeof body.requestId === 'string' ? body.requestId : '';
-  const own = requestId ? inMemoryChallenges.auth[requestId] : undefined;
-  const candidates: Array<[string, AuthChallenge]> = requestId
-    ? own
-      ? [[requestId, own]]
-      : []
-    : Object.entries(inMemoryChallenges.auth).filter(([, entry]) => entry.allowed?.includes(credential.id));
-  if (candidates.length === 0) {
-    // Unknown attempt, or older than CHALLENGE_TTL_MS — the user just retries
-    res.status(400).json({ error: 'انتهت صلاحية طلب الدخول. أعد المحاولة.', code: 'CHALLENGE_EXPIRED' });
     return;
   }
 
@@ -592,6 +875,33 @@ export function handleSessionCheck(req: express.Request, res: express.Response):
     res.json({ authenticated: false });
     return;
   }
+  // Enrich with the canonical account info when the database is reachable
+  if (isDatabaseConfigured()) {
+    tryQuery<Record<string, unknown>>(
+      `SELECT username, display_name, profile_complete FROM user_profiles WHERE user_id = $1`,
+      [session.sub]
+    )
+      .then((res2) => {
+        const p = res2?.rows[0];
+        res.json({
+          authenticated: true,
+          userId: session.sub,
+          displayName: String(p?.display_name || session.displayName),
+          username: p?.username || undefined,
+          profileComplete: Boolean(p?.profile_complete),
+          expiresAt: new Date(session.exp).toISOString(),
+        });
+      })
+      .catch(() => {
+        res.json({
+          authenticated: true,
+          userId: session.sub,
+          displayName: session.displayName,
+          expiresAt: new Date(session.exp).toISOString(),
+        });
+      });
+    return;
+  }
   res.json({
     authenticated: true,
     userId: session.sub,
@@ -600,8 +910,13 @@ export function handleSessionCheck(req: express.Request, res: express.Response):
   });
 }
 
-export function handleLogout(req: express.Request, res: express.Response): void {
-  // Signed tokens are stateless: the client discards them. Nothing to revoke server-side.
+export async function handleLogout(req: express.Request, res: express.Response): Promise<void> {
+  // Revoke the server-side session row when the database is available;
+  // signed tokens remain stateless otherwise (client discards them).
+  const token = extractSessionToken(req);
+  if (token && verifyUserSession(token) && isDatabaseConfigured()) {
+    await revokeSession(token).catch(() => {});
+  }
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true });
 }

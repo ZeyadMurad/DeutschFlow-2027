@@ -8,3 +8,4 @@ coverage/
 !.env.example
 data/
 .deutschflow-admin.json
+package-lock.json

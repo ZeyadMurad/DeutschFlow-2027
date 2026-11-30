@@ -4,6 +4,7 @@ import {
   completeLearningEngineLesson,
   fetchLearnerProfile,
   fetchWeeklyReport,
+  getOrCreateLearnerProfileId,
   postDailyVocabMissionComplete,
   postLearnerActivity,
   postLearningMistakes,
@@ -14,6 +15,11 @@ import {
   upsertLearnerVocabulary,
   type ProfilePayloadResponse,
 } from '../services/api';
+import {
+  fetchCanonicalLearningState,
+  syncLearningData,
+} from '../services/accountApi';
+import { useAuth } from './AuthContext';
 import {
   createCustomRssSource,
   createHistoryEntry,
@@ -255,6 +261,143 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       void refreshLearnerProfile();
     });
   }, [refreshLearnerProfile]);
+
+  // ---------------------------------------------------------------------------
+  // Canonical account sync (persistent database) — the server record is the
+  // source of truth; browser storage is the cache/offline support (Brief §8).
+  // Pull once per session after sign-in, then push a debounced snapshot on
+  // every meaningful change. All failures stay silent: offline use works.
+  // ---------------------------------------------------------------------------
+  const auth = useAuth();
+  const sessionUserId = auth.session?.userId;
+  const onboardingDone = auth.session?.profileComplete !== false;
+  const suppressPushUntilRef = useRef<number>(0);
+  const lastPushedRef = useRef<string>('');
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+
+  const flattenFavorites = useCallback((snap: UserLearningData) => {
+    const out: Array<{ id: string; type: string; title?: string; payload?: Record<string, unknown> }> = [];
+    const bundle = snap.favorites as unknown as Record<string, Array<Record<string, unknown>>>;
+    for (const [kind, items] of Object.entries(bundle || {})) {
+      for (const item of items || []) {
+        const raw = item as Record<string, unknown>;
+        const id =
+          (raw.id as string) ||
+          (raw.stationuuid as string) ||
+          (raw.videoId as string) ||
+          (raw.channelId as string) ||
+          (raw.showId as string) ||
+          (raw.episodeId as string) ||
+          (raw.imdbId as string) ||
+          (raw.rssUrl as string) ||
+          '';
+        if (!id) continue;
+        const title =
+          (raw.title as string) ||
+          (raw.name as string) ||
+          (raw.stationname as string) ||
+          (raw.channelTitle as string) ||
+          (raw.podcastName as string) ||
+          undefined;
+        out.push({ id, type: kind, title, payload: raw });
+      }
+    }
+    return out;
+  }, []);
+
+  const pullFromAccount = useCallback(async () => {
+    try {
+      const res = await fetchCanonicalLearningState();
+      if (res.state) {
+        suppressPushUntilRef.current = Date.now() + 2500;
+        // Remember which events the server already holds (so the next push
+        // reports only genuinely new qualifying activity)
+        seenEventIdsRef.current = new Set((res.state.activityEvents || []).map((e) => e.id));
+        setLearnerProfile(res.state);
+      }
+      if (res.appData && typeof res.appData === 'object') {
+        const a = res.appData as Partial<UserLearningData>;
+        setData((prev) => {
+          const historyById = new Map<string, HistoryItem>();
+          for (const h of prev.history || []) historyById.set(h.id, h);
+          for (const h of (a.history || []) as HistoryItem[]) {
+            if (!historyById.has(h.id)) historyById.set(h.id, h);
+          }
+          const merged: UserLearningData = {
+            ...prev,
+            exposureMinutes: Math.max(prev.exposureMinutes || 0, Number(a.exposureMinutes) || 0),
+            podcastPositions: { ...prev.podcastPositions, ...(a.podcastPositions || {}) },
+            recentStations: Array.from(
+              new Map([...(prev.recentStations || []), ...((a.recentStations || []) as RadioStation[])].map((s) => [s.id, s])).values()
+            ),
+            disabledSourceIds: Array.from(new Set([...(prev.disabledSourceIds || []), ...(a.disabledSourceIds || [])])),
+            customSources: Array.from(
+              new Map([...(prev.customSources || []), ...((a.customSources || []) as CustomRSSSource[])].map((s) => [s.id, s])).values()
+            ),
+            history: Array.from(historyById.values())
+              .sort((x, y) => y.timestamp.localeCompare(x.timestamp))
+              .slice(0, 200),
+          };
+          persistUserData(merged);
+          return merged;
+        });
+      }
+    } catch {
+      // Offline or DB disabled — local data keeps working
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionUserId || !onboardingDone) return;
+    void pullFromAccount();
+  }, [sessionUserId, onboardingDone, pullFromAccount]);
+
+  const pushToAccount = useCallback(async () => {
+    if (!sessionUserId || !onboardingDone) return;
+    const profile = learnerProfile;
+    if (!profile) return;
+    const fingerprint = JSON.stringify({
+      u: profile.updatedAt,
+      v: profile.vocabulary?.length || 0,
+      f: (profile.activityEvents?.length || 0),
+      d: data.podcastPositions,
+      h: data.history?.length || 0,
+    });
+    if (fingerprint === lastPushedRef.current) return;
+    lastPushedRef.current = fingerprint;
+    try {
+      const newEvents = (profile.activityEvents || []).filter((e) => e.id && !seenEventIdsRef.current.has(e.id));
+      for (const e of newEvents) seenEventIdsRef.current.add(e.id);
+      const minutes = Math.round(newEvents.reduce((sum, e) => sum + (e.durationSeconds || 0), 0) / 60);
+      const res = await syncLearningData({
+        state: profile,
+        qualifyingActivity: newEvents.length > 0 ? { minutes } : undefined,
+        extras: {
+          deviceProfileId: getOrCreateLearnerProfileId(),
+          favorites: flattenFavorites(data),
+          appData: {
+            history: (data.history || []).slice(-200),
+            podcastPositions: data.podcastPositions,
+            recentStations: data.recentStations,
+            customSources: data.customSources,
+            disabledSourceIds: data.disabledSourceIds,
+            exposureMinutes: data.exposureMinutes,
+          },
+        },
+      });
+      suppressPushUntilRef.current = Date.now() + 2500;
+      if (res.state) setLearnerProfile(res.state);
+    } catch {
+      // Server unreachable — the local snapshot remains and retries on next change
+    }
+  }, [sessionUserId, onboardingDone, learnerProfile, data, flattenFavorites]);
+
+  useEffect(() => {
+    if (!sessionUserId || !onboardingDone) return;
+    if (Date.now() < suppressPushUntilRef.current) return;
+    const timer = setTimeout(() => void pushToAccount(), 4000);
+    return () => clearTimeout(timer);
+  }, [sessionUserId, onboardingDone, data, learnerProfile, pushToAccount]);
 
   const loadReportForWeek = useCallback(async (weekKey: string) => {
     const res = await fetchWeeklyReport(weekKey);

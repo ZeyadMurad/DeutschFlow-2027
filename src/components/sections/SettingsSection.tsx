@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
 import { useUserData } from '../../context/UserDataContext';
+import { useAuth } from '../../context/AuthContext';
+import { AccountModal } from '../account/AccountModal';
 import { MAIN_SECTIONS, getSectionTitle } from '../../i18n/translations';
 import {
   bootstrapAdminOwner,
@@ -61,6 +63,8 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ onBack, onNavi
     setAdminToken,
   } = usePreferences();
   const { data, exportBackup, resetAllData } = useUserData();
+  const auth = useAuth();
+  const [accountOpen, setAccountOpen] = useState(false);
   const isRtl = lang === 'ar';
 
   // Privacy confirmation state (no window.confirm)
@@ -279,6 +283,26 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ onBack, onNavi
   return (
     <SectionShell sectionId="settings" lang={lang} onBack={onBack}>
       <div className="space-y-6">
+        {/* Unified account & profile (persistent database) */}
+        <button
+          type="button"
+          onClick={() => setAccountOpen(true)}
+          className="df-card w-full rounded-2xl p-4 sm:p-5 flex items-center gap-3.5 text-start border border-[#0D4A42]/18 dark:border-[#3EF2DF]/28 bg-white/92 dark:bg-[#062924]/92 hover:border-[#E8C35A] transition-colors"
+        >
+          <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0E4F47] to-[#052522] border border-[#3EF2DF]/30 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5 text-[#E8C35A]" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-bold text-[#093D38] dark:text-white truncate">
+              {auth.session?.displayName || (lang === 'ar' ? 'ملفي وحسابي' : lang === 'de' ? 'Profil & Konto' : 'Profile & account')}
+            </span>
+            <span className="block text-[11px] text-[#52615D] dark:text-[#A4C8C1] truncate" dir="ltr">
+              @{auth.session?.username || '—'} · {lang === 'ar' ? 'بيانات تعلّمك محفوظة على الخادم' : lang === 'de' ? 'Lerndaten am Server gespeichert' : 'Learning data stored on the server'}
+            </span>
+          </span>
+          <ArrowRight className={`w-4 h-4 text-[#52615D] ${isRtl ? '' : 'rotate-180'}`} />
+        </button>
+
         {/* 7.1 + 7.2 Language & Theme Controls */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {/* 7.1 Interface Language */}
@@ -1290,6 +1314,7 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ onBack, onNavi
           )}
         </div>
       </div>
+      <AccountModal open={accountOpen} lang={lang} onClose={() => setAccountOpen(false)} />
     </SectionShell>
   );
 };

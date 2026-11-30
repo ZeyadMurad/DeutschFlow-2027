@@ -1,0 +1,131 @@
+// DeutschFlow — PostgreSQL connection layer (Render PostgreSQL / Supabase).
+//
+// Design rule (Master Implementation Brief §3/§14): the database is the
+// source of truth when configured; when DATABASE_URL is absent — or the
+// database is briefly unreachable — every feature keeps working exactly as
+// before via the existing JSON/local stores. Nothing here may crash the app.
+import fs from 'fs';
+import path from 'path';
+import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
+
+let pool: Pool | null = null;
+let lastError: string | null = null;
+let schemaReady = false;
+let schemaPromise: Promise<void> | null = null;
+
+export function isDatabaseConfigured(): boolean {
+  const url = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || process.env.POSTGRES_URL;
+  return typeof url === 'string' && url.trim().length > 0;
+}
+
+function connectionUrl(): string {
+  const url = process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || process.env.POSTGRES_URL || '';
+  if (!url) throw new Error('DATABASE_URL is not configured');
+  return url.trim();
+}
+
+function buildPool(): Pool {
+  const url = connectionUrl();
+  const isLocal = /localhost|127\.0\.0\.1|::1/.test(url);
+  // Render/Supabase external endpoints require TLS; local sockets do not.
+  const needsSsl = !isLocal && !/sslmode=disable/.test(url);
+  return new Pool({
+    connectionString: url,
+    max: 8,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+    ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+}
+
+export function getPool(): Pool {
+  if (!isDatabaseConfigured()) throw new Error('DATABASE_URL is not configured');
+  if (!pool) {
+    pool = buildPool();
+    pool.on('error', (err) => {
+      // Prevent an unhandled error event from crashing the process
+      lastError = err.message;
+      console.warn('[db] idle client error:', err.message);
+    });
+  }
+  return pool;
+}
+
+export function databaseStatus(): { configured: boolean; healthy: boolean; lastError: string | null } {
+  return {
+    configured: isDatabaseConfigured(),
+    healthy: isDatabaseConfigured() && lastError === null,
+    lastError,
+  };
+}
+
+/** Ensure the idempotent schema has been applied (once per process). */
+export async function ensureSchema(): Promise<void> {
+  if (!isDatabaseConfigured()) return;
+  if (schemaReady) return;
+  if (!schemaPromise) {
+    schemaPromise = (async () => {
+      const sqlPath = path.resolve(process.cwd(), 'server/db/schema.sql');
+      const sql = fs.readFileSync(sqlPath, 'utf8');
+      await getPool().query(sql);
+      schemaReady = true;
+      lastError = null;
+      console.log('[db] schema ensured');
+    })().catch((err) => {
+      schemaPromise = null;
+      lastError = err instanceof Error ? err.message : String(err);
+      console.warn('[db] schema ensure failed:', lastError);
+      throw err;
+    });
+  }
+  return schemaPromise;
+}
+
+/** Run a query with a schema bootstrap attempt; throws on hard failure. */
+export async function query<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: unknown[] = []
+): Promise<QueryResult<T>> {
+  await ensureSchema();
+  try {
+    const res = await getPool().query<T>(text, params as never[]);
+    lastError = null;
+    return res;
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err);
+    throw err;
+  }
+}
+
+/** Run a query; returns null when the DB is unavailable (graceful degradation). */
+export async function tryQuery<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: unknown[] = []
+): Promise<QueryResult<T> | null> {
+  try {
+    return await query<T>(text, params);
+  } catch (err) {
+    console.warn('[db] query failed (graceful fallback):', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function withClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  await ensureSchema();
+  const client = await getPool().connect();
+  try {
+    return await fn(client);
+  } finally {
+    client.release();
+  }
+}
+
+/** Test connectivity + schema (used by health checks and startup logs). */
+export async function checkDatabaseConnection(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await query('SELECT 1 AS ok');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

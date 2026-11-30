@@ -17,6 +17,9 @@ import {
   verifyAdminToken,
 } from './server/admin.js';
 import { lookupGermanDictionary } from './server/dictionary.js';
+import { createAccountRouter } from './server/accountRoutes.js';
+import { bootstrapDatabase } from './server/db/migrate.js';
+import { isDatabaseConfigured } from './server/db/pool.js';
 import {
   authRateLimit,
   handleAuthenticationFinish,
@@ -926,7 +929,7 @@ async function fetchPodcastShow(show: PodcastShowMeta, force = false): Promise<P
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '1mb' }));
 
   const SERVER_BUILD_ID = new Date().toISOString();
 
@@ -949,6 +952,28 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ config: getPublicAppConfig() });
   });
+
+  // Unified accounts + persistent learning database (Master Implementation
+  // Brief): onboarding, profile, avatar, canonical learning sync, revocable
+  // logout, account deletion and Google OAuth. Mounted before the SPA
+  // fallback so /api/* always resolves on the server.
+  app.use(createAccountRouter());
+
+  // Database bootstrapping: idempotent schema + one-time legacy import.
+  // Never blocks or crashes startup — failures log and continue on JSON.
+  if (isDatabaseConfigured()) {
+    void bootstrapDatabase()
+      .then((result) => {
+        if (result.ok) {
+          console.log(`[boot] database ready (legacy import: ${result.migratedUsers} users, ${result.migratedCredentials} credentials)`);
+        } else {
+          console.warn('[boot] database bootstrap issue:', result.error || 'unknown');
+        }
+      })
+      .catch((err) => console.warn('[boot] database bootstrap failed:', err instanceof Error ? err.message : err));
+  } else {
+    console.log('[boot] DATABASE_URL not set — running on legacy JSON stores (no persistent database)');
+  }
 
   app.post('/api/suggestions', async (req, res) => {
     const body = (req.body || {}) as {
