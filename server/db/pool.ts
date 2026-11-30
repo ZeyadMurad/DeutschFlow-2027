@@ -26,9 +26,20 @@ function connectionUrl(): string {
 
 function buildPool(): Pool {
   const url = connectionUrl();
-  const isLocal = /localhost|127\.0\.0\.1|::1/.test(url);
-  // Render/Supabase external endpoints require TLS; local sockets do not.
-  const needsSsl = !isLocal && !/sslmode=disable/.test(url);
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    hostname = '';
+  }
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
+  const isLocal = !hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || isIp;
+  // Render INTERNAL database hostname is the bare instance id (e.g. "dpg-xxx-a",
+  // no dots): private-network traffic is not TLS-terminated, so SSL must stay
+  // off or the handshake is rejected. External hosts (…-postgres.render.com,
+  // supabase poolers, any public host) require TLS.
+  const isInternalRenderHost = /^dpg-[^.]+$/.test(hostname) || /\.render\.internal$/.test(hostname);
+  const needsSsl = !isLocal && !isInternalRenderHost && !/sslmode=disable/.test(url);
   return new Pool({
     connectionString: url,
     max: 8,

@@ -37,6 +37,7 @@ interface LegacyStore {
 
 let bootstrapped: Promise<{ ok: boolean; migratedUsers: number; migratedCredentials: number; error?: string }> | null =
   null;
+let bootstrappedOk = false;
 
 function publicKeyB64(cred: LegacyCredential): string | null {
   if (typeof cred.publicKeyB64 === 'string' && cred.publicKeyB64) return cred.publicKeyB64;
@@ -137,11 +138,15 @@ export function bootstrapDatabase(): Promise<{
   migratedCredentials: number;
   error?: string;
 }> {
-  if (!bootstrapped) {
+  // A failed attempt is NOT memoized: the next call retries (e.g. the
+  // database came up moments after boot). Only success is sticky.
+  if (!bootstrapped || !bootstrappedOk) {
+    bootstrappedOk = false;
     bootstrapped = (async () => {
       if (!isDatabaseConfigured()) return { ok: false, migratedUsers: 0, migratedCredentials: 0 };
       await ensureSchema();
       const result = await runLegacyImport();
+      bootstrappedOk = true;
       return { ok: true, ...result };
     })().catch((err) => ({
       ok: false,

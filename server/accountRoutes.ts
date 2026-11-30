@@ -3,7 +3,7 @@
 // verified session token — never from request bodies.
 import express from 'express';
 import { authRateLimit, requireUserSession, extractSessionToken, verifyUserSession } from './webauthn.js';
-import { isDatabaseConfigured } from './db/pool.js';
+import { databaseStatus, isDatabaseConfigured } from './db/pool.js';
 import {
   deleteAccount,
   getAccountSummary,
@@ -47,12 +47,19 @@ export function createAccountRouter(): express.Router {
   // ----- capabilities (public; gates the UI) --------------------------------
   router.get('/api/account/capabilities', async (_req, res) => {
     let dbOk = false;
+    let dbError: string | null = null;
     if (isDatabaseConfigured()) {
       const boot = await bootstrapDatabase();
       dbOk = boot.ok;
+      dbError = boot.error || null;
     }
     res.json({
-      database: { configured: isDatabaseConfigured(), healthy: dbOk },
+      database: {
+        configured: isDatabaseConfigured(),
+        healthy: dbOk,
+        error: dbError,
+        runtimeError: databaseStatus().lastError,
+      },
       google: {
         enabled: googleOAuthConfigured(),
         redirectUri: `${String(_req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim()}://${String(_req.headers.host || '')}/api/auth/google/callback`,
