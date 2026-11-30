@@ -610,6 +610,25 @@ export async function handleRegistrationFinish(
     writeStore(store);
     delete inMemoryChallenges.register[userId];
 
+    // Username clash guard: the wizard reserves the chosen name while the
+    // browser ceremony runs, but a concurrent registration may have taken it
+    // meanwhile. A taken name must never silently turn into "username_ab12" —
+    // the user picks a new one instead. Re-enrolling the same passkey on the
+    // same account stays allowed.
+    if (profileInput?.username && isDatabaseConfigured()) {
+      const clash = await tryQuery<{ user_id: string }>(
+        `SELECT user_id FROM user_profiles WHERE username = $1 LIMIT 1`,
+        [sanitizeUsername(profileInput.username)]
+      );
+      if (clash?.rows[0]) {
+        const ownCred = await getCredential(regCredential.id).catch(() => null);
+        if (!ownCred || ownCred.user_id !== clash.rows[0].user_id) {
+          res.status(409).json({ error: 'اسم المستخدم محجوز بالفعل. اختر اسماً آخر.', code: 'USERNAME_TAKEN' });
+          return;
+        }
+      }
+    }
+
     // Canonical identity (database) — best-effort, legacy store stays truth
     // when the DB is unavailable.
     const canonical = await resolveOrCreateCanonicalUser({
@@ -659,15 +678,31 @@ export async function handleAuthenticationStart(
   if (isDatabaseConfigured()) {
     try {
       if (wantedUsername) {
-        // Username-assisted passkey sign-in (Brief §5)
-        const prof = await query<{ user_id: string }>(
-          `SELECT user_id FROM user_profiles WHERE username = $1 LIMIT 1`,
+        // Username-assisted passkey sign-in (Brief §5). The database is the
+        // source of truth: an unknown username is a distinct, actionable
+        // error — it must NOT fall through to the legacy-store lookup below,
+        // which would answer with the generic "nothing enrolled yet" text.
+        const prof = await query<{ user_id: string; profile_complete: boolean }>(
+          `SELECT user_id, profile_complete FROM user_profiles WHERE username = $1 LIMIT 1`,
           [wantedUsername]
         );
-        if (prof.rows[0]) {
-          const creds = await listUserCredentials(String(prof.rows[0].user_id));
-          allowedCredentials = creds.map((c) => ({ id: c.credential_id }));
+        if (!prof.rows[0]) {
+          res.status(404).json({
+            error: 'لا يوجد هذا الحساب على المنصة. يرجى إنشاء حساب أولاً.',
+            code: 'USERNAME_NOT_FOUND',
+          });
+          return;
         }
+        const creds = await listUserCredentials(String(prof.rows[0].user_id));
+        if (creds.length === 0) {
+          res.status(404).json({
+            error:
+              'حسابك موجود لكن لم تُسجَّل له بصمة على هذا الخادم. ادخل بحساب Google أو أنشئ حساباً جديداً بالبصمة.',
+            code: 'NO_PASSKEY_FOR_USER',
+          });
+          return;
+        }
+        allowedCredentials = creds.map((c) => ({ id: c.credential_id }));
       } else {
         const rows = await query<{ credential_id: string }>(
           `SELECT credential_id FROM webauthn_credentials`
@@ -679,8 +714,8 @@ export async function handleAuthenticationStart(
     }
   }
 
-  if (allowedCredentials.length === 0) {
-    // Legacy JSON store fallback (also covers DB outages)
+  if (allowedCredentials.length === 0 && !isDatabaseConfigured()) {
+    // Legacy JSON store fallback — only authoritative when the database is off
     const store = readStore();
     const filtered = wantedUsername ? Object.entries(store.users).filter(([id]) => id === wantedUsername) : Object.entries(store.users);
     const allCredentials: Array<{ cred: StoredCredential }> = [];

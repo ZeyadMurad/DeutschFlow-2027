@@ -10,8 +10,7 @@ import type { PublicAppConfig } from '../../services/api';
 import type { AppSectionId, UILanguage, UITheme } from '../../types/media';
 import { renderSectionSvgIcon } from '../icons/SectionIcons';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
-import { BiometricAuthCard } from './BiometricAuthCard';
-import { GoogleAuthRow } from './GoogleAuthRow';
+import { AuthPanel } from './AuthPanel';
 
 interface LandingPageProps {
   lang: UILanguage;
@@ -206,11 +205,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
               </div>
 
-              {/* Fingerprint (WebAuthn) biometric gate — the ONLY way into the
-                  workspace. No plain "continue" button exists on purpose. */}
-              <div className="max-w-xl mx-auto lg:mx-0 pt-2 space-y-3">
-                <BiometricAuthCard lang={lang} onAuthenticated={() => onContinue()} />
-                <GoogleAuthRow lang={lang} onAuthenticated={() => onContinue()} />
+              {/* Unified account gateway: sign-in / create-account tabs +
+                  Google — the ONLY way into the workspace. No plain
+                  "continue" button exists on purpose. */}
+              <div className="max-w-xl mx-auto lg:mx-0 pt-2">
+                <AuthPanel lang={lang} onAuthenticated={() => onContinue()} />
               </div>
             </div>
           </div>

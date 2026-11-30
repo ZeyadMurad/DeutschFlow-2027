@@ -66,6 +66,9 @@ interface UserDataContextValue {
   profileLoading: boolean;
   latestXpNotice: XpRewardNotice | null;
   dismissXpNotice: () => void;
+  /** server-side 7-day inactivity policy fired: streak + temporary rewards reset */
+  streakResetNotice: boolean;
+  dismissStreakResetNotice: () => void;
   learningEngineInput: LearningContentInput | null;
   openLearningEngine: (input: LearningContentInput) => void;
   closeLearningEngine: () => void;
@@ -160,6 +163,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [availableWeeks, setAvailableWeeks] = useState<string[]>([]);
   const [profileLoading, setProfileLoading] = useState<boolean>(true);
   const [latestXpNotice, setLatestXpNotice] = useState<XpRewardNotice | null>(null);
+  const [streakResetNotice, setStreakResetNotice] = useState<boolean>(false);
   const [learningEngineInput, setLearningEngineInput] = useState<LearningContentInput | null>(null);
   const migratedInitialRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -170,6 +174,10 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
     }
+  }, []);
+
+  const dismissStreakResetNotice = useCallback(() => {
+    setStreakResetNotice(false);
   }, []);
 
   const announceXpAndBadges = useCallback(
@@ -308,6 +316,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const pullFromAccount = useCallback(async () => {
     try {
       const res = await fetchCanonicalLearningState();
+      if (res.streakReset) setStreakResetNotice(true);
       if (res.state) {
         suppressPushUntilRef.current = Date.now() + 2500;
         // Remember which events the server already holds (so the next push
@@ -386,6 +395,7 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         },
       });
       suppressPushUntilRef.current = Date.now() + 2500;
+      if (res.streakReset) setStreakResetNotice(true);
       if (res.state) setLearnerProfile(res.state);
     } catch {
       // Server unreachable — the local snapshot remains and retries on next change
@@ -808,6 +818,8 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         profileLoading,
         latestXpNotice,
         dismissXpNotice,
+        streakResetNotice,
+        dismissStreakResetNotice,
         learningEngineInput,
         openLearningEngine,
         closeLearningEngine,

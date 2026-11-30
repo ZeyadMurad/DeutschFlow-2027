@@ -15,11 +15,15 @@ import {
   Star,
   Sun,
   Trophy,
+  UserRound,
   X,
 } from 'lucide-react';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { UserDataProvider, useUserData } from './context/UserDataContext';
+import { useAuth } from './context/AuthContext';
 import { OnboardingModal } from './components/account/OnboardingModal';
+import { AccountModal } from './components/account/AccountModal';
+import { avatarUrl } from './services/accountApi';
 import { GlobalAudioProvider } from './components/players/GlobalAudioContext';
 import { PersistentAudioBar } from './components/players/PersistentAudioBar';
 import { YouTubeModalPlayer } from './components/players/YouTubeModalPlayer';
@@ -110,17 +114,31 @@ const ModuleArtwork: React.FC<{
 };
 
 const DeutschFlowWorkspace: React.FC = () => {
-  const { data, learnerProfile, latestXpNotice, dismissXpNotice } = useUserData();
+  const { data, learnerProfile, latestXpNotice, dismissXpNotice, streakResetNotice, dismissStreakResetNotice } = useUserData();
   const { lang, setLang, theme, toggleTheme, appConfig } = usePreferences();
+  const { session, initializing } = useAuth();
+
+  // Account panel (username, level, avatar, logout, permanent deletion) —
+  // reachable from the avatar button in the top bar AND from Settings.
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [avatarBust, setAvatarBust] = useState<number>(() => Date.now());
 
   // Fingerprint-only entry: the app always starts locked on the landing page.
   // The ONLY code that leaves it is handleContinueFromLanding, which runs
   // after a successful biometric scan — never the URL hash, never a
-  // restored session token.
+  // restored session token. Signing out (or deleting the account) clears the
+  // session → the gate re-locks immediately.
   const [showLanding, setShowLanding] = useState(true);
   const [activeSection, setActiveSection] = useState<AppSectionId>(() => readSectionFromHash());
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('vocab');
   const [searchOpen, setSearchOpen] = useState(false);
+
+  useEffect(() => {
+    if (!initializing && !session) {
+      setShowLanding(true);
+      setAccountOpen(false);
+    }
+  }, [initializing, session]);
 
   // Active modals
   const [readingArticle, setReadingArticle] = useState<NewsArticle | null>(null);
@@ -258,8 +276,34 @@ const DeutschFlowWorkspace: React.FC = () => {
             </span>
           </button>
 
-          {/* Controls: PWA Install + Theme Toggle + Language Switch + Unified Search */}
+          {/* Controls: Account avatar + PWA Install + Theme Toggle + Language Switch + Unified Search */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {session && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAvatarBust(Date.now());
+                  setAccountOpen(true);
+                }}
+                aria-label={lang === 'ar' ? 'حسابي' : lang === 'de' ? 'Mein Konto' : 'My account'}
+                title={lang === 'ar' ? 'حسابي — الملف، الصورة، الخروج' : lang === 'de' ? 'Mein Konto' : 'My account'}
+                className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden border-2 border-[#E8C35A]/70 bg-[#0E4F47] hover:border-[#C8962E] flex items-center justify-center cursor-pointer transition-colors shrink-0"
+              >
+                <UserRound className="w-4 h-4 text-[#E8C35A]" />
+                <img
+                  src={avatarUrl(session.userId, avatarBust)}
+                  alt=""
+                  className="absolute inset-0 w-full h-full object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  onLoad={(e) => {
+                    e.currentTarget.style.display = '';
+                  }}
+                />
+              </button>
+            )}
+
             <PWAInstallButton lang={lang} variant="header" />
 
             <button
@@ -317,6 +361,39 @@ const DeutschFlowWorkspace: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1">
+        {/* 7-day inactivity policy notice (server-authoritative): the streak
+            and temporary rewards were reset — permanent achievements remain. */}
+        {streakResetNotice && (
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4">
+            <div className="rounded-2xl bg-[#FFF9E8] dark:bg-[#3A2E05]/60 border border-[#C8962E]/35 px-4 py-3 flex items-start gap-2.5">
+              <Flame className="w-4 h-4 text-[#C8962E] dark:text-[#E8C35A] mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-[#6E4F12] dark:text-[#FBE8A6]">
+                  {lang === 'ar'
+                    ? 'انقطعتَ 7 أيام متتالية — سلسلتك تبدأ من جديد اليوم!'
+                    : lang === 'de'
+                    ? '7 Tage ohne Aktivität — deine Serie startet heute neu!'
+                    : '7 days away — your streak restarts today!'}
+                </p>
+                <p className="text-[11px] text-[#6E4F12]/85 dark:text-[#FBE8A6]/80 mt-0.5 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'وفق سياسة الاستمرارية أُعيد ضبط السلسلة والمكافآت المؤقتة (الهدايا والشارات المؤقتة)، بينما إنجازاتك الدائمة وتقدمك التعليمي محفوظان كما هما.'
+                    : lang === 'de'
+                    ? 'Serie und temporäre Belohnungen wurden gemäß der Kontinuitätsrichtlinie zurückgesetzt — dauerhafte Erfolge und dein Fortschritt bleiben erhalten.'
+                    : 'The streak and temporary rewards were reset per the continuity policy — permanent achievements and your learning progress are kept.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={dismissStreakResetNotice}
+                aria-label="dismiss"
+                className="text-[#6E4F12] dark:text-[#FBE8A6] hover:opacity-70 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {activeSection === 'home' ? (
           <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-32">
             {announcement && announcement.trim() && (
@@ -723,6 +800,10 @@ const DeutschFlowWorkspace: React.FC = () => {
       {/* Unified account onboarding: username + country + German level wizard,
           shown once after sign-in when the canonical profile is incomplete. */}
       <OnboardingModal lang={lang} />
+
+      {/* Account panel from the top-bar avatar: profile, level, avatar change,
+          logout and permanent deletion. */}
+      <AccountModal open={accountOpen} lang={lang} onClose={() => setAccountOpen(false)} />
     </div>
   );
 };

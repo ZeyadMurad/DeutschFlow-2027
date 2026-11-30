@@ -220,6 +220,13 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
     try {
       const note = await deleteAccountForever(confirmUsername.trim() || me.profile.username);
       setDeletedNote(note);
+      // Signal the landing auth panel to show the green "permanently deleted"
+      // confirmation once the gate re-locks (AuthPanel consumes + clears it).
+      try {
+        sessionStorage.setItem('df_account_deleted_v1', '1');
+      } catch {
+        // Ignore
+      }
       await refreshSession().catch(() => {});
       signOut();
     } catch (err) {

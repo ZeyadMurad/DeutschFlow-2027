@@ -980,7 +980,13 @@ export type BiometricApiCode =
   /** the attempt took longer than the server allows */
   | 'CHALLENGE_EXPIRED'
   /** too many attempts from this network */
-  | 'RATE_LIMITED';
+  | 'RATE_LIMITED'
+  /** username-assisted sign-in: no account with this username exists */
+  | 'USERNAME_NOT_FOUND'
+  /** the account exists but has no passkey enrolled on this server */
+  | 'NO_PASSKEY_FOR_USER'
+  /** registration: the chosen username is already reserved */
+  | 'USERNAME_TAKEN';
 
 const BIOMETRIC_API_CODES: readonly string[] = ['NOT_ENROLLED', 'UNKNOWN_CREDENTIAL', 'CHALLENGE_EXPIRED'];
 
