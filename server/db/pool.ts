@@ -98,13 +98,24 @@ export async function ensureSchema(): Promise<void> {
 }
 
 /** Run a query with a schema bootstrap attempt; throws on hard failure. */
+const CONNECT_GUARD_MS = 12_000;
+
+function withTimeout<T>(p: Promise<T>, label: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out after ${CONNECT_GUARD_MS}ms`)), CONNECT_GUARD_MS)
+    ),
+  ]) as Promise<T>;
+}
+
 export async function query<T extends QueryResultRow = QueryResultRow>(
   text: string,
   params: unknown[] = []
 ): Promise<QueryResult<T>> {
-  await ensureSchema();
+  await withTimeout(ensureSchema(), 'schema bootstrap');
   try {
-    const res = await getPool().query<T>(text, params as never[]);
+    const res = await withTimeout(getPool().query<T>(text, params as never[]), 'database query');
     lastError = null;
     return res;
   } catch (err) {

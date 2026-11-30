@@ -22,6 +22,14 @@ let applied = false;
 
 export function applyPgTlsPatch(): void {
   if (applied) return;
+  // Bun's TLS-over-upgraded-socket path is not fully compatible with this
+  // patch (the handshake stalls) — bun users get stock pg behaviour with
+  // fast-fail + graceful JSON fallback instead.
+  const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined';
+  if (isBun) {
+    applied = true;
+    return;
+  }
   applied = true;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
