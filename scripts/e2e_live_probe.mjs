@@ -24,6 +24,15 @@ async function api(path) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
+async function apiPost(path, payload) {
+  const res = await fetch(BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
 const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
@@ -42,6 +51,37 @@ try {
     caps.status === 200 && db.configured === true && db.healthy === true,
     `configured=${db.configured} healthy=${db.healthy} error=${db.error || 'none'}`
   );
+
+  // 2b) account gateway: login/start maps an unknown username distinctly
+  const unknown = await apiPost('/api/auth/login/start', { username: 'no_such_user_e2e_df' });
+  record(
+    'auth: unknown username → USERNAME_NOT_FOUND',
+    unknown.status === 404 && unknown.body?.code === 'USERNAME_NOT_FOUND',
+    `${unknown.body?.code || unknown.body?.error || ''}`
+  );
+
+  // 2c) account gateway: register/start issues WebAuthn options
+  const regStart = await apiPost('/api/auth/register/start', { userId: 'e2e_probe_df' });
+  record(
+    'auth: register/start issues WebAuthn options',
+    regStart.status === 200 && typeof regStart.body?.options?.challenge === 'string',
+    `challenge=${(regStart.body?.options?.challenge || '').slice(0, 8)}…`
+  );
+
+  // 2d) account gateway: an account without any passkey is answered distinctly
+  await pool.query(
+    `INSERT INTO user_profiles (username, display_name, country, german_level, profile_complete)
+     VALUES ('e2e_nopasskey', 'E2E NoPasskey', 'SA', 'B1', true)
+     ON CONFLICT (username) DO NOTHING`
+  );
+  const noPk = await apiPost('/api/auth/login/start', { username: 'e2e_nopasskey' });
+  record(
+    'auth: account without passkey → NO_PASSKEY_FOR_USER',
+    noPk.status === 404 && noPk.body?.code === 'NO_PASSKEY_FOR_USER',
+    `${noPk.body?.code || ''}`
+  );
+  await pool.query(`DELETE FROM user_profiles WHERE username = 'e2e_nopasskey'`);
+  await pool.query(`DELETE FROM user_profiles WHERE username = 'e2e_probe_df'`);
 
   // 3) seed a probe profile directly in Supabase, then ask the LIVE service
   await pool.query(
