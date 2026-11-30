@@ -7,6 +7,11 @@
 import fs from 'fs';
 import path from 'path';
 import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
+import { applyPgTlsPatch } from './pgTlsPatch.js';
+
+// Render PostgreSQL compatibility: defer pg's protocol-parser attachment until
+// after the TLS handshake completes (see pgTlsPatch.ts for the diagnosis).
+applyPgTlsPatch();
 
 let pool: Pool | null = null;
 let lastError: string | null = null;
