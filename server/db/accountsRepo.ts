@@ -65,6 +65,31 @@ export async function usernameAvailable(username: string): Promise<boolean> {
   return !res.rows[0]?.exists;
 }
 
+/** Store the scrypt "salt:hash" for an account (NULL clears the password). */
+export async function setPasswordHash(userId: string, passwordHash: string | null): Promise<void> {
+  await query(
+    `UPDATE user_profiles SET password_hash = $2, updated_at = now() WHERE user_id = $1`,
+    [userId, passwordHash]
+  );
+}
+
+/** Read (username → { user_id, display_name, password_hash }) for password sign-in. */
+export async function getCredentialsByUsername(
+  username: string
+): Promise<{ user_id: string; display_name: string; profile_complete: boolean; password_hash: string | null } | null> {
+  const res = await query<{
+    user_id: string;
+    display_name: string;
+    profile_complete: boolean;
+    password_hash: string | null;
+  }>(
+    `SELECT user_id, display_name, profile_complete, password_hash
+     FROM user_profiles WHERE username = $1 LIMIT 1`,
+    [username]
+  );
+  return res.rows[0] || null;
+}
+
 export async function createProfile(fields: {
   username: string;
   display_name?: string;
@@ -263,6 +288,28 @@ export async function isSessionActive(token: string): Promise<boolean> {
   );
   if (res.rows.length === 0) return false;
   return res.rows[0].active === true;
+}
+
+/** Self-healing session: a token whose HMAC verifies with the current secret
+ *  and whose user still exists gets its learning_sessions row recreated.
+ *  This rescues tokens minted before the database went live (or across a
+ *  deploy window) so verified users are never logged out by infrastructure. */
+export async function rescueSessionRow(userId: string, token: string): Promise<boolean> {
+  try {
+    const res = await query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM user_profiles WHERE user_id = $1) AS exists`,
+      [userId]
+    );
+    if (!res.rows[0]?.exists) return false;
+    await createSession({
+      userId,
+      token,
+      expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function touchSession(token: string): Promise<void> {

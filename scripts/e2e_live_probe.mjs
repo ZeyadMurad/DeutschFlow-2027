@@ -112,6 +112,77 @@ try {
     `migration_state=[${ms.rows.map((r) => `${r.key}:${r.done}`).join(', ') || '—'}] user_profiles=${profCount.rows[0].n}`
   );
 
+  // 4b) full AUTHENTICATED chain over the password gateway (no WebAuthn needed
+  //     headlessly): register → /me → wrong-username → wrong-password → correct
+  //     login → learning/state → delete → post-delete login
+  const pwUser = `pw_e2e_${Date.now()}`;
+  const pwPass = 'E2ePassword!42';
+  const reg = await apiPost('/api/auth/password/register', {
+    username: pwUser,
+    country: 'SA',
+    german_level: 'B1',
+    password: pwPass,
+  });
+  const token = reg.body?.token || '';
+  record(
+    'password: register → token + profile_complete',
+    reg.status === 200 && Boolean(token),
+    `userId=${(reg.body?.userId || '—').slice(0, 8)}…`
+  );
+
+  const meRes = await fetch(BASE + '/api/account/me', {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+  const meBody = await meRes.json().catch(() => null);
+  record(
+    'authenticated: /me returns profile (requireUserSession wired)',
+    meRes.status === 200 && meBody?.profile?.username === pwUser,
+    `username=${meBody?.profile?.username || '—'} level=${meBody?.profile?.german_level || '—'}`
+  );
+
+  const meNoAuth = await fetch(BASE + '/api/account/me', { headers: { Accept: 'application/json' } });
+  record('authenticated: /me without token → 401', meNoAuth.status === 401, `status=${meNoAuth.status}`);
+
+  const wrongUser = await apiPost('/api/auth/password/login', { username: 'no_such_user_xyz', password: pwPass });
+  record(
+    'password: wrong username → USERNAME_NOT_FOUND',
+    wrongUser.status === 404 && wrongUser.body?.code === 'USERNAME_NOT_FOUND',
+    `${wrongUser.body?.code || ''}`
+  );
+
+  const wrongPw = await apiPost('/api/auth/password/login', { username: pwUser, password: 'definitely-wrong' });
+  record(
+    'password: wrong password → WRONG_PASSWORD',
+    wrongPw.status === 401 && wrongPw.body?.code === 'WRONG_PASSWORD',
+    `${wrongPw.body?.code || ''}`
+  );
+
+  const goodLogin = await apiPost('/api/auth/password/login', { username: pwUser, password: pwPass });
+  record(
+    'password: correct login → token',
+    goodLogin.status === 200 && Boolean(goodLogin.body?.token),
+    ''
+  );
+
+  const stateRes = await fetch(BASE + '/api/account/learning/state', {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+  record('authenticated: learning/state → 200', stateRes.status === 200, `status=${stateRes.status}`);
+
+  const del = await fetch(BASE + '/api/account/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ confirm: 'DELETE' }),
+  });
+  record('authenticated: permanent delete → ok', del.status === 200, `status=${del.status}`);
+
+  const postDel = await apiPost('/api/auth/password/login', { username: pwUser, password: pwPass });
+  record(
+    'post-delete: login refused USERNAME_NOT_FOUND',
+    postDel.status === 404 && postDel.body?.code === 'USERNAME_NOT_FOUND',
+    `${postDel.body?.code || ''}`
+  );
+
   // 5) cleanup probe row
   await pool.query(`DELETE FROM user_profiles WHERE username = $1`, [PROBE_USER]);
   const after = await pool.query(`SELECT COUNT(*)::int AS n FROM user_profiles WHERE username = $1`, [PROBE_USER]);

@@ -23,10 +23,13 @@ import {
   isSessionActive,
   linkIdentity,
   listUserCredentials,
+  rescueSessionRow,
   revokeSession,
+  setPasswordHash,
   updateCredentialCounter,
   upsertCredential,
 } from './db/accountsRepo.js';
+import { hashPassword } from './passwordAuth.js';
 import { sanitizeUsername } from './profileValidation.js';
 import { query } from './db/pool.js';
 
@@ -255,8 +258,15 @@ export async function requireUserSession(
     try {
       const active = await isSessionActive(token);
       if (!active) {
-        res.status(401).json({ error: 'تم إنهاء هذه الجلسة. يرجى تسجيل الدخول من جديد.' });
-        return;
+        // Self-healing: the signature is valid against the current secret, so
+        // a missing row only means the token predates the database (or a
+        // deploy window). If the user still exists, recreate the row —
+        // infrastructure events must never log a verified user out.
+        const rescued = await rescueSessionRow(session.sub, token);
+        if (!rescued) {
+          res.status(401).json({ error: 'تم إنهاء هذه الجلسة. يرجى تسجيل الدخول من جديد.' });
+          return;
+        }
       }
     } catch {
       // Revocation check unavailable — stateless signature stands
@@ -544,6 +554,7 @@ export async function handleRegistrationFinish(
     deviceName?: string;
     credential?: RegistrationResponseJSON;
     profile?: { username?: string; country?: string; german_level?: string };
+    password?: string;
   };
   const userId = typeof body.userId === 'string' ? body.userId.trim().toLowerCase() : '';
   const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 60) : '';
@@ -647,6 +658,11 @@ export async function handleRegistrationFinish(
         token: sessionToken,
         expiresAt: new Date(Date.now() + SESSION_TTL_MS),
       }).catch(() => {});
+      // The wizard may also store a password (username + password sign-in).
+      // Stored as scrypt — never plaintext, never logged.
+      if (typeof body.password === 'string' && body.password.length >= 8 && body.password.length <= 128) {
+        await setPasswordHash(canonical.userId, hashPassword(body.password)).catch(() => {});
+      }
     }
 
     res.setHeader('Cache-Control', 'no-store');

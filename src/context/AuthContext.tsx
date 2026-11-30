@@ -12,7 +12,9 @@ import {
   finishBiometricRegistration,
   getOrCreateLearnerProfileId,
   getStoredAuthToken,
+  loginWithPassword as loginWithPasswordApi,
   logoutBiometric,
+  registerPasswordAccount as registerPasswordAccountApi,
   startBiometricLogin,
   startBiometricRegistration,
   storeAuthToken,
@@ -138,10 +140,25 @@ interface AuthContextValue {
   /** error arriving back from a failed Google redirect */
   authError: string | null;
   clearAuthError: () => void;
-  /** register the fingerprint (first time) and sign in */
-  registerFingerprint: (userId: string, deviceName: string, profile?: BiometricRegistrationProfile) => Promise<void>;
+  /** register the fingerprint (first time) and sign in; may also store the
+   *  chosen password so username+password sign-in works afterwards */
+  registerFingerprint: (
+    userId: string,
+    deviceName: string,
+    profile?: BiometricRegistrationProfile,
+    password?: string
+  ) => Promise<void>;
   /** recognise the fingerprint (later visits) and sign in */
   loginWithFingerprint: (options?: { username?: string }) => Promise<void>;
+  /** sign in with the exact username + password chosen at registration */
+  loginWithPassword: (username: string, password: string) => Promise<void>;
+  /** create the full account without WebAuthn (devices without a reader) */
+  registerPasswordAccount: (payload: {
+    username: string;
+    country: string;
+    german_level: string;
+    password: string;
+  }) => Promise<void>;
   /** finish the onboarding wizard: username, country, German level, avatar */
   completeOnboarding: (payload: OnboardingPayload) => Promise<void>;
   /** update permitted profile fields (username is immutable) */
@@ -225,7 +242,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const registerFingerprint = useCallback(
-    async (userId: string, deviceName: string, profile?: BiometricRegistrationProfile) => {
+    async (userId: string, deviceName: string, profile?: BiometricRegistrationProfile, password?: string) => {
       // Reuse the device's stable learner id (the 2.0 learning profile id)
       // instead of an empty one: after a server-side data wipe the fingerprint
       // is re-enrolled under the SAME account, so the phone replaces its
@@ -242,7 +259,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         confirmedUserId,
         attResp as Parameters<typeof finishBiometricRegistration>[1],
         deviceName,
-        profile
+        profile,
+        password
       );
       storeAuthToken(result.token);
       try {
@@ -287,6 +305,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       profileComplete: result.profileComplete,
     });
   }, []);
+
+  const loginWithPassword = useCallback(async (username: string, password: string) => {
+    const result = await loginWithPasswordApi(username, password);
+    storeAuthToken(result.token);
+    try {
+      localStorage.setItem(FINGERPRINT_HINT_KEY, '1');
+    } catch {
+      // Ignore quota errors
+    }
+    setHasLocalHint(true);
+    setSession({
+      userId: result.userId,
+      displayName: result.displayName,
+      profileComplete: true,
+    });
+  }, []);
+
+  const registerPasswordAccount = useCallback(
+    async (payload: { username: string; country: string; german_level: string; password: string }) => {
+      const result = await registerPasswordAccountApi(payload);
+      storeAuthToken(result.token);
+      try {
+        localStorage.setItem(FINGERPRINT_HINT_KEY, '1');
+      } catch {
+        // Ignore quota errors
+      }
+      setHasLocalHint(true);
+      setSession({
+        userId: result.userId,
+        displayName: result.displayName,
+        username: payload.username,
+        profileComplete: true,
+      });
+    },
+    []
+  );
 
   const completeOnboarding = useCallback(
     async (payload: OnboardingPayload) => {
@@ -357,6 +411,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAuthError: () => setAuthError(null),
       registerFingerprint,
       loginWithFingerprint,
+      loginWithPassword,
+      registerPasswordAccount,
       completeOnboarding,
       updateProfile,
       refreshSession,
@@ -373,6 +429,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authError,
       registerFingerprint,
       loginWithFingerprint,
+      loginWithPassword,
+      registerPasswordAccount,
       completeOnboarding,
       updateProfile,
       refreshSession,

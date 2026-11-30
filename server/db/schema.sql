@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   german_level     text CHECK (german_level IN ('A0','A1','A2','B1','B2','C1','C2')),
   avatar_mime      text,
   avatar_data      text,                       -- base64 (≤ 600KB app-enforced)
+  password_hash    text,                       -- scrypt "salt:hash" hex (NULL = passwordless account)
   streak_current   integer NOT NULL DEFAULT 0,
   streak_best      integer NOT NULL DEFAULT 0,
   total_xp         integer NOT NULL DEFAULT 0,
@@ -50,6 +51,9 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now()
 );
+-- Existing deployments: the CREATE TABLE above is a no-op, so the column is
+-- added idempotently here.
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS password_hash text;
 
 -- ---------------------------------------------------------------------------
 -- 2) External identities (passkey / google) linked to the canonical user

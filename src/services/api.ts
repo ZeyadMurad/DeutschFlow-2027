@@ -986,7 +986,17 @@ export type BiometricApiCode =
   /** the account exists but has no passkey enrolled on this server */
   | 'NO_PASSKEY_FOR_USER'
   /** registration: the chosen username is already reserved */
-  | 'USERNAME_TAKEN';
+  | 'USERNAME_TAKEN'
+  /** password sign-in: this username does not exist (or was deleted) */
+  | 'USERNAME_NOT_FOUND'
+  /** password sign-in: the account has no password (passkey/Google only) */
+  | 'NO_PASSWORD_SET'
+  /** password sign-in: the password does not match the registered one */
+  | 'WRONG_PASSWORD'
+  /** password too short (8+ required) */
+  | 'PASSWORD_TOO_SHORT'
+  /** password sign-in with empty fields */
+  | 'MISSING_FIELDS';
 
 const BIOMETRIC_API_CODES: readonly string[] = ['NOT_ENROLLED', 'UNKNOWN_CREDENTIAL', 'CHALLENGE_EXPIRED'];
 
@@ -1095,12 +1105,13 @@ export async function finishBiometricRegistration(
   userId: string,
   credential: RegistrationResponseJSON,
   deviceName: string,
-  profile?: BiometricRegistrationProfile
+  profile?: BiometricRegistrationProfile,
+  password?: string
 ): Promise<{ token: string; userId: string; username?: string; profileComplete?: boolean }> {
   const res = await fetch('/api/auth/register/finish', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ userId, credential, deviceName, profile }),
+    body: JSON.stringify({ userId, credential, deviceName, profile, password }),
   });
   const data = await parseJsonSafely<{
     ok?: boolean;
@@ -1185,6 +1196,89 @@ export async function finishBiometricLogin(
     username: data.username,
     profileComplete: data.profileComplete,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Username + password gateway (complements the passkey flow)
+// ---------------------------------------------------------------------------
+
+export interface PasswordAuthResult {
+  token: string;
+  userId: string;
+  displayName: string;
+}
+
+/** Sign in with the registered username + password. The server names the
+ *  source of failure: unknown username vs wrong password. */
+export async function loginWithPassword(username: string, password: string): Promise<PasswordAuthResult> {
+  const res = await fetch('/api/auth/password/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await parseJsonSafely<PasswordAuthResult & { error?: string; code?: string }>(res);
+  if (!res.ok || !data.token) {
+    throw new BiometricApiError(
+      data.error || 'تعذر تسجيل الدخول.',
+      res.status,
+      biometricErrorCode(res.status, data.code)
+    );
+  }
+  return { token: data.token, userId: data.userId, displayName: data.displayName };
+}
+
+export interface PasswordRegistrationPayload {
+  username: string;
+  country: string;
+  german_level: string;
+  password: string;
+}
+
+/** Create the full account WITHOUT a WebAuthn ceremony — for devices without
+ *  a fingerprint reader. */
+export async function registerPasswordAccount(payload: PasswordRegistrationPayload): Promise<PasswordAuthResult> {
+  const res = await fetch('/api/auth/password/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafely<PasswordAuthResult & { error?: string; code?: string }>(res);
+  if (!res.ok || !data.token) {
+    throw new BiometricApiError(
+      data.error || 'تعذر إنشاء الحساب.',
+      res.status,
+      biometricErrorCode(res.status, data.code)
+    );
+  }
+  return { token: data.token, userId: data.userId, displayName: data.displayName };
+}
+
+/** Attach/update the password of the signed-in account (wizard step). */
+export async function setAccountPassword(password: string): Promise<void> {
+  const token = (() => {
+    try {
+      return localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  })();
+  const res = await fetch('/api/auth/password/set', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ password }),
+  });
+  const data = await parseJsonSafely<{ ok?: boolean; error?: string; code?: string }>(res);
+  if (!res.ok) {
+    throw new BiometricApiError(
+      data.error || 'تعذر حفظ كلمة المرور.',
+      res.status,
+      biometricErrorCode(res.status, data.code)
+    );
+  }
 }
 
 export async function logoutBiometric(): Promise<void> {

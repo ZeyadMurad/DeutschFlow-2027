@@ -19,6 +19,7 @@ import {
 } from './db/accountsRepo.js';
 import { loadLearnerState, mergeLearnerStates, persistLearnerState, recordQualifyingActivity, type SyncExtras } from './db/learningRepo.js';
 import { validateProfilePatch, GERMAN_LEVELS, COUNTRIES } from './profileValidation.js';
+import { registerPasswordAuthRoutes } from './passwordAuth.js';
 import { googleOAuthConfigured, handleGoogleStart, handleGoogleCallback } from './googleOAuth.js';
 import { bootstrapDatabase } from './db/migrate.js';
 import type { LearnerProfileState } from '../src/types/media.js';
@@ -43,6 +44,10 @@ function dbConfigured(res: express.Response): boolean {
 
 export function createAccountRouter(): express.Router {
   const router = express.Router();
+
+  // Username + password gateway (registration / sign-in / set) — complements
+  // the passkey flow; see passwordAuth.ts for the scrypt implementation.
+  registerPasswordAuthRoutes(router);
 
   // ----- capabilities (public; gates the UI) --------------------------------
   router.get('/api/account/capabilities', async (_req, res) => {
@@ -94,7 +99,7 @@ export function createAccountRouter(): express.Router {
   });
 
   // ----- complete registration (onboarding wizard) --------------------------
-  router.post('/api/account/register', authRateLimit, async (req: RouterRequest, res) => {
+  router.post('/api/account/register', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -145,7 +150,7 @@ export function createAccountRouter(): express.Router {
   });
 
   // ----- profile view / update ------------------------------------------------
-  router.get('/api/account/me', async (req: RouterRequest, res) => {
+  router.get('/api/account/me', requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -166,7 +171,7 @@ export function createAccountRouter(): express.Router {
     }
   });
 
-  router.patch('/api/account/profile', authRateLimit, async (req: RouterRequest, res) => {
+  router.patch('/api/account/profile', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -191,7 +196,7 @@ export function createAccountRouter(): express.Router {
   });
 
   // ----- avatar ----------------------------------------------------------------
-  router.post('/api/account/avatar', authRateLimit, async (req: RouterRequest, res) => {
+  router.post('/api/account/avatar', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -234,7 +239,7 @@ export function createAccountRouter(): express.Router {
   });
 
   // ----- learning data sync (canonical, cross-device) --------------------------
-  router.post('/api/account/learning/sync', authRateLimit, async (req: RouterRequest, res) => {
+  router.post('/api/account/learning/sync', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -267,7 +272,7 @@ export function createAccountRouter(): express.Router {
     }
   });
 
-  router.get('/api/account/learning/state', async (req: RouterRequest, res) => {
+  router.get('/api/account/learning/state', requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
@@ -299,7 +304,7 @@ export function createAccountRouter(): express.Router {
   });
 
   // ----- permanent account deletion (§10) ---------------------------------------
-  router.post('/api/account/delete', authRateLimit, async (req: RouterRequest, res) => {
+  router.post('/api/account/delete', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!dbConfigured(res)) return;
     const session = req.userSession;
     if (!session) {
