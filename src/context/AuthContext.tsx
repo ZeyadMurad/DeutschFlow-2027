@@ -364,18 +364,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (patch: { display_name?: string; country?: string; german_level?: string; avatarDataUrl?: string }) => {
       if (!session) throw new Error('لا توجد جلسة نشطة.');
       const { avatarDataUrl, ...fields } = patch;
-      const updated = await updateAccountProfile({
-        display_name: fields.display_name,
-        country: fields.country,
-        german_level: fields.german_level as CEFRLevel | undefined,
-      });
+      // An avatar-only update must never hit PATCH /profile — the server
+      // rejects empty patches ("لا توجد حقول صالحة"). Photo-only saves go
+      // straight to the dedicated avatar endpoint.
+      const hasProfileFields =
+        fields.display_name !== undefined ||
+        fields.country !== undefined ||
+        fields.german_level !== undefined;
+      let updatedDisplayName: string | undefined;
+      if (hasProfileFields) {
+        const updated = await updateAccountProfile({
+          display_name: fields.display_name,
+          country: fields.country,
+          german_level: fields.german_level as CEFRLevel | undefined,
+        });
+        updatedDisplayName = updated.display_name;
+      }
       if (avatarDataUrl) {
         const mime = avatarDataUrl.slice(5, avatarDataUrl.indexOf(';')) || 'image/jpeg';
         await uploadAccountAvatar({ data: avatarDataUrl, mime });
       }
-      setSession((prev) =>
-        prev ? { ...prev, displayName: updated.display_name || prev.displayName } : prev
-      );
+      if (updatedDisplayName !== undefined) {
+        setSession((prev) =>
+          prev ? { ...prev, displayName: updatedDisplayName || prev.displayName } : prev
+        );
+      }
     },
     [session]
   );

@@ -178,7 +178,23 @@ export function createAccountRouter(): express.Router {
       res.status(401).json({ error: 'لا توجد جلسة صالحة.' });
       return;
     }
-    const validation = validateProfilePatch((req.body || {}) as Record<string, unknown>, { allowUsername: false });
+    const body = (req.body || {}) as Record<string, unknown>;
+    // Idempotent no-op: a PATCH with no profile fields (e.g. an avatar-only
+    // save from an older client) succeeds with the unchanged profile instead
+    // of a confusing "no valid fields" error.
+    const hasProfileFields = ['display_name', 'country', 'german_level'].some(
+      (k) => body[k] !== undefined && body[k] !== null && body[k] !== ''
+    );
+    if (!hasProfileFields) {
+      const current = await getProfile(session.sub);
+      if (!current) {
+        res.status(404).json({ error: 'الحساب غير موجود.' });
+        return;
+      }
+      res.json({ ok: true, profile: current, noop: true });
+      return;
+    }
+    const validation = validateProfilePatch(body, { allowUsername: false });
     if (!validation.ok) {
       res.status(400).json({ error: validation.error });
       return;

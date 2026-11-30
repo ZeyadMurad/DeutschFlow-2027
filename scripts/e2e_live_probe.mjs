@@ -169,6 +169,57 @@ try {
   });
   record('authenticated: learning/state → 200', stateRes.status === 200, `status=${stateRes.status}`);
 
+  // profile editing: display_name PATCH + avatar upload + avatar readback
+  const patchRes = await fetch(BASE + '/api/account/profile', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ display_name: 'E2E Demo Name' }),
+  });
+  const patchBody = await patchRes.json().catch(() => null);
+  record(
+    'profile: PATCH display_name → 200 + applied',
+    patchRes.status === 200 && patchBody?.profile?.display_name === 'E2E Demo Name',
+    `display_name=${patchBody?.profile?.display_name || '—'}`
+  );
+
+  const noopRes = await fetch(BASE + '/api/account/profile', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({}),
+  });
+  record(
+    'profile: empty PATCH → 200 no-op (no confusing error)',
+    noopRes.status === 200,
+    `status=${noopRes.status}`
+  );
+
+  const TINY_PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const avRes = await fetch(BASE + '/api/account/avatar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ data: TINY_PNG, mime: 'image/png' }),
+  });
+  record('avatar: POST upload → ok', avRes.status === 200, `status=${avRes.status}`);
+
+  const meAv = await fetch(BASE + '/api/account/me', {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+  const meAvBody = await meAv.json().catch(() => null);
+  record(
+    'avatar: /me shows has_avatar=true (panel renders the picture)',
+    meAv.status === 200 && meAvBody?.profile?.has_avatar === true,
+    `has_avatar=${meAvBody?.profile?.has_avatar}`
+  );
+
+  const avUrl = BASE + `/api/account/avatar/${meAvBody?.profile?.user_id || ''}`;
+  const avGet = await fetch(avUrl, { headers: { Accept: 'image/png' } });
+  record(
+    'avatar: GET serves the stored image',
+    avGet.status === 200 && (avGet.headers.get('content-type') || '').startsWith('image/'),
+    `status=${avGet.status} type=${avGet.headers.get('content-type') || '—'}`
+  );
+
   const del = await fetch(BASE + '/api/account/delete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },

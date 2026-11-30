@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   Medal,
+  Pencil,
   Sparkles,
   Trash2,
   X,
@@ -33,13 +34,15 @@ const TEXT = {
     passkey: 'بصمة الجهاز (Passkey)',
     google: 'حساب Google',
     linkGoogle: 'ربط حساب Google',
-    edit: 'تعديل',
-    save: 'حفظ',
+    edit: 'تعديل البروفايل',
+    save: 'حفظ التعديلات',
+    cancel: 'إلغاء',
     saved: 'تم الحفظ ✓',
     displayName: 'الاسم المعروض',
     country: 'الدولة',
     level: 'المستوى',
     avatar: 'تغيير الصورة',
+    avatarHint: 'اضغط الصورة لاختيار صورة أيقونة جديدة (JPG / PNG / WEBP — تُصغَّر تلقائياً)',
     logout: 'تسجيل الخروج',
     logoutHint: 'الخروج لا يحذف سجل تعلّمك — يمكنك العودة من أي جهاز.',
     dangerZone: 'منطقة الخطر',
@@ -65,13 +68,15 @@ const TEXT = {
     passkey: 'Geräte-Passkey',
     google: 'Google-Konto',
     linkGoogle: 'Google verknüpfen',
-    edit: 'Ändern',
-    save: 'Speichern',
+    edit: 'Profil bearbeiten',
+    save: 'Änderungen speichern',
+    cancel: 'Abbrechen',
     saved: 'Gespeichert ✓',
     displayName: 'Anzeigename',
     country: 'Land',
     level: 'Niveau',
     avatar: 'Bild ändern',
+    avatarHint: 'Tippe aufs Bild für ein neues Profilbild (JPG / PNG / WEBP — wird automatisch verkleinert)',
     logout: 'Abmelden',
     logoutHint: 'Abmelden löscht deinen Lernverlauf nicht.',
     dangerZone: 'Gefahrenzone',
@@ -97,13 +102,15 @@ const TEXT = {
     passkey: 'Device passkey',
     google: 'Google account',
     linkGoogle: 'Link Google account',
-    edit: 'Edit',
-    save: 'Save',
+    edit: 'Edit profile',
+    save: 'Save changes',
+    cancel: 'Cancel',
     saved: 'Saved ✓',
     displayName: 'Display name',
     country: 'Country',
     level: 'Level',
     avatar: 'Change picture',
+    avatarHint: 'Tap the picture to pick a new icon image (JPG / PNG / WEBP — auto-resized)',
     logout: 'Sign out',
     logoutHint: 'Signing out never deletes your learning history.',
     dangerZone: 'Danger zone',
@@ -135,6 +142,8 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
   const [savedFlag, setSavedFlag] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [avatarBust, setAvatarBust] = useState(0);
+  const [pendingAvatar, setPendingAvatar] = useState<string | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [confirmText, setConfirmText] = useState('');
   const [confirmUsername, setConfirmUsername] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -167,6 +176,7 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
       setConfirmText('');
       setConfirmUsername('');
       setEditing(false);
+      setPendingAvatar(null);
       setError(null);
       setDeletedNote(null);
     }
@@ -174,22 +184,43 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
 
   if (!open || !session) return null;
 
+  const resizeToDataUrl = async (file: File): Promise<string> => {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL('image/jpeg', 0.82);
+  };
+
+  // Quick change from view mode: saves immediately. Avatar-only — with the
+  // AuthContext guard this never hits PATCH /profile, so no "no valid fields".
   const handleAvatar = async (file: File | undefined) => {
     if (!file) return;
+    setAvatarBusy(true);
+    setError(null);
     try {
-      const bitmap = await createImageBitmap(file);
-      const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const dataUrl = await resizeToDataUrl(file);
       await updateProfile({ avatarDataUrl: dataUrl });
       setAvatarBust(Date.now());
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر حفظ الصورة.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  // Edit mode: pick only — kept as a live preview, uploaded on save.
+  const handlePickAvatar = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    try {
+      setPendingAvatar(await resizeToDataUrl(file));
+    } catch {
+      setError('تعذر قراءة الصورة. جرّب صيغة JPG أو PNG.');
     }
   };
 
@@ -197,11 +228,20 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
     setSaving(true);
     setError(null);
     try {
-      await updateProfile({
-        display_name: displayName.trim() || undefined,
-        country: country || undefined,
-        german_level: (level || undefined) as string | undefined,
-      });
+      const prev = me?.profile;
+      const patch: { display_name?: string; country?: string; german_level?: string; avatarDataUrl?: string } = {};
+      if (displayName.trim() && displayName.trim() !== (prev?.display_name || '')) patch.display_name = displayName.trim();
+      if (country && country !== (prev?.country || '')) patch.country = country;
+      if (level && level !== (prev?.german_level || '')) patch.german_level = level;
+      if (pendingAvatar) patch.avatarDataUrl = pendingAvatar;
+      if (Object.keys(patch).length === 0) {
+        // Nothing changed — close quietly instead of a confusing error.
+        setEditing(false);
+        return;
+      }
+      await updateProfile(patch);
+      if (patch.avatarDataUrl) setAvatarBust(Date.now());
+      setPendingAvatar(null);
       setSavedFlag(true);
       setEditing(false);
       setTimeout(() => setSavedFlag(false), 2500);
@@ -211,6 +251,15 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
     } finally {
       setSaving(false);
     }
+  };
+
+  const cancelEdit = () => {
+    setEditing(false);
+    setPendingAvatar(null);
+    setError(null);
+    setDisplayName(me?.profile.display_name || '');
+    setCountry(me?.profile.country || '');
+    setLevel((me?.profile.german_level as CEFRLevel) || '');
   };
 
   const handleDelete = async () => {
@@ -269,37 +318,53 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
           {profile && (
             <>
               <div className="flex items-center gap-4">
-                {profile.has_avatar ? (
-                  <img
-                    src={avatarUrl(profile.user_id, avatarBust)}
-                    alt=""
-                    className="w-16 h-16 rounded-2xl object-cover border-2 border-[#E8C35A]"
-                  />
-                ) : (
-                  <span className="w-16 h-16 rounded-2xl bg-[#0E4F47]/10 dark:bg-white/10 flex items-center justify-center text-xl font-extrabold text-[#0E4F47] dark:text-[#3EF2DF]">
-                    {(profile.display_name || profile.username).slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-extrabold text-[#093D38] dark:text-white truncate flex items-center gap-1.5">
-                    {profile.display_name}
-                    {profile.profile_complete && <BadgeCheck className="w-4 h-4 text-[#E8C35A]" />}
-                  </p>
-                  <p className="text-[11px] text-[#52615D] dark:text-[#A4C8C1] truncate" dir="ltr">@{profile.username}</p>
+                <div className="relative shrink-0">
+                  {pendingAvatar || profile.has_avatar ? (
+                    <img
+                      src={pendingAvatar || avatarUrl(profile.user_id, avatarBust)}
+                      alt=""
+                      className={`w-16 h-16 rounded-2xl object-cover border-2 ${pendingAvatar ? 'border-[#3EF2DF] ring-2 ring-[#3EF2DF]/40' : 'border-[#E8C35A]'}`}
+                    />
+                  ) : (
+                    <span className="w-16 h-16 rounded-2xl bg-[#0E4F47]/10 dark:bg-white/10 flex items-center justify-center text-xl font-extrabold text-[#0E4F47] dark:text-[#3EF2DF]">
+                      {(profile.display_name || profile.username).slice(0, 2).toUpperCase()}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="mt-1 text-[10px] font-bold text-[#0E4F47] dark:text-[#3EF2DF] underline underline-offset-2 inline-flex items-center gap-1"
+                    title={t.avatar}
+                    aria-label={t.avatar}
+                    className="absolute -bottom-1.5 -end-1.5 w-7 h-7 rounded-full bg-[#E8C35A] border-2 border-white dark:border-[#05201D] flex items-center justify-center shadow-md hover:scale-110 transition-transform cursor-pointer"
                   >
-                    <ImagePlus className="w-3 h-3" /> {t.avatar}
+                    {avatarBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 text-[#3A2E05] animate-spin" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-[#3A2E05]" />
+                    )}
                   </button>
                   <input
                     ref={fileInputRef}
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
                     className="hidden"
-                    onChange={(e) => void handleAvatar(e.target.files?.[0])}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (editing) void handlePickAvatar(f);
+                      else void handleAvatar(f);
+                    }}
                   />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-extrabold text-[#093D38] dark:text-white truncate flex items-center gap-1.5">
+                    {profile.display_name}
+                    {profile.profile_complete && <BadgeCheck className="w-4 h-4 text-[#E8C35A]" />}
+                  </p>
+                  <p className="text-[11px] text-[#52615D] dark:text-[#A4C8C1] truncate" dir="ltr">@{profile.username}</p>
+                  {editing && pendingAvatar && (
+                    <p className="mt-1 text-[10px] font-bold text-[#0E4F47] dark:text-[#3EF2DF]">{t.avatar} ✓</p>
+                  )}
                 </div>
               </div>
 
@@ -327,15 +392,24 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
                   {!editing && (
                     <button
                       type="button"
-                      onClick={() => setEditing(true)}
-                      className="text-[11px] font-bold text-[#0E4F47] dark:text-[#3EF2DF] underline underline-offset-2"
+                      onClick={() => {
+                        setDisplayName(profile.display_name || '');
+                        setCountry(profile.country || '');
+                        setLevel((profile.german_level as CEFRLevel) || '');
+                        setEditing(true);
+                        setError(null);
+                      }}
+                      className="text-[11px] font-extrabold rounded-lg border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/40 px-2.5 py-1.5 text-[#6E4F12] dark:text-[#FBE8A6] hover:border-[#C8962E] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      {t.edit}
+                      <Pencil className="w-3 h-3" /> {t.edit}
                     </button>
                   )}
                 </div>
                 {editing ? (
                   <div className="space-y-2">
+                    <p className="text-[10px] leading-relaxed text-[#52615D] dark:text-[#A4C8C1]">
+                      {t.avatarHint}
+                    </p>
                     <input
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
@@ -363,14 +437,23 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
                         ))}
                       </select>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveProfile()}
-                      disabled={saving}
-                      className="w-full rounded-lg bg-[#0E4F47] text-white py-2 text-xs font-extrabold disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
-                    >
-                      {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} {t.save}
-                    </button>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveProfile()}
+                        disabled={saving}
+                        className="flex-1 rounded-lg bg-[#0E4F47] text-white py-2 text-xs font-extrabold disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                      >
+                        {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />} {t.save}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelEdit}
+                        className="rounded-lg border border-[#0D4A42]/15 dark:border-white/15 px-3 py-2 text-xs font-bold text-[#52615D] dark:text-[#A4C8C1] hover:bg-[#0E4F47]/8 dark:hover:bg-white/8 cursor-pointer"
+                      >
+                        {t.cancel}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
