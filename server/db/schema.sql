@@ -391,7 +391,7 @@ BEGIN
     'learner_progress','vocabulary_items','learning_history','exam_results',
     'learning_achievements','activity_rewards','daily_activity','user_favorites',
     'user_preferences','learning_jobs',
-    'roleplay_sessions','friendships','friend_requests','social_points_events',
+    'roleplay_sessions','friendships','social_points_events',
     'social_prefs','notification_prefs','push_subscriptions'
   ] LOOP
     EXECUTE format('DROP POLICY IF EXISTS rls_owner_all ON %I', t);
@@ -409,6 +409,17 @@ BEGIN
     EXECUTE 'CREATE POLICY rls_owner_all ON user_profiles FOR ALL TO authenticated USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid())';
   ELSE
     EXECUTE 'CREATE POLICY rls_owner_all ON user_profiles FOR ALL TO authenticated USING (false) WITH CHECK (false)';
+  END IF;
+
+  -- friend_requests has NO user_id column: its ownership model is
+  -- requester/addressee, so it gets a dedicated policy (both parties and
+  -- the server role see the rows; everyone else is denied).
+  EXECUTE 'DROP POLICY IF EXISTS rls_owner_all ON friend_requests';
+  EXECUTE 'DROP POLICY IF EXISTS rls_party_visible ON friend_requests';
+  IF has_auth_uid THEN
+    EXECUTE 'CREATE POLICY rls_party_visible ON friend_requests FOR ALL TO authenticated USING (requester_id = auth.uid() OR addressee_id = auth.uid()) WITH CHECK (requester_id = auth.uid() OR addressee_id = auth.uid())';
+  ELSE
+    EXECUTE 'CREATE POLICY rls_party_visible ON friend_requests FOR ALL TO authenticated USING (false) WITH CHECK (false)';
   END IF;
 END
 $$;
