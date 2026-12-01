@@ -49,7 +49,10 @@ const L = {
     fontSize: 'حجم النص',
     translateToggle: 'عرض الترجمة تحت الجمل',
     wordHint: 'انقر أي كلمة ألمانية للتحليل السياقي الكامل',
-    sentenceHint: 'أو انقر رمز التحليل بجانب الجملة لتفكيكها قواعدياً',
+    sentenceHint: 'أو استخدم أزرار الجملة: استماع للنطق، ترجمة كاملة، تحليل قواعدي',
+    listenSentence: 'استمع للجملة كاملة (النطق)',
+    translateSentence: 'ترجم الجملة كاملة بالعربية',
+    hideTranslation: 'إخفاء الترجمة',
     wordPanelTitle: 'الكلمة في سياقها',
     looking: 'يبحث…',
     meaning: 'المعنى في هذا السياق',
@@ -97,7 +100,10 @@ const L = {
     fontSize: 'Schriftgröße',
     translateToggle: 'Übersetzung unter den Sätzen',
     wordHint: 'Klicke ein Wort für die kontextuelle Analyse',
-    sentenceHint: 'oder klick das Analyse-Symbol neben einem Satz',
+    sentenceHint: 'oder nutze die Satztasten: Anhören, ganz übersetzen, analysieren',
+    listenSentence: 'Ganzen Satz anhören (Aussprache)',
+    translateSentence: 'Ganzen Satz ins Arabische übersetzen',
+    hideTranslation: 'Übersetzung ausblenden',
     wordPanelTitle: 'Das Wort im Kontext',
     looking: 'Suche…',
     meaning: 'Bedeutung im Kontext',
@@ -144,7 +150,10 @@ const L = {
     fontSize: 'Text size',
     translateToggle: 'Show translation under sentences',
     wordHint: 'Click any German word for full contextual analysis',
-    sentenceHint: 'or click the analysis icon next to a sentence',
+    sentenceHint: 'or use the sentence buttons: listen, full translation, analysis',
+    listenSentence: 'Listen to the full sentence (pronunciation)',
+    translateSentence: 'Translate the full sentence to Arabic',
+    hideTranslation: 'Hide translation',
     wordPanelTitle: 'The word in context',
     looking: 'Looking up…',
     meaning: 'Meaning in this context',
@@ -207,6 +216,8 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
   const [doc, setDoc] = useState<{ title: string; body: string; source: string } | null>(null);
   const [fontSizeStep, setFontSizeStep] = useState(1); // 0..3 → sm..xl
   const [showTranslations, setShowTranslations] = useState(false);
+  /** Sentences the student explicitly translated via the per-sentence button. */
+  const [translatedIdx, setTranslatedIdx] = useState<Set<number>>(new Set());
   const [sentences, setSentences] = useState<DisplaySentence[]>([]);
 
   const [lookup, setLookup] = useState<DictionaryLookupResult | null>(null);
@@ -274,6 +285,7 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
     setLookup(null);
     setAnalysis(null);
     setSessionMined([]);
+    setTranslatedIdx(new Set());
     void logLearningActivity({ type: 'reading', durationSeconds: 30, skill: 'reading', sourceTitle: source });
   };
 
@@ -383,6 +395,21 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
     }
   };
 
+  /** Per-sentence full translation toggle — prefetches into the cache so the
+   * translation appears as soon as the state flips (one tap = one request). */
+  const toggleSentenceTranslation = (idx: number, sentenceText: string) => {
+    setTranslatedIdx((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) {
+        next.delete(idx);
+      } else {
+        next.add(idx);
+        void translateSentenceOnDemand(sentenceText);
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-4">
       <div className="df-card rounded-3xl p-4 sm:p-5">
@@ -486,6 +513,8 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
               const tokens = sent.text.split(/(\s+)/);
               const hasAnalysisBtn = sent.text.length > 12;
               const cachedTr = sentenceTranslationCache.current.get(sent.text);
+              const sentenceTranslated = translatedIdx.has(sIdx) || showTranslations;
+              const sentenceBtn = `rounded-lg border p-1.5 transition-colors cursor-pointer shrink-0`;
               return (
                 <div key={sIdx} className="group flex items-start gap-1.5">
                   <div className="flex-1 min-w-0">
@@ -506,19 +535,41 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
                         )
                       )}
                     </p>
-                    {showTranslations && cachedTr && <p className="text-[11px] text-[#D85A40] dark:text-[#FF957E] mt-0.5" dir="rtl">{cachedTr}</p>}
-                    {showTranslations && !cachedTr && <SentenceTranslationLoader sentence={sent.text} loader={translateSentenceOnDemand} lang={lang} />}
+                    {sentenceTranslated && cachedTr && <p className="text-[11px] text-[#D85A40] dark:text-[#FF957E] mt-0.5 leading-relaxed" dir="rtl">{cachedTr}</p>}
+                    {sentenceTranslated && !cachedTr && <SentenceTranslationLoader sentence={sent.text} loader={translateSentenceOnDemand} lang={lang} />}
                   </div>
-                  {hasAnalysisBtn && (
+                  {/* Visible per-sentence action cluster: listen · full translation · analysis */}
+                  <div className="flex items-start gap-1 mt-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => void analyzeSentence(sent.text)}
-                      title={t.grammarExpl}
-                      className={`mt-1 rounded-lg border p-1.5 transition-colors cursor-pointer shrink-0 ${analysisSentence === sent.text ? 'border-[#E8C35A] bg-[#E8C35A]/20' : 'border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-[#52615D] dark:text-[#9EC5BE] opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+                      onClick={() => speak(sent.text)}
+                      title={t.listenSentence}
+                      aria-label={t.listenSentence}
+                      className={`${sentenceBtn} border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-[#0E4B4B] dark:text-[#7FF9EB] hover:bg-[#0E4F47]/10 dark:hover:bg-[#3EF2DF]/12`}
                     >
-                      <Search className="w-3.5 h-3.5" />
+                      <Volume2 className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => toggleSentenceTranslation(sIdx, sent.text)}
+                      title={translatedIdx.has(sIdx) ? t.hideTranslation : t.translateSentence}
+                      aria-label={translatedIdx.has(sIdx) ? t.hideTranslation : t.translateSentence}
+                      className={`${sentenceBtn} ${translatedIdx.has(sIdx) ? 'border-[#E8C35A] bg-[#E8C35A]/20 text-[#6E4F12] dark:text-[#FBE8A6]' : 'border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-[#52615D] dark:text-[#9EC5BE] hover:bg-[#C8962E]/12'}`}
+                    >
+                      <Languages className="w-3.5 h-3.5" />
+                    </button>
+                    {hasAnalysisBtn && (
+                      <button
+                        type="button"
+                        onClick={() => void analyzeSentence(sent.text)}
+                        title={t.grammarExpl}
+                        aria-label={t.grammarExpl}
+                        className={`${sentenceBtn} ${analysisSentence === sent.text ? 'border-[#E8C35A] bg-[#E8C35A]/20 text-[#6E4F12] dark:text-[#FBE8A6]' : 'border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-[#52615D] dark:text-[#9EC5BE] hover:bg-[#0E4F47]/10 dark:hover:bg-[#3EF2DF]/12'}`}
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

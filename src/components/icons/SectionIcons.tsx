@@ -541,32 +541,84 @@ export const BrandCrestSvg: React.FC<IconProps> = ({ className = 'w-9 h-9' }) =>
 );
 
 
+// Phase 2 section icons — same premium orb treatment as FlowJourneySvgIcon:
+// teal radial orb background, gold gradient ring, ground shadow, bright
+// foreground glyphs. Unique gradient ids per icon.
 const DictionarySvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
-  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="8" y="6" width="32" height="36" rx="5" />
-    <path d="M16 6v36" />
-    <path d="M24 16h8M24 22h8M24 28h5" />
-    <circle cx="18.5" cy="18" r="1.4" fill="currentColor" stroke="none" />
-    <circle cx="18.5" cy="24" r="1.4" fill="currentColor" stroke="none" />
-    <circle cx="18.5" cy="30" r="1.4" fill="currentColor" stroke="none" />
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <linearGradient id="df-dict-gold" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFF0B8" />
+        <stop offset="50%" stopColor="#E8C35A" />
+        <stop offset="100%" stopColor="#B8821D" />
+      </linearGradient>
+      <linearGradient id="df-dict-orb" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#3EF2DF" />
+        <stop offset="55%" stopColor="#127A6E" />
+        <stop offset="100%" stopColor="#052622" />
+      </linearGradient>
+    </defs>
+    <ellipse cx="32" cy="56" rx="19" ry="3.2" fill="#04221E" fillOpacity="0.22" />
+    <circle cx="32" cy="31" r="21" fill="url(#df-dict-orb)" stroke="url(#df-dict-gold)" strokeWidth="2.2" />
+    {/* open dictionary */}
+    <path d="M17 23c5-2.6 10-2.6 13 0v21c-3-2.6-8-2.6-13 0V23Z" fill="#0A3B35" stroke="#FFE99E" strokeWidth="2.6" strokeLinejoin="round" />
+    <path d="M47 23c-5-2.6-10-2.6-13 0v21c3-2.6 8-2.6 13 0V23Z" fill="#0A3B35" stroke="#FFE99E" strokeWidth="2.6" strokeLinejoin="round" />
+    <path d="M30 23v21" stroke="#FFE99E" strokeWidth="2.2" strokeLinecap="round" />
+    <path d="M20.5 28.5h5.5M20.5 33h5.5M38 28.5h5.5M38 33h5.5" stroke="#7FF9EB" strokeWidth="1.7" strokeLinecap="round" />
+    {/* gold bookmark ribbon */}
+    <path d="M40.5 10.5v8.5l3-2.6 3 2.6v-8.5" fill="#FF7C62" stroke="#FFF2CC" strokeWidth="1.3" strokeLinejoin="round" />
   </svg>
 );
 
 const MiningSvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
-  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M12 34h24" />
-    <path d="M8 40h32" />
-    <path d="M18 26c0-8 3-14 6-20 3 6 6 12 6 20" />
-    <path d="M18 26h12" />
-    <circle cx="24" cy="14" r="2.2" fill="currentColor" stroke="none" />
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <linearGradient id="df-min-gold" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFF0B8" />
+        <stop offset="50%" stopColor="#E8C35A" />
+        <stop offset="100%" stopColor="#B8821D" />
+      </linearGradient>
+      <linearGradient id="df-min-orb" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#3EF2DF" />
+        <stop offset="55%" stopColor="#127A6E" />
+        <stop offset="100%" stopColor="#052622" />
+      </linearGradient>
+    </defs>
+    <ellipse cx="32" cy="56" rx="19" ry="3.2" fill="#04221E" fillOpacity="0.22" />
+    <circle cx="32" cy="31" r="21" fill="url(#df-min-orb)" stroke="url(#df-min-gold)" strokeWidth="2.2" />
+    {/* pickaxe handle */}
+    <path d="M19.5 44.5L38.5 25.5" stroke="#FFE99E" strokeWidth="3.4" strokeLinecap="round" />
+    {/* pickaxe head */}
+    <path d="M27.5 14.5c7 .8 13.2 5 16.5 11.6-3.4-1.6-8.4-2.2-12.6-.2 1-4.2-.9-8.4-3.9-11.4Z" fill="#7FF9EB" stroke="#127A6E" strokeWidth="1.6" strokeLinejoin="round" />
+    {/* mined gem */}
+    <path d="M25.5 43.5l4.2-6.3h8.6l4.2 6.3-8.5 9.6-8.5-9.6Z" fill="#FF9F8A" stroke="#FFF2CC" strokeWidth="1.8" strokeLinejoin="round" />
+    <path d="M29.7 37.2l2.3 6.3M38.3 37.2l-2.3 6.3M25.5 43.5h17" stroke="#FFF2CC" strokeWidth="1.2" strokeLinejoin="round" />
   </svg>
 );
 
 const IntelligenceSvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
-  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M24 6c6 0 11 4.6 11 10.4 0 3.4-1.6 6.3-4.2 8.3l1.2 6.3h-16l1.2-6.3c-2.6-2-4.2-4.9-4.2-8.3C13 10.6 18 6 24 6Z" />
-    <path d="M19 34v4M29 34v4M24 34v5" />
-    <path d="M20 18l3 3 5-6" />
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <linearGradient id="df-int-gold" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFF0B8" />
+        <stop offset="50%" stopColor="#E8C35A" />
+        <stop offset="100%" stopColor="#B8821D" />
+      </linearGradient>
+      <linearGradient id="df-int-orb" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#3EF2DF" />
+        <stop offset="55%" stopColor="#127A6E" />
+        <stop offset="100%" stopColor="#052622" />
+      </linearGradient>
+    </defs>
+    <ellipse cx="32" cy="56" rx="19" ry="3.2" fill="#04221E" fillOpacity="0.22" />
+    <circle cx="32" cy="31" r="21" fill="url(#df-int-orb)" stroke="url(#df-int-gold)" strokeWidth="2.2" />
+    {/* learning bulb */}
+    <path d="M32 13.5c7.2 0 12.6 5.1 12.6 11.9 0 4.1-2.3 7.5-5.8 9.6l.9 5.3H23.9l.9-5.3c-3.5-2.1-5.8-5.5-5.8-9.6C19 18.6 24.4 13.5 32 13.5Z" fill="#0A3B35" stroke="#FFE99E" strokeWidth="2.6" strokeLinejoin="round" />
+    <path d="M27 44v4.2M37 44v4.2M32 45v3.8" stroke="#7FF9EB" strokeWidth="2.4" strokeLinecap="round" />
+    {/* mastery check */}
+    <path d="M27.5 27.5l3.2 3.2 6.2-7.4" stroke="#FF7C62" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    {/* adaptive spark */}
+    <path d="M44 15.5l1.3 2.7 2.7 1.3-2.7 1.3-1.3 2.7-1.3-2.7-2.7-1.3 2.7-1.3 1.3-2.7Z" fill="#FFF0B8" />
   </svg>
 );
 
