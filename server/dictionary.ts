@@ -940,9 +940,37 @@ async function fetchWithTimeout(url: string, ms: number): Promise<Response> {
 }
 
 async function googleTranslateFree(text: string, target: 'ar' | 'en'): Promise<string | null> {
+  const encoded = encodeURIComponent(text.slice(0, 900));
+  // 1) clients5 dict-chrome-ex — the semi-official Chrome dictionary endpoint;
+  //    unlike translate_a/single (gtx) it is NOT blocked from cloud IPs.
   try {
-    const url =
-      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=${target}&dt=t&dj=1&q=${encodeURIComponent(text.slice(0, 900))}`;
+    const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=de&tl=${target}&q=${encoded}`;
+    const res = await fetchWithTimeout(url, 9000);
+    if (res.ok) {
+      const data = (await res.json()) as unknown;
+      let out = '';
+      if (Array.isArray(data)) {
+        if (typeof data[0] === 'string') {
+          out = data.filter((x): x is string => typeof x === 'string').join(' ');
+        } else if (Array.isArray(data[0]) && typeof (data[0] as unknown[])[0] === 'string') {
+          out = (data as unknown[])
+            .map((seg) => (Array.isArray(seg) ? String(seg[0]) : ''))
+            .filter(Boolean)
+            .join(' ');
+        }
+      } else if (data && typeof data === 'object') {
+        const sentences = (data as { sentences?: Array<{ trans?: string }> }).sentences;
+        out = (sentences || []).map((s) => s.trans || '').join('').trim();
+      }
+      const clean = out.trim();
+      if (clean) return clean;
+    }
+  } catch {
+    /* fall through to next provider */
+  }
+  // 2) translate_a/single gtx (dj=1) — works from residential IPs only.
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=${target}&dt=t&dj=1&q=${encoded}`;
     const res = await fetchWithTimeout(url, 9000);
     if (!res.ok) return null;
     const data = (await res.json()) as { sentences?: Array<{ trans?: string }> };
