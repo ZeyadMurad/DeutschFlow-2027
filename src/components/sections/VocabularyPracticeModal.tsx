@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, RotateCcw, Sparkles, Volume2, X } from 'lucide-react';
 import { useUserData } from '../../context/UserDataContext';
+import { ExplainMyAnswerPanel, type ExplainMyAnswerPayload } from '../explain/ExplainMyAnswerPanel';
+import { MessagesSquare } from 'lucide-react';
 import type { UILanguage, UserMistake, VocabItem, VocabReviewRating } from '../../types/media';
 
 export type PracticeExerciseMode =
@@ -45,6 +47,7 @@ export const VocabularyPracticeModal: React.FC<VocabularyPracticeModalProps> = (
   const [flipped, setFlipped] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [selectedOpt, setSelectedOpt] = useState<string | null>(null);
+  const [explainPayload, setExplainPayload] = useState<ExplainMyAnswerPayload | null>(null);
   const [typedAnswer, setTypedAnswer] = useState('');
   const [score, setScore] = useState(0);
   const [mistakes, setMistakes] = useState<Array<Omit<UserMistake, 'id' | 'count' | 'lastSeenAt'>>>([]);
@@ -63,7 +66,7 @@ export const VocabularyPracticeModal: React.FC<VocabularyPracticeModalProps> = (
       return words.filter((w) => Boolean(w.plural && w.plural.trim().length > 1));
     }
     if (mode === 'fill_missing_word' || mode === 'complete_sentence') {
-      return words.filter((w) => w.sentence && w.sentence.toLowerCase().includes(w.word.toLowerCase()));
+      return words.filter((w) => w.sentence && w.word.trim().toLowerCase() !== w.sentence.trim().toLowerCase() && w.sentence.toLowerCase().includes(w.word.toLowerCase()));
     }
     return words;
   }, [mode, words]);
@@ -491,6 +494,24 @@ export const VocabularyPracticeModal: React.FC<VocabularyPracticeModalProps> = (
                       <span>
                         الإجابة الصحيحة: <strong className="font-german" dir="ltr">{current.word}</strong>
                       </span>
+                      {selectedOpt.trim().toLowerCase() !== current.word.trim().toLowerCase() && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExplainPayload({
+                              promptDe: `${current.word} — أكمل الكلمة الصحيحة في الجملة`,
+                              contextDe: current.sentence,
+                              correctAnswer: current.word,
+                              userAnswer: selectedOpt,
+                              cefrLevel: current.cefrLevel,
+                              sectionHint: 'vocab_practice_typed',
+                            })
+                          }
+                          className="rounded-lg border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-2.5 py-1.5 text-[10px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessagesSquare className="w-3 h-3" /> اشرح إجابتي
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -538,19 +559,39 @@ export const VocabularyPracticeModal: React.FC<VocabularyPracticeModalProps> = (
                       );
                     })}
                   </div>
-                  {selectedOpt && (
-                    <div className="flex justify-end">
+                  {selectedOpt && (() => {
+                    const expected =
+                      mode === 'de_to_ar'
+                        ? current.translation
+                        : mode === 'select_article'
+                        ? (current.article || '').toLowerCase()
+                        : mode === 'select_plural'
+                        ? current.plural || ''
+                        : current.word;
+                    const isWrong = selectedOpt.trim().toLowerCase() !== expected.trim().toLowerCase();
+                    return (
+                  <div className="flex justify-between items-center">
+                    {isWrong && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExplainPayload({
+                              promptDe: current.sentence ? `${current.sentence} (${current.word})` : current.word,
+                              contextDe: current.sentence,
+                              correctAnswer: expected,
+                              userAnswer: selectedOpt,
+                              cefrLevel: current.cefrLevel,
+                              sectionHint: mode === 'select_article' ? 'select_article' : mode === 'select_plural' ? 'select_plural' : 'vocab_practice',
+                            })
+                          }
+                          className="rounded-lg border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-2.5 py-1.5 text-[10px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessagesSquare className="w-3 h-3" /> اشرح إجابتي
+                        </button>
+                    )}
                       <button
                         type="button"
                         onClick={() => {
-                          const expected =
-                            mode === 'de_to_ar'
-                              ? current.translation
-                              : mode === 'select_article'
-                              ? (current.article || '').toLowerCase()
-                              : mode === 'select_plural'
-                              ? current.plural || ''
-                              : current.word;
                           void advance(selectedOpt.trim().toLowerCase() === expected.trim().toLowerCase());
                         }}
                         className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#E8C35A] to-[#C8962E] text-[#041B18] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
@@ -559,13 +600,17 @@ export const VocabularyPracticeModal: React.FC<VocabularyPracticeModalProps> = (
                         <span>التالي</span>
                       </button>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               )}
             </div>
           ) : null}
         </div>
       </div>
+      {explainPayload && (
+        <ExplainMyAnswerPanel payload={explainPayload} lang={lang} onClose={() => setExplainPayload(null)} />
+      )}
     </div>
   );
 };

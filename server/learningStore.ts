@@ -1464,6 +1464,31 @@ export function updateProfilePreferences(
     timezone?: string;
     vocabCollectionUpdate?: { vocabId: string; collections: string[]; note?: string };
     deleteVocabId?: string;
+    // Phase 2 — full vocabulary edit from the Smart Dictionary workspace.
+    vocabEdit?: {
+      vocabId: string;
+      patch: Partial<{
+        word: string;
+        translation: string;
+        translationEn: string;
+        article: string;
+        plural: string;
+        sentence: string;
+        note: string;
+        phonetic: string;
+        wordCategory: string;
+        cefrLevel: string;
+        partOfSpeech: string;
+        lemma: string;
+      }>;
+      /** Phase 2 — preserve multiple mined contexts on one entry. */
+      addContextSentence?: {
+        text: string;
+        translationAr?: string;
+        sourceTitle?: string;
+        sourceUrl?: string;
+      };
+    };
   }
 ): LearnerProfileState {
   const profile = getOrCreateProfile(profileId, patch.timezone);
@@ -1483,6 +1508,41 @@ export function updateProfilePreferences(
       if (typeof patch.vocabCollectionUpdate.note === 'string') {
         v.note = patch.vocabCollectionUpdate.note;
       }
+      v.updatedAt = new Date().toISOString();
+    }
+  }
+  if (patch.vocabEdit) {
+    const v = profile.vocabulary.find((x) => x.id === patch.vocabEdit!.vocabId);
+    if (v) {
+      const ctx = patch.vocabEdit.addContextSentence;
+      if (ctx && ctx.text.trim()) {
+        const contexts = v.contextSentences || [];
+        const norm = ctx.text.trim().toLowerCase();
+        if (!contexts.some((c) => c.text.trim().toLowerCase() === norm) && v.sentence.trim().toLowerCase() !== norm) {
+          contexts.push({
+            id: `ctx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            text: ctx.text.trim(),
+            translationAr: ctx.translationAr?.trim() || undefined,
+            sourceTitle: ctx.sourceTitle?.trim() || undefined,
+            sourceUrl: ctx.sourceUrl?.trim() || undefined,
+            addedAt: new Date().toISOString(),
+          });
+          v.contextSentences = contexts.slice(-12); // cap 12 contexts per word
+        }
+      }
+      const p = patch.vocabEdit.patch || {};
+      if (typeof p.word === 'string' && p.word.trim()) v.word = p.word.trim();
+      if (typeof p.translation === 'string' && p.translation.trim()) v.translation = p.translation.trim();
+      if (typeof p.translationEn === 'string') v.translationEn = p.translationEn.trim() || undefined;
+      if (typeof p.article === 'string') v.article = p.article.trim() || undefined;
+      if (typeof p.plural === 'string') v.plural = p.plural.trim() || undefined;
+      if (typeof p.sentence === 'string') v.sentence = p.sentence.trim();
+      if (typeof p.note === 'string') v.note = p.note.trim() || undefined;
+      if (typeof p.phonetic === 'string') v.phonetic = p.phonetic.trim() || undefined;
+      if (typeof p.wordCategory === 'string') v.wordCategory = p.wordCategory as VocabItem['wordCategory'];
+      if (typeof p.cefrLevel === 'string') v.cefrLevel = p.cefrLevel as VocabItem['cefrLevel'];
+      if (typeof p.partOfSpeech === 'string') v.partOfSpeech = p.partOfSpeech.trim() || undefined;
+      if (typeof p.lemma === 'string') v.lemma = p.lemma.trim() || undefined;
       v.updatedAt = new Date().toISOString();
     }
   }

@@ -17,6 +17,7 @@ import {
   verifyAdminToken,
 } from './server/admin.js';
 import { lookupGermanDictionary } from './server/dictionary.js';
+import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js';
 import { createAccountRouter } from './server/accountRoutes.js';
 import { bootstrapDatabase } from './server/db/migrate.js';
 import { isDatabaseConfigured } from './server/db/pool.js';
@@ -1505,6 +1506,29 @@ async function startServer() {
       timezone?: string;
       vocabCollectionUpdate?: { vocabId: string; collections: string[]; note?: string };
       deleteVocabId?: string;
+      vocabEdit?: {
+        vocabId: string;
+        patch: Partial<{
+          word: string;
+          translation: string;
+          translationEn: string;
+          article: string;
+          plural: string;
+          sentence: string;
+          note: string;
+          phonetic: string;
+          wordCategory: string;
+          cefrLevel: string;
+          partOfSpeech: string;
+          lemma: string;
+        }>;
+        addContextSentence?: {
+          text: string;
+          translationAr?: string;
+          sourceTitle?: string;
+          sourceUrl?: string;
+        };
+      };
     };
     const profile = updateProfilePreferences(profileId, body);
     const weekly = buildWeeklyReport(profile);
@@ -1848,6 +1872,43 @@ async function startServer() {
       return;
     }
     res.json({ analysis: result.analysis });
+  });
+
+  // Phase 2 — Explain My Answer: contextual AI diagnosis of an incorrect
+  // answer, with deterministic rule fallback and adaptive language level.
+  app.post('/api/learning-engine/explain-answer', async (req, res) => {
+    const rateKey = getValidatedProfileId(req) || req.ip || 'anon';
+    const body = (req.body || {}) as {
+      promptDe?: string;
+      contextDe?: string;
+      correctAnswer?: string;
+      userAnswer?: string;
+      cefrLevel?: string;
+      languagePref?: string;
+      sectionHint?: string;
+    };
+    if (!body.promptDe || !body.correctAnswer || !body.userAnswer) {
+      res.status(400).json({ error: 'MISSING_FIELDS' });
+      return;
+    }
+    try {
+      const result = await explainAnswer(
+        {
+          promptDe: String(body.promptDe).slice(0, 800),
+          contextDe: body.contextDe ? String(body.contextDe).slice(0, 1200) : undefined,
+          correctAnswer: String(body.correctAnswer).slice(0, 300),
+          userAnswer: String(body.userAnswer).slice(0, 300),
+          cefrLevel: body.cefrLevel ? String(body.cefrLevel) : undefined,
+          languagePref: (body.languagePref as 'auto' | 'ar_first' | 'balanced' | 'de_first' | undefined) || 'auto',
+          sectionHint: body.sectionHint ? String(body.sectionHint) : undefined,
+        },
+        rateKey
+      );
+      res.json({ result, mistakeCategory: topicToMistakeCategory(result.grammarTopic) });
+    } catch (err) {
+      const status = (err as { status?: number }).status || 502;
+      res.status(status).json({ error: (err as Error).message || 'EXPLAIN_FAILED' });
+    }
   });
 
   app.post('/api/learning-engine/evaluate-writing', async (req, res) => {

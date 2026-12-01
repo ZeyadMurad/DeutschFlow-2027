@@ -40,6 +40,10 @@ import { DocumentariesSection } from './components/sections/DocumentariesSection
 import { PodcastsSection } from './components/sections/PodcastsSection';
 import { MoviesSection } from './components/sections/MoviesSection';
 import { LearningSection } from './components/sections/LearningSection';
+import { SmartDictionaryWorkspace } from './components/dictionary/SmartDictionaryWorkspace';
+import { SentenceMiningWorkspace } from './components/mining/SentenceMiningWorkspace';
+import { LearningIntelligenceDashboard } from './components/intelligence/LearningIntelligenceDashboard';
+import { SectionShell } from './components/sections/SectionShell';
 import { TopicHubSection } from './components/sections/TopicHubSection';
 import { FavoritesSection } from './components/sections/FavoritesSection';
 import { LibrarySection, type LibraryTab } from './components/sections/LibrarySection';
@@ -57,6 +61,9 @@ import type { AppSectionId, NewsArticle, UILanguage, YouTubeVideo } from './type
 const VALID_SECTIONS = new Set<AppSectionId>([
   'home',
   'flow-journey',
+  'dictionary',
+  'mining',
+  'intelligence',
   'radio',
   'news',
   'newspapers',
@@ -560,6 +567,18 @@ const DeutschFlowWorkspace: React.FC = () => {
               })}
             </div>
           </div>
+        ) : activeSection === 'intelligence' ? (
+          <SectionShell sectionId="intelligence" lang={lang} onBack={() => navigateTo('home')}>
+            <LearningIntelligenceDashboard lang={lang} onNavigate={(sec) => navigateTo(sec)} />
+          </SectionShell>
+        ) : activeSection === 'dictionary' ? (
+          <SectionShell sectionId="dictionary" lang={lang} onBack={() => navigateTo('home')}>
+            <SmartDictionaryWorkspace lang={lang} onBack={() => navigateTo('home')} onGoMining={() => navigateTo('mining')} />
+          </SectionShell>
+        ) : activeSection === 'mining' ? (
+          <SectionShell sectionId="mining" lang={lang} onBack={() => navigateTo('home')}>
+            <SentenceMiningWorkspace lang={lang} />
+          </SectionShell>
         ) : activeSection === 'flow-journey' ? (
           <FlowJourneyHub
             lang={lang}

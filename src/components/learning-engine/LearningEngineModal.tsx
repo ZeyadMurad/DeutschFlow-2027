@@ -19,7 +19,9 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { MessagesSquare } from 'lucide-react';
 import { usePreferences } from '../../context/PreferencesContext';
+import { ExplainMyAnswerPanel, type ExplainMyAnswerPayload } from '../explain/ExplainMyAnswerPanel';
 import { useUserData } from '../../context/UserDataContext';
 import {
   analyzeSentenceViaEngine,
@@ -167,6 +169,7 @@ export const LearningEngineModal: React.FC = () => {
 
   // Interactive Grammar / Comprehension / Final Quiz answers
   const [grammarAnswers, setGrammarAnswers] = useState<Record<number, number>>({});
+  const [explainPayload, setExplainPayload] = useState<ExplainMyAnswerPayload | null>(null);
   const [readingAnswers, setReadingAnswers] = useState<Record<string, string>>({});
   const [readingShortRevealed, setReadingShortRevealed] = useState<Record<string, boolean>>({});
   const [listeningAnswers, setListeningAnswers] = useState<Record<string, string>>({});
@@ -1305,6 +1308,24 @@ export const LearningEngineModal: React.FC = () => {
                                 );
                               })}
                             </div>
+                            {selectedIdx !== undefined && selectedIdx !== g.practiceQuestion.correctIndex && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExplainPayload({
+                                    promptDe: g.practiceQuestion.prompt,
+                                    contextDe: g.examples?.[0]?.de || g.explanationAr,
+                                    correctAnswer: g.practiceQuestion.options[g.practiceQuestion.correctIndex],
+                                    userAnswer: g.practiceQuestion.options[selectedIdx],
+                                    cefrLevel: lesson?.overview?.cefrLevel,
+                                    sectionHint: 'grammar',
+                                  })
+                                }
+                                className="w-full rounded-xl border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-3 py-2 text-[11px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] hover:border-[#C8962E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <MessagesSquare className="w-3.5 h-3.5" /> اشرح إجابتي — لماذا هذا الخطأ؟
+                              </button>
+                            )}
                             {selectedIdx !== undefined && (
                               <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
                                 {g.practiceQuestion.explanationAr}
@@ -1612,6 +1633,24 @@ export const LearningEngineModal: React.FC = () => {
                                 );
                               })}
                             </div>
+                            {chosen && chosen !== q.correctAnswer && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExplainPayload({
+                                  promptDe: q.questionDe || q.explanationAr || 'Lesen/Horen',
+                                  contextDe: q.questionAr,
+                                  correctAnswer: q.correctAnswer,
+                                  userAnswer: chosen,
+                                  cefrLevel: lesson?.overview?.cefrLevel,
+                                  sectionHint: 'comprehension',
+                                })
+                              }
+                              className="w-full mt-2 rounded-xl border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-3 py-2 text-[11px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] hover:border-[#C8962E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <MessagesSquare className="w-3.5 h-3.5" /> اشرح إجابتي — لماذا هذا الخطأ؟
+                            </button>
+                            )}
                             {chosen && <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>}
                           </>
                         )}
@@ -1774,6 +1813,24 @@ export const LearningEngineModal: React.FC = () => {
                             );
                           })}
                         </div>
+                        {chosen && chosen !== q.correctAnswer && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExplainPayload({
+                                promptDe: q.questionDe || q.explanationAr || 'Lesen/Horen',
+                                contextDe: q.questionAr,
+                                correctAnswer: q.correctAnswer,
+                                userAnswer: chosen,
+                                cefrLevel: lesson?.overview?.cefrLevel,
+                                sectionHint: 'listening',
+                              })
+                            }
+                            className="w-full mt-2 rounded-xl border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-3 py-2 text-[11px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] hover:border-[#C8962E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <MessagesSquare className="w-3.5 h-3.5" /> اشرح إجابتي — لماذا هذا الخطأ؟
+                          </button>
+                        )}
                         {chosen && <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>}
                       </div>
                     );
@@ -2063,6 +2120,24 @@ export const LearningEngineModal: React.FC = () => {
                                 ? 'إجابة صحيحة'
                                 : `الإجابة الصحيحة: ${outcome.expectedLabel}`}
                             </p>
+                            {!outcome.correct && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExplainPayload({
+                                    promptDe: q.promptDe,
+                                    contextDe: q.promptAr,
+                                    correctAnswer: outcome.expectedLabel,
+                                    userAnswer: outcome.userLabel,
+                                    cefrLevel: lesson?.overview?.cefrLevel,
+                                    sectionHint: 'final_quiz',
+                                  })
+                                }
+                                className="w-full rounded-xl border-2 border-[#E8C35A]/60 bg-[#FFF9E8]/70 dark:bg-[#3A2E05]/35 px-3 py-2 text-[11px] font-extrabold text-[#6E4F12] dark:text-[#FBE8A6] hover:border-[#C8962E] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <MessagesSquare className="w-3.5 h-3.5" /> اشرح إجابتي — لماذا هذا الخطأ؟
+                              </button>
+                            )}
                             <p className="text-[#52615D] dark:text-[#9EC5BE]">{q.explanationAr}</p>
                           </div>
                         )}
@@ -2113,6 +2188,9 @@ export const LearningEngineModal: React.FC = () => {
           ) : null}
         </div>
       </div>
+      {explainPayload && (
+        <ExplainMyAnswerPanel payload={explainPayload} lang={lang} onClose={() => setExplainPayload(null)} />
+      )}
     </div>
   );
 };

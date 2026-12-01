@@ -5,6 +5,9 @@ export type UITheme = 'dark' | 'light';
 export type AppSectionId =
   | 'home'
   | 'flow-journey'
+  | 'dictionary'
+  | 'mining'
+  | 'intelligence'
   | 'radio'
   | 'news'
   | 'newspapers'
@@ -260,10 +263,20 @@ export interface VocabAdjectiveForms {
   superlative?: string;
 }
 
+export interface VocabContextSentence {
+  id: string;
+  text: string;
+  translationAr?: string;
+  sourceTitle?: string;
+  sourceUrl?: string;
+  addedAt: string;
+}
+
 export interface VocabItem {
   id: string;
   word: string;
   translation: string;
+  contextSentences?: VocabContextSentence[];
   translationEn?: string;
   sentence: string;
   sentenceTranslationAr?: string;
@@ -459,7 +472,21 @@ export interface UserAchievement {
 
 export interface UserMistake {
   id: string;
-  category: 'article' | 'plural' | 'grammar' | 'vocabulary' | 'comprehension' | 'spelling';
+  category:
+    | 'article'
+    | 'plural'
+    | 'grammar'
+    | 'vocabulary'
+    | 'comprehension'
+    | 'spelling'
+    | 'dativ'
+    | 'akkusativ'
+    | 'adjective_declension'
+    | 'verb_conjugation'
+    | 'word_order'
+    | 'prepositions'
+    | 'tenses'
+    | 'sentence_construction';
   promptDe: string;
   expected: string;
   userAnswer: string;
@@ -467,6 +494,8 @@ export interface UserMistake {
   cefrLevel?: CEFRLevel;
   count: number;
   lastSeenAt: string;
+  /** Machine tag from the Explain-My-Answer engine (e.g. 'helfen_dative'). */
+  errorTag?: string;
 }
 
 export interface WeeklyReportRecommendation {

@@ -540,6 +540,36 @@ export const BrandCrestSvg: React.FC<IconProps> = ({ className = 'w-9 h-9' }) =>
   />
 );
 
+
+const DictionarySvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
+  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="8" y="6" width="32" height="36" rx="5" />
+    <path d="M16 6v36" />
+    <path d="M24 16h8M24 22h8M24 28h5" />
+    <circle cx="18.5" cy="18" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="24" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="30" r="1.4" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const MiningSvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
+  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 34h24" />
+    <path d="M8 40h32" />
+    <path d="M18 26c0-8 3-14 6-20 3 6 6 12 6 20" />
+    <path d="M18 26h12" />
+    <circle cx="24" cy="14" r="2.2" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const IntelligenceSvgIcon = ({ className = 'w-11 h-11' }: { className?: string }) => (
+  <svg viewBox="0 0 48 48" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M24 6c6 0 11 4.6 11 10.4 0 3.4-1.6 6.3-4.2 8.3l1.2 6.3h-16l1.2-6.3c-2.6-2-4.2-4.9-4.2-8.3C13 10.6 18 6 24 6Z" />
+    <path d="M19 34v4M29 34v4M24 34v5" />
+    <path d="M20 18l3 3 5-6" />
+  </svg>
+);
+
 export function renderSectionSvgIcon(id: Exclude<AppSectionId, 'home'>, className = 'w-11 h-11'): React.ReactNode {
   switch (id) {
     case 'radio':
@@ -570,6 +600,12 @@ export function renderSectionSvgIcon(id: Exclude<AppSectionId, 'home'>, classNam
       return <FavoritesSvgIcon className={className} />;
     case 'library':
       return <LibrarySvgIcon className={className} />;
+    case 'dictionary':
+      return <DictionarySvgIcon className={className} />;
+    case 'mining':
+      return <MiningSvgIcon className={className} />;
+    case 'intelligence':
+      return <IntelligenceSvgIcon className={className} />;
     case 'flow-journey':
       return <FlowJourneySvgIcon className={className} />;
     case 'settings':

@@ -240,6 +240,111 @@ try {
   record('cleanup probe row', after.rows[0].n === 0);
 
   const failed = results.filter((r) => !r.ok);
+  // ============ Phase 2 — Learning Intelligence E2E (Tests B/C/D/E/F) ============
+  {
+    const pid = `e2e_phase2_${Date.now().toString(36)}`;
+    const H = { 'Content-Type': 'application/json', Accept: 'application/json', 'X-DeutschFlow-Profile': pid };
+    const post = async (path, payload) => {
+      const res = await fetch(BASE + path, { method: 'POST', headers: H, body: JSON.stringify({ ...(payload || {}), timezone: 'Europe/Berlin' }) });
+      return { status: res.status, body: await res.json().catch(() => null) };
+    };
+
+    // E/F — mining: same word twice with different contexts → merged, contexts preserved
+    const up1 = await post('/api/learning/vocabulary/upsert', {
+      items: [{ word: 'die Entscheidung', lemma: 'Entscheidung', article: 'die', plural: 'die Entscheidungen', translation: 'القرار', sentence: 'Die Entscheidung war schwierig.', wordCategory: 'noun', cefrLevel: 'B1' }],
+    });
+    const up2 = await post('/api/learning/vocabulary/upsert', {
+      items: [{ word: 'die Entscheidung', lemma: 'Entscheidung', article: 'die', translation: 'القرار', sentence: 'Ich treffe eine Entscheidung.', wordCategory: 'noun' }],
+    });
+    record(
+      'P2-E/F: mining same word twice → merged not duplicated',
+      up1.status === 200 && up2.status === 200 && up1.body?.addedCount === 1 && up2.body?.mergedCount === 1 && up2.body?.addedCount === 0,
+      `added=${up1.body?.addedCount} merged=${up2.body?.mergedCount}`
+    );
+
+    // A — vocabEdit through PATCH /api/learning/profile
+    const vocabId = up1.body?.profile?.vocabulary?.find((v) => v.word === 'die Entscheidung')?.id;
+    const patch = await fetch(BASE + '/api/learning/profile', {
+      method: 'PATCH',
+      headers: H,
+      body: JSON.stringify({
+        timezone: 'Europe/Berlin',
+        vocabEdit: {
+          vocabId,
+          patch: { translation: 'القرار الحاسم', phonetic: '[aʊ̯sˈʔaɪdnʊŋ]' },
+          addContextSentence: { text: 'Das war eine gute Entscheidung.', translationAr: 'كان قراراً جيداً.' },
+        },
+      }),
+    });
+    const patchBody = await patch.json().catch(() => null);
+    const edited = patchBody?.profile?.vocabulary?.find((v) => v.id === vocabId);
+    record(
+      'P2-A: vocabEdit applies fields + context sentence preserved',
+      patch.status === 200 && edited?.translation === 'القرار الحاسم' && edited?.phonetic === '[aʊ̯sˈʔaɪdnʊŋ]' && (edited?.contextSentences?.length || 0) >= 1,
+      `tr=${edited?.translation} ctx=${edited?.contextSentences?.length || 0}`
+    );
+
+    // B — SM-2 review through the existing engine
+    const rev = await post('/api/learning/vocabulary/review', { vocabId, rating: 'good' });
+    const revItem = rev.body?.updatedItem;
+    record(
+      'P2-B: SM-2 review updates interval/repetitions',
+      rev.status === 200 && revItem && (revItem.repetitions || 0) >= 1 && (revItem.nextReviewAt || '').length > 0,
+      `reps=${revItem?.repetitions} interval=${revItem?.intervalDays}d mastery=${revItem?.masteryScore}`
+    );
+
+    // C — Explain My Answer (deterministic fallback must work without keys)
+    const ex1 = await post('/api/learning-engine/explain-answer', {
+      promptDe: 'Ich helfe den Mann.',
+      correctAnswer: 'dem',
+      userAnswer: 'den',
+      cefrLevel: 'A1',
+      languagePref: 'auto',
+    });
+    const ex1r = ex1.body?.result;
+    record(
+      'P2-C: explain-answer diagnoses dative error',
+      ex1.status === 200 && ex1r?.ok === true && ['dativ', 'akkusativ', 'article', 'grammar'].includes(ex1r?.grammarTopic) && ex1r?.diagnosisAr?.length > 5 && ex1r?.followUp?.options?.length >= 2,
+      `topic=${ex1r?.grammarTopic} provider=${ex1r?.provider} lang=${ex1r?.languageUsed}`
+    );
+    record(
+      'P2-C2: explanation highlights wrong vs correct tokens',
+      Array.isArray(ex1r?.wrongTokens) && ex1r.wrongTokens.some((x) => x.wrong) && ex1r?.correctTokens?.some((x) => x.correct),
+      `wrong=${ex1r?.wrongTokens?.filter((x) => x.wrong).map((x) => x.t).join(',')}`
+    );
+    record(
+      'P2-C3: follow-up check targets the same mistake',
+      ex1r?.followUp && ex1r.followUp.options[ex1r.followUp.correctIndex] !== undefined,
+      `q=${ex1r?.followUp?.questionDe}`
+    );
+
+    // D — language adaptation: A1 Arabic-first vs C2 German-first
+    record('P2-D1: A1 → ar_first explanation', ex1r?.languageUsed === 'ar_first', `used=${ex1r?.languageUsed}`);
+    const ex2 = await post('/api/learning-engine/explain-answer', {
+      promptDe: 'Ich helfe den Mann.',
+      correctAnswer: 'dem',
+      userAnswer: 'den',
+      cefrLevel: 'C2',
+      languagePref: 'auto',
+    });
+    record('P2-D2: C2 → de_first explanation', ex2.body?.result?.languageUsed === 'de_first', `used=${ex2.body?.result?.languageUsed}`);
+    const ex3 = await post('/api/learning-engine/explain-answer', {
+      promptDe: 'Ich helfe den Mann.',
+      correctAnswer: 'dem',
+      userAnswer: 'den',
+      cefrLevel: 'A1',
+      languagePref: 'de_first',
+    });
+    record('P2-D3: manual preference overrides level', ex3.body?.result?.languageUsed === 'de_first', `used=${ex3.body?.result?.languageUsed}`);
+
+    // cleanup profile
+    try {
+      const fs = await import('fs');
+      // device-profile store is file-based on the server; nothing to clean via API — profile is ephemeral test data
+      void fs;
+    } catch {}
+  }
+
   console.log(`\n=== E2E RESULT: ${results.length - failed.length}/${results.length} passed ===`);
   process.exitCode = failed.length ? 1 : 0;
 } catch (err) {

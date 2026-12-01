@@ -106,6 +106,16 @@ interface UserDataContextValue {
   ) => Promise<{ addedCount: number; mergedCount: number }>;
   reviewVocabWord: (vocabId: string, rating: VocabReviewRating) => Promise<void>;
   updateVocabCollections: (vocabId: string, collections: string[], note?: string) => Promise<void>;
+  /** Phase 2 — full entry edit from the Smart Dictionary workspace. */
+  editVocabEntry: (
+    vocabId: string,
+    patch: Partial<Pick<VocabItem, 'word' | 'translation' | 'translationEn' | 'article' | 'plural' | 'sentence' | 'note' | 'phonetic' | 'wordCategory' | 'cefrLevel' | 'partOfSpeech' | 'lemma'>>
+  ) => Promise<void>;
+  /** Phase 2 — preserve a mined context sentence on an existing entry. */
+  addVocabContextSentence: (
+    vocabId: string,
+    params: { text: string; translationAr?: string; sourceTitle?: string; sourceUrl?: string }
+  ) => Promise<void>;
   updateVocabNote: (id: string, note: string) => void;
   removeVocab: (id: string) => void;
   logLearningActivity: (payload: {
@@ -497,20 +507,56 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         adjectiveForms: params.adjectiveForms,
         collections: params.collections,
       };
-      const normWord = entry.word.toLowerCase();
-      const normSent = entry.sentence.toLowerCase();
+      const normWord = entry.word.trim().toLowerCase();
+      const normSent = entry.sentence.trim().toLowerCase();
+      const normLemma = (entry.lemma || '').trim().toLowerCase();
       updateAndPersist((prev) => {
-        const existingIdx = prev.vocabulary.findIndex(
-          (v) =>
-            v.word.trim().toLowerCase() === normWord &&
-            v.sentence.trim().toLowerCase() === normSent
-        );
+        // Phase 2 §6.6 — one entry per word: reuse the existing record when
+        // the same word (or same lemma + category) is encountered again, keep
+        // the new contextual sentence and preserve previous contexts.
+        const existingIdx = prev.vocabulary.findIndex((v) => {
+          const w = v.word.trim().toLowerCase();
+          if (w === normWord) return true;
+          const lm = (v.lemma || '').trim().toLowerCase();
+          if (normLemma && lm && lm === normLemma && (v.wordCategory || 'other') === (entry.wordCategory || 'other')) return true;
+          return false;
+        });
         if (existingIdx >= 0) {
           const updated = [...prev.vocabulary];
           const prevItem = updated[existingIdx];
+          // Preserve the original sentence when the entry already has one;
+          // append the new context into contextSentences (deduped).
+          const contexts = [...(prevItem.contextSentences || [])];
+          const pushContext = (text: string, translationAr?: string, sourceTitle?: string, sourceUrl?: string) => {
+            const norm = text.trim().toLowerCase();
+            if (!text.trim()) return;
+            if (contexts.some((c) => c.text.trim().toLowerCase() === norm)) return;
+            if (prevItem.sentence.trim().toLowerCase() === norm) return;
+            contexts.push({
+              id: `ctx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              text: text.trim(),
+              translationAr: translationAr || undefined,
+              sourceTitle: sourceTitle || undefined,
+              sourceUrl: sourceUrl || undefined,
+              addedAt: new Date().toISOString(),
+            });
+          };
+          // A differing new sentence is preserved as an additional context
+          // (an empty primary slot is filled by the sentence assignment below).
+          if (prevItem.sentence.trim() && normSent !== prevItem.sentence.trim().toLowerCase()) {
+            pushContext(entry.sentence, entry.sentenceTranslationAr, entry.sourceTitle, entry.sourceUrl);
+          }
+          const sources = [...(prevItem.sources || [])];
+          if (entry.sourceTitle && !sources.some((x) => x.title === entry.sourceTitle)) {
+            sources.push({ title: entry.sourceTitle, url: entry.sourceUrl, type: entry.wordCategory, addedAt: new Date().toISOString() });
+          }
           updated[existingIdx] = {
             ...prevItem,
-            translation: entry.translation || prevItem.translation,
+            translation: prevItem.translation && prevItem.translation !== '—' ? prevItem.translation : entry.translation,
+            sentence: prevItem.sentence.trim() ? prevItem.sentence : entry.sentence,
+            sentenceTranslationAr: prevItem.sentenceTranslationAr || entry.sentenceTranslationAr,
+            contextSentences: contexts.slice(-12),
+            sources: sources.slice(-8),
             note: entry.note || prevItem.note,
             lemma: entry.lemma || prevItem.lemma,
             partOfSpeech: entry.partOfSpeech || prevItem.partOfSpeech,
@@ -519,6 +565,10 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             wordCategory: entry.wordCategory || prevItem.wordCategory,
             cefrLevel: entry.cefrLevel || prevItem.cefrLevel,
             phonetic: entry.phonetic || prevItem.phonetic,
+            verbForms: prevItem.verbForms || entry.verbForms,
+            adjectiveForms: prevItem.adjectiveForms || entry.adjectiveForms,
+            collections: Array.from(new Set([...(prevItem.collections || []), ...(entry.collections || [])])),
+            updatedAt: new Date().toISOString(),
           };
           return { ...prev, vocabulary: updated };
         }
@@ -588,6 +638,68 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       applyServerPayload(res);
     },
     [applyServerPayload]
+  );
+
+  const editVocabEntry = useCallback(
+    async (
+      vocabId: string,
+      patch: Partial<Pick<VocabItem, 'word' | 'translation' | 'translationEn' | 'article' | 'plural' | 'sentence' | 'note' | 'phonetic' | 'wordCategory' | 'cefrLevel' | 'partOfSpeech' | 'lemma'>>
+    ) => {
+      updateAndPersist((prev) => ({
+        ...prev,
+        vocabulary: prev.vocabulary.map((v) =>
+          v.id === vocabId
+            ? {
+                ...v,
+                ...patch,
+                updatedAt: new Date().toISOString(),
+              }
+            : v
+        ),
+      }));
+      const res = await updateLearnerProfilePreferences({ vocabEdit: { vocabId, patch } });
+      applyServerPayload(res);
+    },
+    [updateAndPersist, applyServerPayload]
+  );
+
+  const addVocabContextSentence = useCallback(
+    async (vocabId: string, params: { text: string; translationAr?: string; sourceTitle?: string; sourceUrl?: string }) => {
+      if (!params.text.trim()) return;
+      // Optimistic local append (server is authoritative; applyServerPayload
+      // mirrors the merged result back).
+      updateAndPersist((prev) => ({
+        ...prev,
+        vocabulary: prev.vocabulary.map((v) => {
+          if (v.id !== vocabId) return v;
+          const norm = params.text.trim().toLowerCase();
+          const contexts = v.contextSentences || [];
+          if (contexts.some((c) => c.text.trim().toLowerCase() === norm) || v.sentence.trim().toLowerCase() === norm) return v;
+          return {
+            ...v,
+            contextSentences: [
+              ...contexts,
+              {
+                id: `ctx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                text: params.text.trim(),
+                translationAr: params.translationAr?.trim() || undefined,
+                sourceTitle: params.sourceTitle?.trim() || undefined,
+                sourceUrl: params.sourceUrl?.trim() || undefined,
+                addedAt: new Date().toISOString(),
+              },
+            ].slice(-12),
+            updatedAt: new Date().toISOString(),
+          };
+        }),
+      }));
+      try {
+        const res = await updateLearnerProfilePreferences({ vocabEdit: { vocabId, addContextSentence: params } });
+        applyServerPayload(res);
+      } catch {
+        // offline — the optimistic local copy survives until the next sync
+      }
+    },
+    [updateAndPersist, applyServerPayload]
   );
 
   const updateVocabNote = useCallback(
@@ -833,6 +945,8 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addRichVocabItems,
         reviewVocabWord,
         updateVocabCollections,
+        editVocabEntry,
+        addVocabContextSentence,
         updateVocabNote,
         removeVocab,
         logLearningActivity,

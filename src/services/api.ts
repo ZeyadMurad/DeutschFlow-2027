@@ -613,6 +613,27 @@ export async function updateLearnerProfilePreferences(patch: {
   cefrLevel?: CEFRLevel;
   vocabCollectionUpdate?: { vocabId: string; collections: string[]; note?: string };
   deleteVocabId?: string;
+  vocabEdit?: {
+    vocabId: string;
+    patch?: Partial<{
+      word: string;
+      translation: string;
+      translationEn: string;
+      article: string;
+      plural: string;
+      sentence: string;
+      note: string;
+      phonetic: string;
+      wordCategory: string;
+      cefrLevel: string;
+    }>;
+    addContextSentence?: {
+      text: string;
+      translationAr?: string;
+      sourceTitle?: string;
+      sourceUrl?: string;
+    };
+  };
 }): Promise<ProfilePayloadResponse> {
   const res = await fetch('/api/learning/profile', {
     method: 'PATCH',
