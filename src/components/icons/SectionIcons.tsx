@@ -622,6 +622,131 @@ const IntelligenceSvgIcon = ({ className = 'w-11 h-11' }: { className?: string }
   </svg>
 );
 
+/** Phase 3 — Live Radio Karaoke: microphone + soundwaves + gold tuning dial */
+export const RadioKaraokeSvgIcon: React.FC<IconProps> = ({ className = 'w-11 h-11' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="df-karaoke-aura" cx="50%" cy="50%" r="46%">
+        <stop offset="0%" stopColor="#E8C35A" stopOpacity="0.35" />
+        <stop offset="100%" stopColor="#093D38" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id="df-karaoke-mic" x1="24" y1="14" x2="42" y2="40" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#F7D774" />
+        <stop offset="55%" stopColor="#D4AF37" />
+        <stop offset="100%" stopColor="#8A6114" />
+      </linearGradient>
+    </defs>
+    <circle cx="32" cy="32" r="27" fill="url(#df-karaoke-aura)" />
+    <ellipse cx="32" cy="54" rx="20" ry="4" fill="#04221E" fillOpacity="0.22" />
+    {/* mic capsule */}
+    <rect x="25" y="10" width="14" height="22" rx="7" fill="url(#df-karaoke-mic)" stroke="#093D38" strokeWidth="1.4" />
+    <path d="M29 14c1.6 1.4 4.4 1.4 6 0M29 18c1.6 1.4 4.4 1.4 6 0M29 22c1.6 1.4 4.4 1.4 6 0" stroke="#8A6114" strokeWidth="1.3" strokeLinecap="round" />
+    {/* mic cage lines */}
+    <path d="M32 32v14" stroke="#0C4C45" strokeWidth="3" strokeLinecap="round" />
+    <path d="M26 50h12l-2.4-5h-7.2L26 50Z" fill="#0D4A42" stroke="#D4AF37" strokeWidth="1.3" />
+    {/* soundwaves */}
+    <path d="M47 20c2.6 3.4 2.6 8.6 0 12" stroke="#3EF2DF" strokeWidth="2.4" strokeLinecap="round" opacity="0.9" />
+    <path d="M51.5 16c4.4 6 4.4 15 0 21" stroke="#3EF2DF" strokeWidth="2.2" strokeLinecap="round" opacity="0.55" />
+    <path d="M17 22c-2.6 3.4-2.6 8.6 0 12" stroke="#80ECE0" strokeWidth="2.2" strokeLinecap="round" opacity="0.7" />
+    {/* karaoke note */}
+    <circle cx="45" cy="44" r="2.6" fill="#F16A4B" />
+    <path d="M47.4 43.6V32.5l6-1.8v9" stroke="#F16A4B" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="51.6" cy="42.4" r="2.4" fill="#F7957E" />
+  </svg>
+);
+
+/** Phase 3 — Real-Life Scenarios: immersive dialogue between two characters */
+export const RoleplaySvgIcon: React.FC<IconProps> = ({ className = 'w-11 h-11' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="df-roleplay-aura" cx="50%" cy="50%" r="48%">
+        <stop offset="0%" stopColor="#7FB4E0" stopOpacity="0.3" />
+        <stop offset="100%" stopColor="#093D38" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id="df-roleplay-b1" x1="10" y1="14" x2="36" y2="32" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#F7D774" />
+        <stop offset="100%" stopColor="#C8962E" />
+      </linearGradient>
+      <linearGradient id="df-roleplay-b2" x1="28" y1="28" x2="54" y2="46" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#2BD6C2" />
+        <stop offset="100%" stopColor="#0C4C45" />
+      </linearGradient>
+    </defs>
+    <circle cx="32" cy="32" r="27" fill="url(#df-roleplay-aura)" />
+    <ellipse cx="32" cy="54" rx="20" ry="4" fill="#04221E" fillOpacity="0.22" />
+    {/* character bubble 1 (AI) */}
+    <rect x="10" y="13" width="26" height="15" rx="7.5" fill="url(#df-roleplay-b1)" stroke="#093D38" strokeWidth="1.3" />
+    <path d="M18 28l-3 6 7.5-6" fill="url(#df-roleplay-b1)" stroke="#093D38" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M16.5 19.5h13M16.5 23h9" stroke="#6E4F12" strokeWidth="1.8" strokeLinecap="round" />
+    {/* character bubble 2 (learner) */}
+    <rect x="28" y="32" width="26" height="15" rx="7.5" fill="url(#df-roleplay-b2)" stroke="#093D38" strokeWidth="1.3" />
+    <path d="M46 47l3 6-7.5-6" fill="url(#df-roleplay-b2)" stroke="#093D38" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M34 38.5h13M34 42h9" stroke="#052622" strokeWidth="1.8" strokeLinecap="round" />
+    {/* spark of connection */}
+    <path d="M40 12.5l1.4 3 3 1.4-3 1.4-1.4 3-1.4-3-3-1.4 3-1.4 1.4-3Z" fill="#E8C35A" />
+  </svg>
+);
+
+/** Phase 3 — Leaderboard & Friends: podium with rising friends */
+export const SocialSvgIcon: React.FC<IconProps> = ({ className = 'w-11 h-11' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="df-social-aura" cx="50%" cy="50%" r="48%">
+        <stop offset="0%" stopColor="#E8C35A" stopOpacity="0.32" />
+        <stop offset="100%" stopColor="#093D38" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id="df-social-pod" x1="16" y1="40" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#1CA394" />
+        <stop offset="100%" stopColor="#052622" />
+      </linearGradient>
+    </defs>
+    <circle cx="32" cy="32" r="27" fill="url(#df-social-aura)" />
+    <ellipse cx="32" cy="54" rx="20" ry="4" fill="#04221E" fillOpacity="0.22" />
+    {/* podium */}
+    <rect x="12" y="36" width="12" height="14" rx="2.5" fill="url(#df-social-pod)" stroke="#D4AF37" strokeWidth="1.2" />
+    <rect x="26" y="30" width="12" height="20" rx="2.5" fill="url(#df-social-pod)" stroke="#D4AF37" strokeWidth="1.4" />
+    <rect x="40" y="40" width="12" height="10" rx="2.5" fill="url(#df-social-pod)" stroke="#D4AF37" strokeWidth="1.2" />
+    {/* winner */}
+    <circle cx="32" cy="20" r="5" fill="#F7D774" stroke="#093D38" strokeWidth="1.2" />
+    <path d="M32 25v5" stroke="#093D38" strokeWidth="1.6" />
+    <path d="M26 42.5h12" stroke="#7FF9EB" strokeWidth="1.6" strokeLinecap="round" />
+    {/* friends */}
+    <circle cx="18" cy="28.5" r="3.8" fill="#80ECE0" stroke="#093D38" strokeWidth="1.1" />
+    <circle cx="46" cy="33" r="3.8" fill="#F7957E" stroke="#093D38" strokeWidth="1.1" />
+    {/* crown */}
+    <path d="M28 14.5l4-3.5 4 3.5 1.5-1 0.5 3h-12l0.5-3 1.5 1Z" fill="#E8C35A" stroke="#093D38" strokeWidth="1" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Phase 3 — Smart notifications: bell with schedule glow */
+export const NotificationsSvgIcon: React.FC<IconProps> = ({ className = 'w-11 h-11' }) => (
+  <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
+    <defs>
+      <radialGradient id="df-notif-aura" cx="50%" cy="50%" r="48%">
+        <stop offset="0%" stopColor="#3EF2DF" stopOpacity="0.3" />
+        <stop offset="100%" stopColor="#093D38" stopOpacity="0" />
+      </radialGradient>
+      <linearGradient id="df-notif-bell" x1="20" y1="16" x2="44" y2="42" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#F7D774" />
+        <stop offset="60%" stopColor="#D4AF37" />
+        <stop offset="100%" stopColor="#8A6114" />
+      </linearGradient>
+    </defs>
+    <circle cx="32" cy="32" r="27" fill="url(#df-notif-aura)" />
+    <ellipse cx="32" cy="54" rx="20" ry="4" fill="#04221E" fillOpacity="0.22" />
+    {/* bell body */}
+    <path d="M32 14c-7 0-11 5.5-11 12v7c0 2-1.2 3.6-2.6 5h27.2c-1.4-1.4-2.6-3-2.6-5v-7c0-6.5-4-12-11-12Z" fill="url(#df-notif-bell)" stroke="#093D38" strokeWidth="1.5" strokeLinejoin="round" />
+    <circle cx="32" cy="12.5" r="2.6" fill="#E8C35A" stroke="#093D38" strokeWidth="1.1" />
+    {/* clapper */}
+    <path d="M28 41.5a4 4 0 0 0 8 0" stroke="#093D38" strokeWidth="1.6" strokeLinecap="round" fill="#D4AF37" />
+    {/* notification badge */}
+    <circle cx="45" cy="20" r="5.5" fill="#F16A4B" stroke="#093D38" strokeWidth="1.2" />
+    <path d="M45 17.8v4.4M42.8 20h4.4" stroke="#FFF3C4" strokeWidth="1.4" strokeLinecap="round" />
+    {/* schedule marks */}
+    <path d="M14 26l3.5-1.5M50 26l-3.5-1.5" stroke="#80ECE0" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
+  </svg>
+);
+
 export function renderSectionSvgIcon(id: Exclude<AppSectionId, 'home'>, className = 'w-11 h-11'): React.ReactNode {
   switch (id) {
     case 'radio':
@@ -660,6 +785,14 @@ export function renderSectionSvgIcon(id: Exclude<AppSectionId, 'home'>, classNam
       return <IntelligenceSvgIcon className={className} />;
     case 'flow-journey':
       return <FlowJourneySvgIcon className={className} />;
+    case 'radio-karaoke':
+      return <RadioKaraokeSvgIcon className={className} />;
+    case 'roleplay':
+      return <RoleplaySvgIcon className={className} />;
+    case 'social':
+      return <SocialSvgIcon className={className} />;
+    case 'notifications':
+      return <NotificationsSvgIcon className={className} />;
     case 'settings':
       return <SettingsSvgIcon className={className} />;
   }

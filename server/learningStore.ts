@@ -12,6 +12,7 @@ import type {
   LearningActivityType,
   LearningEngineErrorReport,
   LearningTelemetryStats,
+  NotificationPrefs,
   UserAchievement,
   UserMistake,
   VocabItem,
@@ -740,6 +741,19 @@ export function recordLearnerActivity(
     profile.totalVideosWatched += 1;
     profile.totalListeningSeconds += duration;
     if (duration >= 30) recordQualifyingActivityForStreak(profile, todayKey);
+  } else if (payload.type === 'roleplay') {
+    // Phase 3 — Real-Life Scenarios: fair XP with a daily cap so repeated
+    // short sessions cannot farm unlimited points (Brief §6.3).
+    const roleplayTx = awardXp(profile, {
+      actionKey: `roleplay_${todayKey}_${Math.floor(Date.now() / 60000)}`,
+      type: 'roleplay',
+      amount: Math.max(5, Math.min(30, Math.round(duration / 60))),
+      labelAr: payload.sourceTitle ? `سيناريو واقعي: ${payload.sourceTitle}` : 'تدريب محادثة واقعية',
+      labelEn: payload.sourceTitle ? `Real-life scenario: ${payload.sourceTitle}` : 'Real-life scenario practice',
+      dailyTypeCap: 60,
+    });
+    if (roleplayTx) xpAwarded.push(roleplayTx);
+    if (duration >= 60) recordQualifyingActivityForStreak(profile, todayKey);
   } else {
     recordQualifyingActivityForStreak(profile, todayKey);
   }
@@ -1489,6 +1503,15 @@ export function updateProfilePreferences(
         sourceUrl?: string;
       };
     };
+  /** Phase 3 — PWA notification preferences. */
+  notificationPrefs?: {
+    enabled?: boolean;
+    permissionState?: 'default' | 'granted' | 'denied';
+    categories?: Partial<NotificationPrefs['categories']>;
+    reminderTimes?: string[];
+    studyDays?: number[];
+    quietHours?: { from: string; to: string };
+  };
   }
 ): LearnerProfileState {
   const profile = getOrCreateProfile(profileId, patch.timezone);
@@ -1548,6 +1571,35 @@ export function updateProfilePreferences(
   }
   if (patch.deleteVocabId) {
     profile.vocabulary = profile.vocabulary.filter((x) => x.id !== patch.deleteVocabId);
+  }
+  // Phase 3 — PWA notification preferences (validated, merged over defaults).
+  if (patch.notificationPrefs) {
+    const np = patch.notificationPrefs;
+    const validTimes = /^\d{2}:\d{2}$/;
+    profile.notificationPrefs = {
+      enabled: Boolean(np.enabled),
+      permissionState:
+        np.permissionState === 'granted' || np.permissionState === 'denied' || np.permissionState === 'default'
+          ? np.permissionState
+          : undefined,
+      categories: {
+        learningReminders: np.categories?.learningReminders !== false,
+        vocabReviews: np.categories?.vocabReviews !== false,
+        progress: np.categories?.progress !== false,
+        social: np.categories?.social !== false,
+        scenarios: Boolean(np.categories?.scenarios),
+      },
+      reminderTimes: Array.isArray(np.reminderTimes)
+        ? np.reminderTimes.filter((t) => validTimes.test(t)).slice(0, 3)
+        : ['19:00'],
+      studyDays: Array.isArray(np.studyDays)
+        ? Array.from(new Set(np.studyDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort()
+        : [1, 2, 3, 4, 5],
+      quietHours:
+        np.quietHours && validTimes.test(np.quietHours.from) && validTimes.test(np.quietHours.to)
+          ? { from: np.quietHours.from, to: np.quietHours.to }
+          : undefined,
+    };
   }
   evaluateAchievements(profile);
   profile.updatedAt = new Date().toISOString();

@@ -29,10 +29,17 @@ import { PersistentAudioBar } from './components/players/PersistentAudioBar';
 import { YouTubeModalPlayer } from './components/players/YouTubeModalPlayer';
 import { ArticleReaderModal } from './components/readers/ArticleReaderModal';
 import { renderSectionSvgIcon } from './components/icons/SectionIcons';
+import { evaluateReminders, loadCachedPrefs } from './services/notifications';
+import { getBrowserTimezone } from './services/api';
 import { LandingPage } from './components/landing/LandingPage';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallButton';
 import { PWAUpdateBanner } from './components/pwa/PWAUpdateBanner';
+import { NotificationsPanel } from './components/notifications/NotificationsPanel';
 import { RadioSection } from './components/sections/RadioSection';
+import { RadioKaraokeSection } from './components/radio/RadioKaraokeSection';
+import { RoleplaySection } from './components/roleplay/RoleplaySection';
+import { SocialSection } from './components/social/SocialSection';
+import { VocabExportWorkspace } from './components/export/VocabExportWorkspace';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -65,6 +72,10 @@ const VALID_SECTIONS = new Set<AppSectionId>([
   'mining',
   'intelligence',
   'radio',
+  'radio-karaoke',
+  'roleplay',
+  'social',
+  'notifications',
   'news',
   'newspapers',
   'youtube',
@@ -118,6 +129,47 @@ const ModuleArtwork: React.FC<{
       />
     </div>
   );
+};
+
+// Phase 3 — live reminder scheduler: runs once a minute while the app is
+// open, evaluates the learner's notification preferences against real
+// learning data (due SM-2 reviews, daily goal, streak) and fires deduped
+// local reminders through the service worker. Server push is handled by
+// sw-notifications.js independently.
+const NotificationSchedulerHost: React.FC = () => {
+  const { learnerProfile, data } = useUserData();
+
+  React.useEffect(() => {
+    if (!learnerProfile) return;
+    const tick = () => {
+      const prefs = learnerProfile.notificationPrefs || loadCachedPrefs();
+      if (!prefs.enabled) return;
+      void evaluateReminders({
+        prefs,
+        timezone: learnerProfile.timezone || getBrowserTimezone(),
+        context: {
+          dueReviews: data.vocabulary.filter((v) => {
+            if (!v.nextReviewAt) return false;
+            return new Date(v.nextReviewAt).getTime() <= Date.now();
+          }).length,
+          dailyGoalMinutes: learnerProfile.dailyGoalMinutes,
+          completedMinutesToday: Math.round(
+            learnerProfile.activityEvents
+              .filter((ev) => ev.dateKey === new Date().toISOString().slice(0, 10))
+              .reduce((sum, ev) => sum + (ev.durationSeconds || 0), 0) / 60
+          ),
+          streak: learnerProfile.streak.currentStreak,
+          weeklyXp: learnerProfile.xpTransactions
+            .filter((tx) => Date.now() - new Date(tx.createdAt).getTime() < 7 * 86_400_000)
+            .reduce((sum, tx) => sum + tx.amount, 0),
+        },
+      });
+    };
+    const interval = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(interval);
+  }, [learnerProfile, data.vocabulary]);
+
+  return null;
 };
 
 const DeutschFlowWorkspace: React.FC = () => {
@@ -585,6 +637,29 @@ const DeutschFlowWorkspace: React.FC = () => {
             onBack={() => navigateTo('home')}
             onNavigate={(sec) => navigateTo(sec)}
           />
+        ) : activeSection === 'radio-karaoke' ? (
+          <RadioKaraokeSection
+            lang={lang}
+            onBack={() => navigateTo('home')}
+            onGoMining={() => navigateTo('mining')}
+          />
+        ) : activeSection === 'roleplay' ? (
+          <RoleplaySection
+            lang={lang}
+            onBack={() => navigateTo('home')}
+            onNavigate={(sec) => navigateTo(sec)}
+          />
+        ) : activeSection === 'social' ? (
+          <SocialSection lang={lang} onBack={() => navigateTo('home')} />
+        ) : activeSection === 'notifications' ? (
+          <SectionShell sectionId="notifications" lang={lang} onBack={() => navigateTo('home')}>
+            <div className="py-4">
+              <NotificationsPanel lang={lang} />
+              <div className="mt-5 max-w-3xl mx-auto">
+                <VocabExportWorkspace lang={lang} />
+              </div>
+            </div>
+          </SectionShell>
         ) : activeSection === 'radio' ? (
           <RadioSection lang={lang} onBack={() => navigateTo('home')} />
         ) : activeSection === 'news' ? (
@@ -816,6 +891,7 @@ const DeutschFlowWorkspace: React.FC = () => {
 
       <OfflineIndicator lang={lang} />
       <PersistentAudioBar hasBottomNav />
+      <NotificationSchedulerHost />
       {/* Unified account onboarding: username + country + German level wizard,
           shown once after sign-in when the canonical profile is incomplete. */}
       <OnboardingModal lang={lang} />

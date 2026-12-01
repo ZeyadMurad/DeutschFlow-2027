@@ -19,6 +19,9 @@ export const HOME_SECTION_ORDER: CoreSectionId[] = [
   'mining',
   'learning',
   'flow-journey',
+  'radio-karaoke',
+  'roleplay',
+  'social',
   'newspapers',
   'news',
   'radio',
@@ -34,7 +37,42 @@ export const HOME_SECTION_ORDER: CoreSectionId[] = [
   'library',
 ];
 
+// Phase 3 — immersive & social experiences (added after the Phase 2 core)
+const PHASE3_SECTIONS: SectionDefinition[] = [
+  {
+    id: 'radio-karaoke',
+    titleAr: 'الكاريوكي الإذاعي',
+    titleDe: 'Radio-Karaoke',
+    titleEn: 'Radio Karaoke',
+    subtitleAr: 'إذاعات حية مع نص منطوق متزامن لحظة بلحظة وتعلم تفاعلي',
+    subtitleDe: 'Live-Radio mit synchronisiertem Transkript zum Mitlesen',
+    subtitleEn: 'Live radio with a synchronized transcript to follow along',
+    accent: 'gold',
+  },
+  {
+    id: 'roleplay',
+    titleAr: 'سيناريوهات ألمانيا الواقعية',
+    titleDe: 'Real-Life Szenarien',
+    titleEn: 'Real-Life Scenarios',
+    subtitleAr: 'محادثات AI واقعية في Bürgeramt والمستشفى والسفارة والمقابلات',
+    subtitleDe: 'KI-Gespräche in Behörde, Krankenhaus, Botschaft & Vorstellung',
+    subtitleEn: 'AI conversations at the Bürgeramt, hospital, embassy & interviews',
+    accent: 'coral',
+  },
+  {
+    id: 'social',
+    titleAr: 'لوحة الترتيب والأصدقاء',
+    titleDe: 'Rangliste & Freunde',
+    titleEn: 'Leaderboard & Friends',
+    subtitleAr: 'منافسة ودية مبنية على نشاط تعلم حقيقي وخصوصية كاملة',
+    subtitleDe: 'Freundlicher Wettbewerb aus echter Lernaktivität',
+    subtitleEn: 'Friendly competition built on real learning activity',
+    accent: 'petrol',
+  },
+];
+
 export const MAIN_SECTIONS: SectionDefinition[] = [
+  ...PHASE3_SECTIONS,
   {
     id: 'radio',
     titleAr: 'الإذاعات الألمانية',

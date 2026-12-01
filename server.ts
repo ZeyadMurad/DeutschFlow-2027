@@ -28,6 +28,10 @@ const isSentenceLikeText = (t: string): boolean => {
 };
 import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js';
 import { createAccountRouter } from './server/accountRoutes.js';
+import { createRoleplayRouter } from './server/roleplayRoutes.js';
+import { createSocialRouter } from './server/socialRoutes.js';
+import { createRadioKaraokeRouter } from './server/radioKaraokeRoutes.js';
+import { createPushRouter } from './server/pushRoutes.js';
 import { bootstrapDatabase } from './server/db/migrate.js';
 import { isDatabaseConfigured } from './server/db/pool.js';
 import {
@@ -969,6 +973,13 @@ async function startServer() {
   // fallback so /api/* always resolves on the server.
   app.use(createAccountRouter());
 
+  // DeutschFlow Phase 3 — immersive & social experiences. Mounted before the
+  // SPA fallback so /api/* always resolves on the server.
+  app.use(createRoleplayRouter());
+  app.use(createSocialRouter());
+  app.use(createRadioKaraokeRouter());
+  app.use(createPushRouter());
+
   // Database bootstrapping: idempotent schema + one-time legacy import.
   // Never blocks or crashes startup — failures log and continue on JSON.
   if (isDatabaseConfigured()) {
@@ -1545,6 +1556,20 @@ async function startServer() {
           sourceTitle?: string;
           sourceUrl?: string;
         };
+      };
+      notificationPrefs?: {
+        enabled?: boolean;
+        permissionState?: 'default' | 'granted' | 'denied';
+        categories?: {
+          learningReminders?: boolean;
+          vocabReviews?: boolean;
+          progress?: boolean;
+          social?: boolean;
+          scenarios?: boolean;
+        };
+        reminderTimes?: string[];
+        studyDays?: number[];
+        quietHours?: { from: string; to: string };
       };
     };
     const profile = updateProfilePreferences(profileId, body);

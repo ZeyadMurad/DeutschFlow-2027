@@ -59,6 +59,8 @@ export default defineConfig(() => {
           globIgnores: ['assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
+          // Phase 3: Web Push + notification click handling (see the file)
+          importScripts: ['/sw-notifications.js'],
           runtimeCaching: [
             {
               urlPattern: /^\/api\/.*/i,

@@ -247,6 +247,91 @@ CREATE TABLE IF NOT EXISTS learning_jobs (
 CREATE INDEX IF NOT EXISTS idx_jobs_user ON learning_jobs(user_id, created_at DESC);
 
 -- ---------------------------------------------------------------------------
+-- Phase 3 — Roleplay sessions (real-life Germany scenarios)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS roleplay_sessions (
+  id          bigserial PRIMARY KEY,
+  user_id     uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  profile_id  text,
+  scenario_id text NOT NULL,
+  cefr_level  text,
+  status      text NOT NULL DEFAULT 'active',
+  turns       integer NOT NULL DEFAULT 0,
+  transcript  jsonb NOT NULL DEFAULT '[]'::jsonb,
+  feedback    jsonb,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_roleplay_user ON roleplay_sessions(user_id, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 — Friendships (mutual, accepted edges) and friend requests
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS friendships (
+  user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  friend_id  uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, friend_id)
+);
+
+CREATE TABLE IF NOT EXISTS friend_requests (
+  id           bigserial PRIMARY KEY,
+  requester_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  addressee_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status       text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected')),
+  message      text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (requester_id, addressee_id)
+);
+CREATE INDEX IF NOT EXISTS idx_frequest_addressee ON friend_requests(addressee_id, status);
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 — Fair scoring ledger. One row per real learning event; the UNIQUE
+-- event_key makes duplicate point rewards structurally impossible.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS social_points_events (
+  id         bigserial PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  event_key  text NOT NULL UNIQUE,
+  category   text NOT NULL,
+  points     integer NOT NULL,
+  occurred_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_social_points_user_time ON social_points_events(user_id, occurred_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 — Social privacy preferences (leaderboard visibility, etc.)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS social_prefs (
+  user_id    uuid PRIMARY KEY REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  prefs      jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 — Notification preferences (per canonical account)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS notification_prefs (
+  user_id    uuid PRIMARY KEY REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  prefs      jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 — Web Push subscriptions (only stored when the user opted in)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id         bigserial PRIMARY KEY,
+  user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  endpoint   text NOT NULL UNIQUE,
+  p256dh     text NOT NULL,
+  auth       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+
+-- ---------------------------------------------------------------------------
 -- Migration bookkeeping (idempotent one-time imports)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS migration_state (
@@ -278,6 +363,13 @@ ALTER TABLE user_favorites       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_preferences     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE learning_jobs        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE migration_state      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE roleplay_sessions    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE friendships          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE friend_requests      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE social_points_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE social_prefs         ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_prefs   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE push_subscriptions   ENABLE ROW LEVEL SECURITY;
 
 DO $$
 DECLARE
@@ -298,7 +390,9 @@ BEGIN
     'user_identities','webauthn_credentials','learning_sessions',
     'learner_progress','vocabulary_items','learning_history','exam_results',
     'learning_achievements','activity_rewards','daily_activity','user_favorites',
-    'user_preferences','learning_jobs'
+    'user_preferences','learning_jobs',
+    'roleplay_sessions','friendships','friend_requests','social_points_events',
+    'social_prefs','notification_prefs','push_subscriptions'
   ] LOOP
     EXECUTE format('DROP POLICY IF EXISTS rls_owner_all ON %I', t);
     IF has_auth_uid THEN

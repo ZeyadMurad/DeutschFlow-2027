@@ -46,4 +46,13 @@ services:
       # Optional admin passcode (owner email is zeadmorud2030@gmail.com, fixed in code)
       - key: ADMIN_PASSCODE
         sync: false
+      # Phase 3 — Web Push (optional): generate once via `npx web-push
+      # generate-vapid-keys` and set all three. Without them the app uses
+      # local scheduled notifications instead of server push.
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        value: "mailto:zeadmorud2030@gmail.com"
 

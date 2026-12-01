@@ -9,6 +9,10 @@ export type AppSectionId =
   | 'mining'
   | 'intelligence'
   | 'radio'
+  | 'radio-karaoke'
+  | 'roleplay'
+  | 'social'
+  | 'notifications'
   | 'news'
   | 'newspapers'
   | 'youtube'
@@ -372,6 +376,7 @@ export type LearningActivityType =
   | 'vocab_added'
   | 'vocab_reviewed'
   | 'quiz_completed'
+  | 'roleplay'
   | 'lesson_completed'
   | 'cefr_lesson_completed'
   | 'cefr_unit_passed'
@@ -1052,6 +1057,86 @@ export interface CurriculumProgress {
   placementNote?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3 — Roleplay session records (persisted inside the learner profile)
+// ---------------------------------------------------------------------------
+
+export interface RoleplayTurnEvaluation {
+  understood: boolean;
+  severity: 'none' | 'minor' | 'grammar';
+  issueDe?: string;
+  correctionDe?: string;
+  noteAr?: string;
+}
+
+export interface RoleplayTurn {
+  role: 'character' | 'learner';
+  textDe: string;
+  translationAr?: string;
+  at: string;
+  evaluation?: RoleplayTurnEvaluation;
+}
+
+export interface RoleplayFeedbackReport {
+  communicationSuccessPct: number;
+  vocabularyPerformance: string;
+  grammarIssues: string[];
+  sentenceConstruction: string;
+  commonErrors: Array<{ wrongDe: string; correctDe: string; noteAr?: string }>;
+  usefulExpressions: string[];
+  correctedSentences: Array<{ originalDe: string; correctedDe: string; explanationAr?: string }>;
+  suggestedImprovements: string[];
+  recommendedNextScenarioId: string;
+  summaryAr: string;
+  summaryEn: string;
+}
+
+export interface RoleplaySessionRecord {
+  sessionId: string;
+  scenarioId: string;
+  cefrLevel: CEFRLevel;
+  startedAt: string;
+  finishedAt?: string;
+  turns: RoleplayTurn[];
+  objectiveAchieved?: boolean;
+  feedback?: RoleplayFeedbackReport;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Notification preferences (PWA reminders & categories)
+// ---------------------------------------------------------------------------
+
+export interface NotificationPrefs {
+  enabled: boolean;
+  /** Browser Notification.permission state as last observed by the client. */
+  permissionState?: 'default' | 'granted' | 'denied';
+  categories: {
+    learningReminders: boolean;
+    vocabReviews: boolean;
+    progress: boolean;
+    social: boolean;
+    scenarios: boolean;
+  };
+  /** Preferred daily reminder times, "HH:MM" 24h in the learner timezone. */
+  reminderTimes: string[];
+  /** ISO weekday indexes the learner wants to study (0=Sunday … 6=Saturday). */
+  studyDays: number[];
+  quietHours?: { from: string; to: string };
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  enabled: false,
+  categories: {
+    learningReminders: true,
+    vocabReviews: true,
+    progress: true,
+    social: true,
+    scenarios: false,
+  },
+  reminderTimes: ['19:00'],
+  studyDays: [1, 2, 3, 4, 5],
+};
+
 export interface LearnerProfileState {
   profileId: string;
   syncCode: string;
@@ -1074,6 +1159,10 @@ export interface LearnerProfileState {
   totalVideosWatched: number;
   totalListeningSeconds: number;
   totalReadingSeconds: number;
+  /** Phase 3: real-life roleplay sessions (most recent last, capped). */
+  roleplaySessions?: RoleplaySessionRecord[];
+  /** Phase 3: PWA notification preferences. */
+  notificationPrefs?: NotificationPrefs;
   updatedAt: string;
 }
 

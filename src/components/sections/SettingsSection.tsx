@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  BellRing,
   Check,
   Download,
   Globe,
@@ -461,6 +462,38 @@ export const SettingsSection: React.FC<SettingsSectionProps> = ({ onBack, onNavi
               })}
             </div>
           </div>
+        </div>
+
+        {/* Phase 3 — Smart Notifications quick access */}
+        <div className="df-card rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-[#C8962E]/12 text-[#C8962E] dark:text-[#E8C35A] flex items-center justify-center shrink-0">
+              <BellRing className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-[#093D38] dark:text-white">
+                {lang === 'de' ? 'Smarte Benachrichtigungen' : lang === 'en' ? 'Smart Notifications' : 'الإشعارات الذكية'}
+              </h2>
+              <p className="text-xs text-[#52615D] dark:text-[#9EC5BE] mt-0.5">
+                {lang === 'de'
+                  ? 'Erinnerungszeiten, Lerntage, Ruhezeiten & Push — voll benutzerkontrolliert.'
+                  : lang === 'en'
+                  ? 'Reminder times, study days, quiet hours & push — fully user-controlled.'
+                  : 'أوقات التذكير، أيام الدراسة، ساعات الهدوء والإشعارات الفورية — تحكم كامل.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('notifications')}
+            className="px-5 py-2.5 rounded-xl bg-[#093D38] dark:bg-[#E8C35A] text-white dark:text-[#041B18] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer hover:brightness-105 shrink-0"
+          >
+            <span>
+              {lang === 'de' ? 'Einstellungen öffnen' : lang === 'en' ? 'Open settings' : 'فتح الإعدادات'}
+            </span>
+            {isRtl ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+          </button>
         </div>
 
         {/* 7.3 Direct Favorites Access */}

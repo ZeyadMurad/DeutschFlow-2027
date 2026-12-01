@@ -5,6 +5,7 @@ import { useUserData } from '../../context/UserDataContext';
 import { FlashcardEngine } from './FlashcardEngine';
 import { SectionShell } from './SectionShell';
 import { VocabularyBankView } from './VocabularyBankView';
+import { VocabExportWorkspace } from '../export/VocabExportWorkspace';
 
 export type LibraryTab = 'vocab' | 'flashcards' | 'history' | 'backup';
 
@@ -231,6 +232,11 @@ export const LibrarySection: React.FC<LibrarySectionProps> = ({
           {importStatus && (
             <p className="text-xs font-medium text-[#0E4B4B] dark:text-[#7FF9EB]">{importStatus}</p>
           )}
+
+          {/* Phase 3 — Anki / CSV vocabulary export */}
+          <div className="pt-4 border-t border-[#0E4B4B]/10 dark:border-[#3EF2DF]/15">
+            <VocabExportWorkspace lang={lang} />
+          </div>
         </div>
       )}
     </SectionShell>

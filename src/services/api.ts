@@ -682,6 +682,20 @@ export async function updateLearnerProfilePreferences(patch: {
   dailyGoalMinutes?: number;
   weeklyGoalMinutes?: number;
   cefrLevel?: CEFRLevel;
+  notificationPrefs?: {
+    enabled?: boolean;
+    permissionState?: 'default' | 'granted' | 'denied';
+    categories?: {
+      learningReminders?: boolean;
+      vocabReviews?: boolean;
+      progress?: boolean;
+      social?: boolean;
+      scenarios?: boolean;
+    };
+    reminderTimes?: string[];
+    studyDays?: number[];
+    quietHours?: { from: string; to: string };
+  };
   vocabCollectionUpdate?: { vocabId: string; collections: string[]; note?: string };
   deleteVocabId?: string;
   vocabEdit?: {
