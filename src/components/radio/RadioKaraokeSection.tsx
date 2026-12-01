@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   Eye,
   Heart,
   Loader2,
@@ -32,7 +33,7 @@ import {
 } from 'lucide-react';
 import { fetchRadioStations, translateGermanOnDemand } from '../../services/api';
 import type { DictionaryLookupResult } from '../../types/media';
-import { captureLiveTranscript, fetchRadioKaraokeStatus, type LiveTranscriptResult, type RadioKaraokeStatus, type RadioTranscriptSegment } from '../../services/phase3Api';
+import { alignSlowNewsEpisode, captureLiveTranscript, fetchRadioKaraokeStatus, fetchSlowNews, type LiveTranscriptResult, type RadioKaraokeStatus, type RadioTranscriptSegment, type SlowNewsItem } from '../../services/phase3Api';
 import { useGlobalAudio } from '../players/GlobalAudioContext';
 import { useUserData } from '../../context/UserDataContext';
 import type { CEFRLevel, RadioStation } from '../../types/media';
@@ -122,6 +123,16 @@ const T = {
     replay: 'تحليل جديد',
     aiUnavailable: 'خدمة التحليل الصوتي غير مفعّلة على الخادم حالياً.',
     rateLimited: 'لحظات — محاولة أخرى بعد ثوانٍ.',
+    liveTab: 'إذاعات حية',
+    slowNewsTab: 'أخبار DW البطيئة + نص',
+    slowNewsTitle: 'DW — Langsam gesprochene Nachrichten',
+    slowNewsSub: 'نص DW الرسمي متزامن مع الصوت — استمع وتابع كل جملة، وانقر أي جملة لتسمعها',
+    slowNewsLoading: 'جاري تحميل الحلقات…',
+    syncPrepare: 'تحضير المزامنة (تحليل صوتي لمرة واحدة)…',
+    listenWithText: 'استمع مع النص المتزامن',
+    syncedReady: 'المزامنة جاهزة — سيُبرز النص تلقائياً مع الصوت',
+    tapSentenceHint: 'انقر أي جملة لتنتقل إليها في الصوت',
+    slowNewsError: 'تعذر جلب حلقات الأخبار البطيئة الآن.',
   },
   en: {
     title: 'Live Radio Karaoke',
@@ -164,6 +175,16 @@ const T = {
     replay: 'New capture',
     aiUnavailable: 'Live transcription service is currently unavailable on the server.',
     rateLimited: 'One moment — try again in a few seconds.',
+    liveTab: 'Live stations',
+    slowNewsTab: 'DW slow news + text',
+    slowNewsTitle: 'DW — Langsam gesprochene Nachrichten',
+    slowNewsSub: 'Official DW text synced to the audio — follow every sentence and click any line to hear it',
+    slowNewsLoading: 'Loading episodes…',
+    syncPrepare: 'Preparing sync (one-time audio analysis)…',
+    listenWithText: 'Listen with synced text',
+    syncedReady: 'Sync ready — the text highlights automatically while playing',
+    tapSentenceHint: 'Click any sentence to jump to it in the audio',
+    slowNewsError: 'Could not load slow-news episodes right now.',
   },
   de: {
     title: 'Live-Radio-Karaoke',
@@ -206,6 +227,16 @@ const T = {
     replay: 'Neue Aufnahme',
     aiUnavailable: 'Die Live-Transkription ist derzeit nicht verfügbar.',
     rateLimited: 'Kurz warten — in Sekunden erneut versuchen.',
+    liveTab: 'Live-Sender',
+    slowNewsTab: 'DW Langsam-Nachrichten + Text',
+    slowNewsTitle: 'DW — Langsam gesprochene Nachrichten',
+    slowNewsSub: 'Offizieller DW-Text synchron zum Audio — jede Sätze mitlesen und anklicken',
+    slowNewsLoading: 'Folgen werden geladen…',
+    syncPrepare: 'Synchronisierung wird vorbereitet (einmalige Analyse)…',
+    listenWithText: 'Mit synchronisiertem Text hören',
+    syncedReady: 'Sync bereit — der Text wird beim Abspielen automatisch hervorgehoben',
+    tapSentenceHint: 'Klicke einen Satz an, um im Audio dorthin zu springen',
+    slowNewsError: 'Langsam-Nachrichten-Folgen konnten nicht geladen werden.',
   },
 } as const;
 
@@ -292,6 +323,14 @@ export const RadioKaraokeSection: React.FC<{
   const [listenTick, setListenTick] = useState(0);
   const lastLoggedMinuteRef = useRef(0);
 
+  // Phase 3.1 — DW slow news (official text + audio, true karaoke sync)
+  const [sourceMode, setSourceMode] = useState<'stations' | 'slownews'>('stations');
+  const [slowNewsItems, setSlowNewsItems] = useState<SlowNewsItem[]>([]);
+  const [slowNewsLoading, setSlowNewsLoading] = useState(false);
+  const [slowNewsError, setSlowNewsError] = useState<string | null>(null);
+  const [slowNewsEpisode, setSlowNewsEpisode] = useState<SlowNewsItem | null>(null);
+  const [syncTick, setSyncTick] = useState(0);
+
   const captureStartRef = useRef<number | null>(null);
   const activeSentenceRef = useRef<HTMLDivElement | null>(null);
 
@@ -299,6 +338,7 @@ export const RadioKaraokeSection: React.FC<{
     audio.activeStation && audio.status === 'playing'
   );
   const selectedStation = audio.activeStation;
+  const syncedFileMode = transcript?.source === 'dw_langsam_synced';
 
   // Load karaoke capabilities once
   useEffect(() => {
@@ -306,6 +346,26 @@ export const RadioKaraokeSection: React.FC<{
       .then(setKaraokeStatus)
       .catch(() => setKaraokeStatus(null));
   }, []);
+
+  // Load DW slow-news episodes when the tab is opened
+  useEffect(() => {
+    if (sourceMode !== 'slownews' || slowNewsItems.length > 0 || slowNewsLoading) return;
+    setSlowNewsLoading(true);
+    setSlowNewsError(null);
+    fetchSlowNews()
+      .then((res) => {
+        if (res.available) {
+          setSlowNewsItems(res.items);
+        } else {
+          setSlowNewsError(res.reason || t.slowNewsError);
+        }
+        setSlowNewsLoading(false);
+      })
+      .catch(() => {
+        setSlowNewsError(t.slowNewsError);
+        setSlowNewsLoading(false);
+      });
+  }, [sourceMode, slowNewsItems.length, slowNewsLoading, t.slowNewsError]);
 
   // Load stations for the current category/search
   useEffect(() => {
@@ -333,49 +393,67 @@ export const RadioKaraokeSection: React.FC<{
     };
   }, [category, query, t.error]);
 
-  // Listening-time XP: log one "listening" event per accumulated minute.
+  // Listening-time XP: log one "listening" event per accumulated minute
+  // (live stations AND DW slow-news episodes count the same way).
   useEffect(() => {
     if (audio.status !== 'playing') return;
     const interval = window.setInterval(() => {
       setListenTick((n) => n + 1);
       lastLoggedMinuteRef.current += 60;
-      if (lastLoggedMinuteRef.current >= 60 && audio.activeStation) {
+      if (lastLoggedMinuteRef.current >= 60 && (audio.activeStation || audio.activeEpisode)) {
+        const source = audio.activeStation;
         void logLearningActivity({
           type: 'listening',
           durationSeconds: lastLoggedMinuteRef.current,
-          sourceId: audio.activeStation.id,
-          sourceTitle: audio.activeStation.name,
+          sourceId: source?.id || audio.activeEpisode?.id,
+          sourceTitle: source?.name || audio.activeEpisode?.title,
           skill: 'listening',
         });
         lastLoggedMinuteRef.current = 0;
       }
     }, 60_000);
     return () => window.clearInterval(interval);
-  }, [audio.status, audio.activeStation, logLearningActivity]);
+  }, [audio.status, audio.activeStation, audio.activeEpisode, logLearningActivity]);
 
-  // Auto-scroll to the active sentence when a live transcript is playing
-  const liveOffset = useMemo(() => {
-    if (!transcript?.captureStartedAt || audio.status !== 'playing') return null;
+  // Karaoke highlight tick: recompute the active sentence ~2×/second while a
+  // synced transcript is playing (file mode uses audio.currentTime directly).
+  useEffect(() => {
+    if (transcriptState !== 'ready' || !transcript?.available || audio.status !== 'playing') return;
+    const interval = window.setInterval(() => setSyncTick((n) => n + 1), 500);
+    return () => window.clearInterval(interval);
+  }, [transcriptState, transcript?.available, audio.status]);
+
+  // Sync mode: file playback → exact audio.currentTime; live capture →
+  // wall-clock offset from the capture start (real timestamps both ways).
+  const syncPosition = useMemo(() => {
+    if (transcriptState !== 'ready' || !transcript?.available) return null;
+    if (transcript.source === 'dw_langsam_synced') {
+      if (audio.status === 'paused') return audio.currentTime;
+      if (audio.status !== 'playing') return null;
+      void syncTick;
+      return audio.currentTime;
+    }
+    if (!transcript.captureStartedAt || audio.status !== 'playing') return null;
+    void syncTick;
     const start = new Date(transcript.captureStartedAt).getTime();
     return (Date.now() - start) / 1000;
-  }, [transcript?.captureStartedAt, audio.status, listenTick]);
+  }, [transcript, transcriptState, audio.status, audio.currentTime, syncTick]);
 
   const activeSegmentIdx = useMemo(() => {
-    if (!transcript?.segments?.length || liveOffset === null) return -1;
+    if (!transcript?.segments?.length || syncPosition === null) return -1;
     const segs = transcript.segments;
     for (let i = segs.length - 1; i >= 0; i -= 1) {
       const s = segs[i];
-      if (liveOffset >= s.tSec && liveOffset < (s.endSec || s.tSec + 8)) return i;
+      if (syncPosition >= s.tSec && syncPosition < (s.endSec || s.tSec + 6)) return i;
     }
     return -1;
-    // listenTick re-evaluates once a minute for scroll highlighting
-  }, [transcript, liveOffset, listenTick]);
+  }, [transcript, syncPosition]);
 
   useEffect(() => {
-    if (activeSegmentIdx >= 0 && listeningMode !== 'normal') {
+    if (activeSegmentIdx >= 0 && (listeningMode !== 'normal' || syncedFileMode)) {
       activeSentenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeSegmentIdx, listeningMode]);
+  }, [activeSegmentIdx, listeningMode, syncedFileMode]);
 
   const openStation = useCallback(
     (station: RadioStation) => {
@@ -385,6 +463,49 @@ export const RadioKaraokeSection: React.FC<{
       audio.playRadio(station);
     },
     [audio]
+  );
+
+  // DW slow news: play the official MP3 and build the synced transcript once.
+  const openSlowNewsEpisode = useCallback(
+    async (episode: SlowNewsItem) => {
+      setSlowNewsEpisode(episode);
+      setTranscript(null);
+      setTranscriptState('idle');
+      setTranscriptError(null);
+      audio.playDirectAudioUrl({
+        id: `dw-lgn-${episode.id}`,
+        title: episode.titleDe,
+        subtitle: 'DW Langsam gesprochene Nachrichten',
+        audioUrl: episode.audioUrl,
+      });
+      setTranscriptState('loading');
+      try {
+        const result = await alignSlowNewsEpisode({
+          id: episode.id,
+          audioUrl: episode.audioUrl,
+          articleUrl: episode.articleUrl,
+        });
+        if (result.available && result.segments && result.segments.length > 0) {
+          setTranscript(result);
+          setTranscriptState('ready');
+        } else {
+          setTranscriptState('error');
+          setTranscriptError(result.reason || t.noTranscript);
+        }
+      } catch (err) {
+        setTranscriptState('error');
+        setTranscriptError((err as Error).message || t.noTranscript);
+      }
+    },
+    [audio, t]
+  );
+
+  const seekToSentence = useCallback(
+    (tSec: number) => {
+      if (!syncedFileMode) return;
+      audio.seekTo(Math.max(0, tSec - 0.4));
+    },
+    [syncedFileMode, audio]
   );
 
   const runCapture = useCallback(async () => {
@@ -435,7 +556,7 @@ export const RadioKaraokeSection: React.FC<{
         word: lookup.word,
         translation: lookup.translation || '—',
         sentence: sentenceDe,
-        sourceTitle: selectedStation?.name || 'Live Radio Karaoke',
+        sourceTitle: slowNewsEpisode?.titleDe || selectedStation?.name || 'Live Radio Karaoke',
         lemma: lookup.lemma || undefined,
         partOfSpeech: lookup.partOfSpeech || undefined,
         article: lookup.article || undefined,
@@ -454,7 +575,7 @@ export const RadioKaraokeSection: React.FC<{
         word: sentenceDe.slice(0, 60),
         translation: inspect?.lookup?.translation || '—',
         sentence: sentenceDe,
-        sourceTitle: selectedStation?.name || 'Live Radio Karaoke',
+        sourceTitle: slowNewsEpisode?.titleDe || selectedStation?.name || 'Live Radio Karaoke',
         collections: ['mined-sentences'],
       });
       setSavedSentenceKey(sentenceDe);
@@ -490,7 +611,34 @@ export const RadioKaraokeSection: React.FC<{
         </div>
       </div>
 
-      {/* Category pills */}
+      {/* Source mode tabs — live stations vs DW slow news with synced text */}
+      <div className="flex items-center gap-1.5 mb-3 p-1 rounded-2xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 dark:border-[#3EF2DF]/22 w-full sm:w-fit">
+        <button
+          type="button"
+          onClick={() => setSourceMode('stations')}
+          className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            sourceMode === 'stations'
+              ? 'bg-[#093D38] text-white dark:bg-[#E8C35A] dark:text-[#041B18]'
+              : 'text-[#52615D] dark:text-[#CFE5E0]'
+          }`}
+        >
+          <RadioIcon className="w-3.5 h-3.5" /> {t.liveTab}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSourceMode('slownews')}
+          className={`flex-1 sm:flex-none px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            sourceMode === 'slownews'
+              ? 'bg-[#093D38] text-white dark:bg-[#E8C35A] dark:text-[#041B18]'
+              : 'text-[#52615D] dark:text-[#CFE5E0]'
+          }`}
+        >
+          🐢 {t.slowNewsTab}
+        </button>
+      </div>
+
+      {/* Category pills (live stations only) */}
+      {sourceMode === 'stations' && (
       <div className="flex flex-wrap gap-1.5 mb-3">
         {KARAOKE_CATEGORIES.map((c) => (
           <button
@@ -508,8 +656,10 @@ export const RadioKaraokeSection: React.FC<{
           </button>
         ))}
       </div>
+      )}
 
-      {/* Search */}
+      {/* Search (live stations only) */}
+      {sourceMode === 'stations' && (
       <div className="relative mb-4">
         <Search className="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-[#52615D]" />
         <input
@@ -519,9 +669,10 @@ export const RadioKaraokeSection: React.FC<{
           className="w-full ps-9 pe-3 py-2.5 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-sm focus:outline-none focus:border-[#C8962E]"
         />
       </div>
+      )}
 
       {/* Station grid */}
-      {stationsLoading ? (
+      {sourceMode === 'stations' && (stationsLoading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#52615D] dark:text-[#9EC5BE]">
           <Loader2 className="w-4 h-4 animate-spin" /> {t.loadingStations}
         </div>
@@ -599,15 +750,76 @@ export const RadioKaraokeSection: React.FC<{
             );
           })}
         </div>
+      ))}
+
+      {/* DW slow news — official text synced to the official audio */}
+      {sourceMode === 'slownews' && (
+        <div>
+          <div className="df-card rounded-2xl p-4 mb-3">
+            <h2 className="text-sm font-bold text-[#093D38] dark:text-white font-german" dir="ltr">
+              {t.slowNewsTitle}
+            </h2>
+            <p className="text-xs text-[#52615D] dark:text-[#9EC5BE] mt-1 leading-relaxed">{t.slowNewsSub}</p>
+          </div>
+          {slowNewsLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-[#52615D] dark:text-[#9EC5BE]">
+              <Loader2 className="w-4 h-4 animate-spin" /> {t.slowNewsLoading}
+            </div>
+          ) : slowNewsError ? (
+            <div className="text-center py-12 text-sm text-[#B0463C] dark:text-[#FF957E]">{slowNewsError}</div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {slowNewsItems.map((ep) => {
+                const active = slowNewsEpisode?.id === ep.id;
+                return (
+                  <div
+                    key={ep.id}
+                    className={`df-card rounded-2xl p-3.5 border transition-colors ${
+                      active ? 'border-[#C8962E] dark:border-[#E8C35A]' : 'border-transparent'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="text-2xl shrink-0">🐢</span>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-sm font-bold text-[#093D38] dark:text-white font-german" dir="ltr">
+                          {ep.titleDe}
+                        </h3>
+                        <p className="text-[10px] font-mono-num text-[#52615D]/70 dark:text-[#9EC5BE]/70 mt-0.5">
+                          {ep.pubDate ? new Date(ep.pubDate).toISOString().slice(0, 10) : ''} · DW Deutsch lernen
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void openSlowNewsEpisode(ep)}
+                      disabled={transcriptState === 'loading' && active}
+                      className="mt-2.5 w-full py-2 rounded-xl bg-[#093D38] dark:bg-[#08332E] text-white dark:text-[#E8C35A] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:brightness-110 disabled:opacity-60"
+                    >
+                      {transcriptState === 'loading' && active ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t.syncPrepare}
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5" /> {t.listenWithText}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Immersive player + transcript workspace */}
-      {selectedStation && (
+      {(selectedStation || slowNewsEpisode) && (
         <div className="mt-6 df-card rounded-3xl border border-[#C8962E]/30 overflow-hidden">
           {/* Player bar */}
           <div className="p-4 sm:p-5 bg-gradient-to-r from-[#052622] to-[#0A3730] text-white flex flex-col sm:flex-row sm:items-center gap-4">
             <div className="w-14 h-14 rounded-2xl overflow-hidden bg-white/10 flex items-center justify-center shrink-0">
-              {selectedStation.favicon ? (
+              {selectedStation?.favicon ? (
                 <img
                   src={selectedStation.favicon}
                   alt=""
@@ -616,15 +828,19 @@ export const RadioKaraokeSection: React.FC<{
                     e.currentTarget.style.display = 'none';
                   }}
                 />
-              ) : (
+              ) : selectedStation ? (
                 <RadioIcon className="w-6 h-6 text-[#E8C35A]" />
+              ) : (
+                <span className="text-3xl">🐢</span>
               )}
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[10px] uppercase tracking-[0.14em] text-[#E8C35A]">{t.nowPlaying}</p>
-              <h2 className="text-base sm:text-lg font-bold truncate">{selectedStation.name}</h2>
+              <h2 className="text-base sm:text-lg font-bold truncate" dir="ltr">
+                {selectedStation?.name || slowNewsEpisode?.titleDe}
+              </h2>
               <p className="text-xs text-[#DFECE9]/80 font-mono-num">
-                {audio.status === 'playing' && <span className="inline-flex items-center gap-1.5 me-3"><span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />{t.live}</span>}
+                {audio.status === 'playing' && <span className="inline-flex items-center gap-1.5 me-3"><span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" />{selectedStation ? t.live : 'DW'}</span>}
                 {audio.status === 'error' ? <span className="text-[#FF957E]">{t.error}</span> : audio.status}
               </p>
             </div>
@@ -693,33 +909,50 @@ export const RadioKaraokeSection: React.FC<{
             <div className="rounded-xl border border-[#0D4A42]/12 dark:border-[#3EF2DF]/20 bg-white/60 dark:bg-[#062924]/60 px-3 py-2.5 mb-3">
               {transcriptState === 'ready' && transcript?.available ? (
                 <p className="text-[11px] font-semibold text-[#0D4A42] dark:text-[#7FF9EB]">
-                  {transcript.source === 'provider_timed' ? t.transcriptSourceTimed : t.transcriptSourceAi}
-                  {transcript.germanOk === false && lang === 'ar' ? ' — ⚠️ لم يتم تأكيد لغة ألمانية واضحة' : ''}
+                  {transcript.source === 'dw_langsam_synced'
+                    ? transcript.sourceLabel || t.syncedReady
+                    : transcript.source === 'provider_timed'
+                      ? t.transcriptSourceTimed
+                      : t.transcriptSourceAi}
+                  {transcript.officialMatched && transcript.source === 'dw_langsam_synced' && lang === 'ar' ? ' ✓' : ''}
+                  {' · '}
+                  {syncedFileMode ? t.tapSentenceHint : t.transcriptSourceAi.split('—')[0]}
                 </p>
+              ) : transcriptState === 'loading' && slowNewsEpisode ? (
+                <p className="text-[11px] font-semibold text-[#C8962E] dark:text-[#E8C35A]">{t.syncPrepare}</p>
               ) : (
                 <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE]">{t.noTranscript}</p>
               )}
               <div className="flex flex-wrap items-center gap-2 mt-2">
-                <button
-                  type="button"
-                  onClick={() => void runCapture()}
-                  disabled={transcriptState === 'loading' || !karaokeStatus?.liveTranscriptionAvailable}
-                  className="px-3.5 py-2 rounded-xl bg-[#093D38] dark:bg-[#08332E] text-white dark:text-[#E8C35A] text-xs font-bold inline-flex items-center gap-2 cursor-pointer hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {transcriptState === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
-                  {transcriptState === 'loading' ? t.capturing : t.capture}
-                </button>
-                {karaokeStatus && !karaokeStatus.liveTranscriptionAvailable && (
-                  <span className="text-[11px] text-[#B0463C] dark:text-[#FF957E]">{t.aiUnavailable}</span>
+                {selectedStation && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void runCapture()}
+                      disabled={transcriptState === 'loading' || !karaokeStatus?.liveTranscriptionAvailable}
+                      className="px-3.5 py-2 rounded-xl bg-[#093D38] dark:bg-[#08332E] text-white dark:text-[#E8C35A] text-xs font-bold inline-flex items-center gap-2 cursor-pointer hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {transcriptState === 'loading' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
+                      {transcriptState === 'loading' ? t.capturing : t.capture}
+                    </button>
+                    {karaokeStatus && !karaokeStatus.liveTranscriptionAvailable && (
+                      <span className="text-[11px] text-[#B0463C] dark:text-[#FF957E]">{t.aiUnavailable}</span>
+                    )}
+                    {transcriptState === 'ready' && (
+                      <button
+                        type="button"
+                        onClick={() => void runCapture()}
+                        className="px-3 py-2 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> {t.replay}
+                      </button>
+                    )}
+                  </>
                 )}
-                {transcriptState === 'ready' && (
-                  <button
-                    type="button"
-                    onClick={() => void runCapture()}
-                    className="px-3 py-2 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> {t.replay}
-                  </button>
+                {syncedFileMode && transcriptState === 'ready' && (
+                  <span className="text-[11px] font-bold text-[#1F7A46] dark:text-[#7FE8B0] inline-flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" /> {t.syncedReady}
+                  </span>
                 )}
               </div>
               {transcriptError && <p className="text-[11px] text-[#B0463C] dark:text-[#FF957E] mt-2">{transcriptError}</p>}
@@ -741,11 +974,12 @@ export const RadioKaraokeSection: React.FC<{
                     <div
                       key={i}
                       ref={isActive ? activeSentenceRef : undefined}
+                      onClick={syncedFileMode ? () => seekToSentence(seg.tSec) : undefined}
                       className={`py-2 px-2.5 rounded-lg mb-1 transition-colors ${
                         isActive
                           ? 'bg-[#E8C35A]/25 dark:bg-[#E8C35A]/15 border border-[#C8962E]/40 font-bold'
                           : 'hover:bg-[#0D4A42]/5 dark:hover:bg-[#3EF2DF]/8'
-                      }`}
+                      } ${syncedFileMode ? 'cursor-pointer' : ''}`}
                     >
                       <div className="text-sm leading-relaxed font-german" dir="ltr">
                         {renderSentenceWords(seg.textDe, listeningMode, (w) => w && void lookupWord(w, seg.textDe))}

@@ -286,7 +286,7 @@ export async function fetchRadioKaraokeStatus(): Promise<RadioKaraokeStatus> {
 
 export interface LiveTranscriptResult {
   available: boolean;
-  source: 'live_recognition' | 'provider_timed';
+  source: 'live_recognition' | 'provider_timed' | 'dw_langsam_synced';
   sourceLabel?: string;
   reason?: string;
   textDe?: string;
@@ -294,8 +294,8 @@ export interface LiveTranscriptResult {
   captureStartedAt?: string;
   captureSeconds?: number;
   provider?: string;
-  germanOk?: boolean;
-  germanRatio?: number;
+  officialMatched?: boolean;
+  cached?: boolean;
 }
 
 export async function captureLiveTranscript(params: {
@@ -303,6 +303,38 @@ export async function captureLiveTranscript(params: {
   seconds?: number;
 }): Promise<LiveTranscriptResult> {
   return phase3Fetch<LiveTranscriptResult>('/api/radio-karaoke/transcribe', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// DW Langsam gesprochene Nachrichten — official text + audio (karaoke sync)
+// ---------------------------------------------------------------------------
+
+export interface SlowNewsItem {
+  id: string;
+  titleDe: string;
+  audioUrl: string;
+  articleUrl: string;
+  pubDate: string | null;
+}
+
+export async function fetchSlowNews(): Promise<{
+  available: boolean;
+  items: SlowNewsItem[];
+  source?: string;
+  reason?: string;
+}> {
+  return phase3Fetch('/api/radio-karaoke/slow-news');
+}
+
+export async function alignSlowNewsEpisode(params: {
+  id: string;
+  audioUrl: string;
+  articleUrl: string;
+}): Promise<LiveTranscriptResult> {
+  return phase3Fetch<LiveTranscriptResult>('/api/radio-karaoke/slow-news/align', {
     method: 'POST',
     body: JSON.stringify(params),
   });
