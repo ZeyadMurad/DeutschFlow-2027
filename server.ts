@@ -17,6 +17,15 @@ import {
   verifyAdminToken,
 } from './server/admin.js';
 import { lookupGermanDictionary } from './server/dictionary.js';
+import { isSentenceLike } from './server/dictionary.js';
+
+const isSentenceLikeText = (t: string): boolean => {
+  try {
+    return isSentenceLike(t);
+  } catch {
+    return false;
+  }
+};
 import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js';
 import { createAccountRouter } from './server/accountRoutes.js';
 import { bootstrapDatabase } from './server/db/migrate.js';
@@ -1454,6 +1463,14 @@ async function startServer() {
       const result = await lookupGermanDictionary({ text, sentence, target });
       if (result) {
         res.json(result);
+        return;
+      }
+
+      if (isSentenceLikeText(text)) {
+        res.status(503).json({
+          error: 'تعذرت ترجمة الجملة الكاملة حالياً — أعد المحاولة بعد لحظات.',
+          retryable: true,
+        });
         return;
       }
 

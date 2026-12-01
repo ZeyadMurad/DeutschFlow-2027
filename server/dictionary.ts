@@ -919,6 +919,67 @@ Rules:
   }
 }
 
+// -----------------------------------------------------------------------------
+// Keyless full-sentence machine translation fallbacks (Google gtx -> MyMemory).
+// The word-lookup pipeline above cannot translate whole sentences, so the
+// Sentence Mining workspace needs a dedicated always-available path.
+// -----------------------------------------------------------------------------
+export function isSentenceLike(text: string): boolean {
+  const words = text.split(/\s+/).filter(Boolean);
+  return words.length >= 3 || (words.length >= 2 && text.length >= 45);
+}
+
+async function fetchWithTimeout(url: string, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { headers: { 'User-Agent': WIKI_USER_AGENT, Accept: 'application/json' }, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function googleTranslateFree(text: string, target: 'ar' | 'en'): Promise<string | null> {
+  try {
+    const url =
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=${target}&dt=t&dj=1&q=${encodeURIComponent(text.slice(0, 900))}`;
+    const res = await fetchWithTimeout(url, 9000);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { sentences?: Array<{ trans?: string }> };
+    const out = (data.sentences || [])
+      .map((s) => s.trans || '')
+      .join('')
+      .trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+async function myMemoryTranslateFree(text: string, target: 'ar' | 'en'): Promise<string | null> {
+  try {
+    const pair = target === 'ar' ? 'de|ar' : 'de|en';
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 460))}&langpair=${pair}`;
+    const res = await fetchWithTimeout(url, 9000);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      responseData?: { translatedText?: string };
+      responseStatus?: string | number;
+    };
+    const out = (data.responseData?.translatedText || '').trim();
+    if (!out || /^(MYMEMORY WARNING|INVALID|QUERY LENGTH LIMIT|PLEASE SELECT)/i.test(out)) return null;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function translateSentenceFree(text: string, target: 'ar' | 'en'): Promise<string | null> {
+  const clean = text.trim();
+  if (!clean) return null;
+  return (await googleTranslateFree(clean, target)) || (await myMemoryTranslateFree(clean, target));
+}
+
 export async function lookupGermanDictionary(params: {
   text: string;
   sentence?: string;
@@ -938,6 +999,31 @@ export async function lookupGermanDictionary(params: {
   if (exactLocal && exactLocal.provider === 'local_lexicon') {
     setCached(cacheKey, exactLocal);
     return exactLocal;
+  }
+
+  // 1b. Full-sentence path: keyless free machine translation (Google gtx ->
+  // MyMemory). The steps below are word-lookup oriented and would return null
+  // for multi-word sentences, which used to surface as a silent 404.
+  if (isSentenceLike(cleanWord)) {
+    const translated = await translateSentenceFree(cleanWord, target);
+    if (translated) {
+      const result: DictionaryLookupResult = {
+        word: cleanWord,
+        lemma: '',
+        translation: translated,
+        partOfSpeech: target === 'ar' ? 'جملة كاملة' : 'Full sentence',
+        article: '',
+        plural: '',
+        explanation:
+          target === 'ar'
+            ? 'ترجمة آلية للجملة الكاملة — تساعدك على فهم المعنى العام والنطق.'
+            : 'Machine translation of the full sentence.',
+        provider: 'machine_translation',
+      };
+      setCached(cacheKey, result);
+      return result;
+    }
+    return null; // sentence translation unavailable right now — retryable
   }
 
   // 2. Context-aware Gemini lookup (if GEMINI_API_KEY configured)

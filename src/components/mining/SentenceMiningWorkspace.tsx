@@ -381,22 +381,32 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
   const select = 'rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#03201D] px-3 py-2 text-xs text-[#093D38] dark:text-white focus:outline-none';
 
   const sentenceTranslationCache = useRef(new Map<string, string>());
+  /** Deduplicates concurrent fetches for the same sentence (toggle + card). */
+  const sentenceTranslationsInFlight = useRef(new Map<string, Promise<string>>());
 
   const translateSentenceOnDemand = async (sentenceText: string): Promise<string> => {
     const cached = sentenceTranslationCache.current.get(sentenceText);
     if (cached) return cached;
-    try {
-      const res = await translateGermanOnDemand(sentenceText, 'ar', '');
-      const out = res.translation || '';
-      sentenceTranslationCache.current.set(sentenceText, out);
-      return out;
-    } catch {
-      return '';
-    }
+    const inFlight = sentenceTranslationsInFlight.current.get(sentenceText);
+    if (inFlight) return inFlight;
+    const p = (async () => {
+      try {
+        const res = await translateGermanOnDemand(sentenceText, 'ar', '');
+        const out = (res.translation || '').trim();
+        if (!out) throw new Error('empty translation');
+        sentenceTranslationCache.current.set(sentenceText, out);
+        return out;
+      } finally {
+        sentenceTranslationsInFlight.current.delete(sentenceText);
+      }
+    })();
+    sentenceTranslationsInFlight.current.set(sentenceText, p);
+    return p;
   };
 
   /** Per-sentence full translation toggle — prefetches into the cache so the
-   * translation appears as soon as the state flips (one tap = one request). */
+   * translation appears as soon as the state flips (one tap = one request,
+   * deduplicated with the card's own fetch). */
   const toggleSentenceTranslation = (idx: number, sentenceText: string) => {
     setTranslatedIdx((prev) => {
       const next = new Set(prev);
@@ -404,7 +414,7 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
         next.delete(idx);
       } else {
         next.add(idx);
-        void translateSentenceOnDemand(sentenceText);
+        void translateSentenceOnDemand(sentenceText).catch(() => {});
       }
       return next;
     });
@@ -518,7 +528,19 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
               return (
                 <div key={sIdx} className="group flex items-start gap-1.5">
                   <div className="flex-1 min-w-0">
-                    <p className={`${fontClass} font-german leading-loose text-[#172320] dark:text-[#F4EFE3]`} dir="ltr" lang="de">
+                    <p
+                      className={`${fontClass} font-german leading-loose text-[#172320] dark:text-[#F4EFE3]`}
+                      dir="ltr"
+                      lang="de"
+                      title={t.translateSentence}
+                      onClick={(e) => {
+                        // Clicking the sentence's whitespace (beside a word / empty
+                        // line area) toggles the full-sentence translation; word
+                        // buttons keep their own contextual lookup.
+                        const el = e.target as HTMLElement;
+                        if (el.tagName !== 'BUTTON') toggleSentenceTranslation(sIdx, sent.text);
+                      }}
+                    >
                       {tokens.map((tok, ti) =>
                         /^\s+$/.test(tok) ? (
                           <span key={ti}>{tok}</span>
@@ -536,7 +558,7 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
                       )}
                     </p>
                     {sentenceTranslated && cachedTr && <p className="text-[11px] text-[#D85A40] dark:text-[#FF957E] mt-0.5 leading-relaxed" dir="rtl">{cachedTr}</p>}
-                    {sentenceTranslated && !cachedTr && <SentenceTranslationLoader sentence={sent.text} loader={translateSentenceOnDemand} lang={lang} />}
+                    {sentenceTranslated && !cachedTr && <SentenceTranslationCard sentence={sent.text} loader={translateSentenceOnDemand} lang={lang} />}
                   </div>
                   {/* Visible per-sentence action cluster: listen · full translation · analysis */}
                   <div className="flex items-start gap-1 mt-1 shrink-0">
@@ -767,7 +789,9 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
   );
 };
 
-function SentenceTranslationLoader({
+/** Full-sentence translation card: honest loading state, translation text, and
+ * a retry affordance on failure — never a silent blank. */
+function SentenceTranslationCard({
   sentence,
   loader,
   lang,
@@ -776,16 +800,51 @@ function SentenceTranslationLoader({
   loader: (s: string) => Promise<string>;
   lang: UILang;
 }) {
-  const [tr, setTr] = useState('');
+  const [state, setState] = useState<{ status: 'loading' } | { status: 'ok'; text: string } | { status: 'error' }>({ status: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let alive = true;
-    loader(sentence).then((out) => alive && setTr(out));
+    setState({ status: 'loading' });
+    loader(sentence)
+      .then((out) => {
+        if (!alive) return;
+        const clean = out.trim();
+        setState(clean ? { status: 'ok', text: clean } : { status: 'error' });
+      })
+      .catch(() => alive && setState({ status: 'error' }));
     return () => {
       alive = false;
     };
-  }, [sentence, loader]);
-  if (!tr) return null;
-  return <p className="text-[11px] text-[#D85A40] dark:text-[#FF957E] mt-0.5" dir="rtl">{tr}</p>;
+  }, [sentence, loader, attempt]);
+
+  const retry = () => setAttempt((n) => n + 1);
+
+  if (state.status === 'ok') {
+    return <p className="text-[11px] text-[#D85A40] dark:text-[#FF957E] mt-0.5 leading-relaxed" dir="rtl">{state.text}</p>;
+  }
+  if (state.status === 'loading') {
+    const label = lang === 'de' ? 'Ganzer Satz wird übersetzt…' : lang === 'en' ? 'Translating the full sentence…' : 'جارٍ ترجمة الجملة الكاملة…';
+    return (
+      <p className="text-[11px] text-[#52615D]/85 dark:text-[#9EC5BE]/85 mt-0.5 inline-flex items-center gap-1.5" dir="rtl">
+        <Loader2 className="w-3 h-3 animate-spin" /> {label}
+      </p>
+    );
+  }
+  const failedLabel = lang === 'de' ? 'Übersetzung fehlgeschlagen' : lang === 'en' ? 'Translation failed' : 'تعذرت الترجمة';
+  const retryLabel = lang === 'de' ? 'Erneut versuchen' : lang === 'en' ? 'Retry' : 'أعد المحاولة';
+  return (
+    <span className="inline-flex items-center gap-2 mt-0.5" dir="rtl">
+      <span className="text-[11px] text-[#D85A40] dark:text-[#FF957E]">{failedLabel}</span>
+      <button
+        type="button"
+        onClick={retry}
+        className="text-[11px] font-bold text-[#C8962E] hover:text-[#E8C35A] underline underline-offset-2 cursor-pointer"
+      >
+        {retryLabel}
+      </button>
+    </span>
+  );
 }
 
 function inferCategory(partOfSpeech?: string): 'noun' | 'verb' | 'adjective' | 'expression' | 'other' {
