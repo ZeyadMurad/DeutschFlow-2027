@@ -30,6 +30,7 @@ import {
   analyzeSentenceViaEngine,
   fetchNewsFeed,
   translateGermanOnDemand,
+  browserTranslateSentence,
 } from '../../services/api';
 import type { DictionaryLookupResult } from '../../types/media';
 import type { SentenceAnalysisResult } from '../../types/media';
@@ -394,6 +395,13 @@ export const SentenceMiningWorkspace: React.FC<{ lang: UILang; onBack?: () => vo
         const res = await translateGermanOnDemand(sentenceText, 'ar', '');
         const out = (res.translation || '').trim();
         if (!out) throw new Error('empty translation');
+        sentenceTranslationCache.current.set(sentenceText, out);
+        return out;
+      } catch {
+        // Server path unavailable (no AI provider keys configured / free
+        // translators block cloud IPs) — translate from the learner's own
+        // browser, whose device IP the free providers serve normally.
+        const out = await browserTranslateSentence(sentenceText);
         sentenceTranslationCache.current.set(sentenceText, out);
         return out;
       } finally {

@@ -330,6 +330,77 @@ export async function validateCustomRss(
   return data;
 }
 
+/** Browser-side keyless sentence translation fallback. The free translators
+ * block cloud IPs (Render), but the learner's own device is not blocked, and
+ * clients5 (Chrome dictionary endpoint) sends `access-control-allow-origin: *`.
+ * Chain: clients5 -> gtx -> MyMemory (per-device daily quota). */
+export async function browserTranslateSentence(
+  deText: string,
+  target: 'ar' | 'en' = 'ar'
+): Promise<string> {
+  const clean = deText.trim().slice(0, 900);
+  if (!clean) throw new Error('empty text');
+
+  // 1) clients5 dict-chrome-ex — CORS *, high quality, works from browsers.
+  try {
+    const r = await fetch(
+      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=de&tl=${target}&q=${encodeURIComponent(clean)}`,
+      { signal: AbortSignal.timeout(9000) }
+    );
+    if (r.ok) {
+      const data = (await r.json()) as unknown;
+      let out = '';
+      if (Array.isArray(data)) {
+        if (typeof data[0] === 'string') {
+          out = data.filter((x): x is string => typeof x === 'string').join(' ');
+        } else if (Array.isArray(data[0])) {
+          out = (data as unknown[])
+            .map((seg) => (Array.isArray(seg) ? String(seg[0]) : ''))
+            .filter(Boolean)
+            .join(' ');
+        }
+      } else if (data && typeof data === 'object') {
+        const sentences = (data as { sentences?: Array<{ trans?: string }> }).sentences;
+        out = (sentences || []).map((s) => s.trans || '').join('');
+      }
+      if (out.trim()) return out.trim();
+    }
+  } catch {
+    /* try next provider */
+  }
+
+  // 2) gtx dj=1 — sometimes rate-limited; harmless to attempt.
+  try {
+    const r = await fetch(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=${target}&dt=t&dj=1&q=${encodeURIComponent(clean)}`,
+      { signal: AbortSignal.timeout(9000) }
+    );
+    if (r.ok) {
+      const data = (await r.json()) as { sentences?: Array<{ trans?: string }> };
+      const out = (data.sentences || []).map((s) => s.trans || '').join('');
+      if (out.trim()) return out.trim();
+    }
+  } catch {
+    /* try next provider */
+  }
+
+  // 3) MyMemory — quota is per client IP, so usually available for learners.
+  try {
+    const r = await fetch(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 460))}&langpair=de|${target}`,
+      { signal: AbortSignal.timeout(9000) }
+    );
+    if (r.ok) {
+      const data = (await r.json()) as { responseData?: { translatedText?: string } };
+      const out = (data.responseData?.translatedText || '').trim();
+      if (out && !/MYMEMORY WARNING|INVALID/i.test(out)) return out;
+    }
+  } catch {
+    /* all providers failed */
+  }
+  throw new Error('تعذرت ترجمة الجملة من جميع المزودين.');
+}
+
 export async function translateGermanOnDemand(
   text: string,
   target: 'ar' | 'en' = 'ar',
