@@ -332,6 +332,17 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
 
 -- ---------------------------------------------------------------------------
+-- Phase 3.1 — scheduler dedup log (at most one push per user/day/kind)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS notification_sent_log (
+  user_id  uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  day_key  text NOT NULL,
+  kind     text NOT NULL,
+  sent_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, day_key, kind)
+);
+
+-- ---------------------------------------------------------------------------
 -- Migration bookkeeping (idempotent one-time imports)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS migration_state (
@@ -392,7 +403,7 @@ BEGIN
     'learning_achievements','activity_rewards','daily_activity','user_favorites',
     'user_preferences','learning_jobs',
     'roleplay_sessions','friendships','social_points_events',
-    'social_prefs','notification_prefs','push_subscriptions'
+    'social_prefs','notification_prefs','push_subscriptions','notification_sent_log'
   ] LOOP
     EXECUTE format('DROP POLICY IF EXISTS rls_owner_all ON %I', t);
     IF has_auth_uid THEN

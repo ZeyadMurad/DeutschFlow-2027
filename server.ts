@@ -32,6 +32,7 @@ import { createRoleplayRouter } from './server/roleplayRoutes.js';
 import { createSocialRouter } from './server/socialRoutes.js';
 import { createRadioKaraokeRouter } from './server/radioKaraokeRoutes.js';
 import { createPushRouter } from './server/pushRoutes.js';
+import { createNotificationSchedulerRouter, startNotificationScheduler } from './server/notificationScheduler.js';
 import { bootstrapDatabase } from './server/db/migrate.js';
 import { isDatabaseConfigured } from './server/db/pool.js';
 import {
@@ -979,6 +980,9 @@ async function startServer() {
   app.use(createSocialRouter());
   app.use(createRadioKaraokeRouter());
   app.use(createPushRouter());
+  app.use(createNotificationSchedulerRouter());
+  // Phase 3.1 — real-data Web Push scheduler (opts-in only, quiet-hours aware)
+  startNotificationScheduler();
 
   // Database bootstrapping: idempotent schema + one-time legacy import.
   // Never blocks or crashes startup — failures log and continue on JSON.

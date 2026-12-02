@@ -182,6 +182,8 @@ export interface ReminderContext {
   dueReviews: number;
   dailyGoalMinutes: number;
   completedMinutesToday: number;
+  goalDone: boolean;
+  activeToday: boolean;
   streak: number;
   weeklyXp: number;
 }
@@ -261,6 +263,61 @@ export async function evaluateReminders(params: {
     return { fired: true, kind: chosen.kind, message: chosen.message };
   }
   return { fired: false };
+}
+
+/**
+ * Entry-time notification: the moment the app opens, tell the learner what
+ * matters NOW (due reviews / streak at risk / goal still open in the
+ * evening). Deduped per day+kind so re-entering the app never spams.
+ * Quiet hours are respected; studyDays intentionally not required — the
+ * learner is already inside the app.
+ */
+export async function evaluateEntryReminder(params: {
+  prefs: NotificationPrefs;
+  timezone: string;
+  context: ReminderContext;
+}): Promise<{ fired: boolean; kind?: string }> {
+  const prefs = params.prefs;
+  if (!prefs.enabled || Notification.permission !== 'granted') return { fired: false };
+  if (!prefs.categories.vocabReviews && !prefs.categories.learningReminders && !prefs.categories.progress) {
+    return { fired: false };
+  }
+  const now = new Date();
+  if (isQuietHours(prefs, now)) return { fired: false };
+
+  const dateKey = now.toISOString().slice(0, 10);
+  const log = pruneFiredLog(loadFiredLog());
+  const ctx = params.context;
+  const hour = now.getHours();
+
+  let kind = '';
+  let title = '';
+  let message = '';
+  if (prefs.categories.vocabReviews && ctx.dueReviews > 0 && !log[`entry|${dateKey}|reviews`]) {
+    kind = 'reviews';
+    title = `لديك ${ctx.dueReviews} مراجعة مستحقة`;
+    message = 'ابدأ بها الآن — دقيقتان تكفيان لتثبيت الكلمات قبل أن تتراكم.';
+  } else if (prefs.categories.learningReminders && ctx.streak > 0 && !ctx.activeToday && hour >= 17 && !log[`entry|${dateKey}|streak`]) {
+    kind = 'streak';
+    title = `سلسلتك ${ctx.streak} يوم في خطر 🔥`;
+    message = `لم تمارس اليوم — ${Math.max(5, (ctx.dailyGoalMinutes || 15) - ctx.completedMinutesToday)} دقائق فقط تحفظ سلسلتك.`;
+  } else if (prefs.categories.progress && ctx.goalDone && !log[`entry|${dateKey}|congrats`]) {
+    kind = 'congrats';
+    title = 'هدف اليوم مكتمل 🎉';
+    message = `أنجزت ${ctx.completedMinutesToday} دقيقة اليوم. أكمل بمراجعة سريعة أو محادثة لتثبيت المكسب.`;
+  }
+  if (!kind) return { fired: false };
+
+  const ok = await showReminderNotification({ title, message, tag: `df-entry-${kind}-${dateKey}` });
+  if (ok) {
+    log[`entry|${dateKey}|${kind}`] = true;
+    try {
+      localStorage.setItem(FIRED_LOG_KEY, JSON.stringify(log));
+    } catch {
+      /* non-fatal */
+    }
+  }
+  return { fired: ok, kind };
 }
 
 // ---------------------------------------------------------------------------

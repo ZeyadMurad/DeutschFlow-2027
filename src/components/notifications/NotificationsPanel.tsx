@@ -223,6 +223,8 @@ export const NotificationsPanel: React.FC<{ lang: UILanguage; onClose?: () => vo
         dueReviews: dueReviews || 3,
         dailyGoalMinutes: learnerProfile?.dailyGoalMinutes || 15,
         completedMinutesToday: 0,
+        goalDone: false,
+        activeToday: false,
         streak: learnerProfile?.streak.currentStreak || 0,
         weeklyXp: 0,
       },

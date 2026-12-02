@@ -29,7 +29,7 @@ import { PersistentAudioBar } from './components/players/PersistentAudioBar';
 import { YouTubeModalPlayer } from './components/players/YouTubeModalPlayer';
 import { ArticleReaderModal } from './components/readers/ArticleReaderModal';
 import { renderSectionSvgIcon } from './components/icons/SectionIcons';
-import { evaluateReminders, loadCachedPrefs } from './services/notifications';
+import { evaluateEntryReminder, evaluateReminders, loadCachedPrefs } from './services/notifications';
 import { getBrowserTimezone } from './services/api';
 import { LandingPage } from './components/landing/LandingPage';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallButton';
@@ -141,28 +141,41 @@ const NotificationSchedulerHost: React.FC = () => {
 
   React.useEffect(() => {
     if (!learnerProfile) return;
+    const buildContext = () => {
+      const completedMinutesToday = Math.round(
+        learnerProfile.activityEvents
+          .filter((ev) => ev.dateKey === new Date().toISOString().slice(0, 10))
+          .reduce((sum, ev) => sum + (ev.durationSeconds || 0), 0) / 60
+      );
+      return {
+        dueReviews: data.vocabulary.filter((v) => {
+          if (!v.nextReviewAt) return false;
+          return new Date(v.nextReviewAt).getTime() <= Date.now();
+        }).length,
+        dailyGoalMinutes: learnerProfile.dailyGoalMinutes,
+        completedMinutesToday,
+        goalDone: learnerProfile.dailyGoalMinutes > 0 && completedMinutesToday >= learnerProfile.dailyGoalMinutes,
+        activeToday: completedMinutesToday > 0,
+        streak: learnerProfile.streak.currentStreak,
+        weeklyXp: learnerProfile.xpTransactions
+          .filter((tx) => Date.now() - new Date(tx.createdAt).getTime() < 7 * 86_400_000)
+          .reduce((sum, tx) => sum + tx.amount, 0),
+      };
+    };
+    // Entry reminder — the "what matters now" moment when the app opens.
+    const prefsAtEntry = learnerProfile.notificationPrefs || loadCachedPrefs();
+    void evaluateEntryReminder({
+      prefs: prefsAtEntry,
+      timezone: learnerProfile.timezone || getBrowserTimezone(),
+      context: buildContext(),
+    });
     const tick = () => {
       const prefs = learnerProfile.notificationPrefs || loadCachedPrefs();
       if (!prefs.enabled) return;
       void evaluateReminders({
         prefs,
         timezone: learnerProfile.timezone || getBrowserTimezone(),
-        context: {
-          dueReviews: data.vocabulary.filter((v) => {
-            if (!v.nextReviewAt) return false;
-            return new Date(v.nextReviewAt).getTime() <= Date.now();
-          }).length,
-          dailyGoalMinutes: learnerProfile.dailyGoalMinutes,
-          completedMinutesToday: Math.round(
-            learnerProfile.activityEvents
-              .filter((ev) => ev.dateKey === new Date().toISOString().slice(0, 10))
-              .reduce((sum, ev) => sum + (ev.durationSeconds || 0), 0) / 60
-          ),
-          streak: learnerProfile.streak.currentStreak,
-          weeklyXp: learnerProfile.xpTransactions
-            .filter((tx) => Date.now() - new Date(tx.createdAt).getTime() < 7 * 86_400_000)
-            .reduce((sum, tx) => sum + tx.amount, 0),
-        },
+        context: buildContext(),
       });
     };
     const interval = window.setInterval(tick, 60_000);
