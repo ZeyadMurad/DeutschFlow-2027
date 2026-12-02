@@ -52,7 +52,7 @@ export const TopicHubSection: React.FC<TopicHubSectionProps> = ({
         ]);
         setArticles(
           newsRes.articles.filter((a) =>
-            ['zeit', 'faz', 'sz', 'taz'].includes(a.sourceId)
+            ['tagesschau', 'zeit', 'faz', 'sz', 'taz'].includes(a.sourceId)
           )
         );
         setVideos(
