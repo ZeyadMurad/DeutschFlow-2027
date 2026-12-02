@@ -169,6 +169,23 @@ export async function fetchNewsFeed(params?: {
   }
 }
 
+/** Full tagesschau article detail — video stream + complete text blocks. */
+export interface TagesschauArticleDetail {
+  kicker: string;
+  title: string;
+  dateIso: string;
+  videoUrl: string | null;
+  videoPoster: string | null;
+  paragraphs: Array<{ type: 'paragraph' | 'headline'; text: string }>;
+  shareUrl: string;
+}
+
+export async function fetchTagesschauArticleDetail(link: string): Promise<TagesschauArticleDetail> {
+  const res = await fetch(`/api/tagesschau/article?link=${encodeURIComponent(link)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as TagesschauArticleDetail;
+}
+
 export async function fetchCustomNewsFeeds(sources: CustomRSSSource[]): Promise<NewsArticle[]> {
   if (!sources.length) return [];
   try {

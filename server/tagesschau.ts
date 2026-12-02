@@ -1,0 +1,268 @@
+// DeutschFlow — tagesschau24 news import (video-top article experience).
+//
+// Imports real German news from the official tagesschau JSON API
+// (https://www.tagesschau.de/api2u/) exactly like the tagesschau app/site
+// presents them: video on top, text below. Items carry a direct H.264 MP4
+// stream (plays in a native <video> element on every device) plus the full
+// article content as text blocks. Everything is cached server-side for 10
+// minutes (same policy as the RSS aggregation) and normalized into the
+// existing NewsArticle pipeline, so the news hub, unified search, favorites,
+// word-tap dictionary, TTS and the learning engine keep working unchanged.
+
+import express from 'express';
+import type { NewsArticle, NewsCategory } from '../src/types/media.js';
+
+const TS_API_BASE = 'https://www.tagesschau.de/api2u';
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const SOURCE_ID = 'tagesschau';
+const SOURCE_NAME = 'tagesschau24';
+
+const CACHE_TTL_MS_FEED = CACHE_TTL_MS;
+
+interface TsImageVariants {
+  [key: string]: string;
+}
+
+interface TsStreamBlock {
+  value?: string;
+  type?: string;
+  gallery?: unknown;
+}
+
+interface TsItem {
+  type?: string;
+  title?: string;
+  topline?: string;
+  date?: string;
+  shareURL?: string;
+  sophoraId?: string;
+  ressort?: string;
+  firstSentence?: string;
+  video?: { streams?: Record<string, string>; teaserImage?: { imageVariants?: TsImageVariants } } | null;
+  teaserImage?: { imageVariants?: TsImageVariants };
+  content?: TsStreamBlock[];
+}
+
+export interface TsParagraph {
+  type: 'paragraph' | 'headline';
+  text: string;
+}
+
+export interface TsArticleDetail {
+  kicker: string;
+  title: string;
+  dateIso: string;
+  videoUrl: string | null;
+  videoPoster: string | null;
+  paragraphs: TsParagraph[];
+  shareUrl: string;
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&szlig;/g, 'ß')
+    .replace(/&auml;/g, 'ä')
+    .replace(/&ouml;/g, 'ö')
+    .replace(/&uuml;/g, 'ü')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mapCategory(ressort: string | undefined): NewsCategory {
+  const r = (ressort || '').toLowerCase();
+  if (r === 'inland') return 'politics';
+  if (r === 'ausland') return 'international';
+  if (r === 'wirtschaft') return 'business';
+  if (r === 'sport') return 'sports';
+  if (r === 'wissen' || r === 'gesundheit') return 'science';
+  if (r === 'kultur') return 'culture';
+  if (r === 'web' || r === 'netpolitik') return 'tech';
+  return 'society';
+}
+
+function pickImage(variants: TsImageVariants | undefined): string | undefined {
+  if (!variants) return undefined;
+  // Prefer a 16:9 variant (video poster shape), then anything reasonably sized.
+  const prefer = ['16x9-640', '16x9-512', '16x9-384', '16x9-256', '1x1-432', '1x1-256'];
+  for (const k of prefer) {
+    if (variants[k]) return variants[k];
+  }
+  const first = Object.values(variants)[0];
+  return typeof first === 'string' ? first : undefined;
+}
+
+function pickVideoUrl(streams: Record<string, string> | undefined): string | null {
+  if (!streams) return null;
+  // h264m = webm-friendly mid-res MP4; h264s small; h264xl large. MP4 only —
+  // HLS (.m3u8) variants are skipped because native playback needs iOS/AEX.
+  for (const key of ['h264m', 'h264s', 'h264xl', 'h264l']) {
+    const url = streams[key];
+    if (typeof url === 'string' && url.includes('.mp4') && url.startsWith('https://')) return url;
+  }
+  return null;
+}
+
+async function tsFetchJson(path: string): Promise<{ news?: TsItem[] } & Record<string, unknown>> {
+  const res = await fetch(`${TS_API_BASE}${path}`, {
+    headers: { 'User-Agent': UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`tagesschau API ${res.status}`);
+  return (await res.json()) as { news?: TsItem[] } & Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Feed (homepage) — cached
+// ---------------------------------------------------------------------------
+
+let feedCache: { data: NewsArticle[]; fetchedAt: number } | null = null;
+
+export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]> {
+  const now = Date.now();
+  if (!force && feedCache && now - feedCache.fetchedAt < CACHE_TTL_MS_FEED) return feedCache.data;
+  try {
+    const json = await tsFetchJson('/homepage');
+    const items = Array.isArray(json.news) ? json.news : [];
+    const articles: NewsArticle[] = [];
+    for (const it of items) {
+      const title = stripHtml(String(it.title || ''));
+      const link = String(it.shareURL || '');
+      if (!title || !link.startsWith('https://www.tagesschau.de/')) continue;
+      const dateIso = String(it.date || new Date().toISOString());
+      const videoUrl = pickVideoUrl(it.video?.streams);
+      const poster = pickImage(it.video?.teaserImage?.imageVariants || it.teaserImage?.imageVariants);
+      // Teaser excerpt: firstSentence, else first content paragraph
+      const firstPara =
+        it.firstSentence ||
+        stripHtml(
+          (it.content || [])
+            .filter((b) => typeof b.value === 'string' && !b.type)
+            .map((b) => String(b.value))
+            .join(' ')
+        ).slice(0, 460);
+      articles.push({
+        id: `${SOURCE_ID}_${it.sophoraId || Buffer.from(link).toString('base64url').slice(0, 20)}`,
+        title,
+        excerpt: firstPara || title,
+        link,
+        sourceId: SOURCE_ID,
+        sourceName: SOURCE_NAME,
+        category: mapCategory(it.ressort),
+        publishedAt: dateIso,
+        imageUrl: poster,
+        // The video MP4 doubles as the original audio source (TTS panel).
+        audioUrl: videoUrl || undefined,
+        isExcerpt: true,
+        cefrLevel: undefined,
+        videoUrl: videoUrl || undefined,
+        videoPoster: poster,
+        kicker: stripHtml(String(it.topline || '')) || undefined,
+      } as NewsArticle);
+    }
+    feedCache = { data: articles, fetchedAt: now };
+    return articles;
+  } catch {
+    // Serve stale data rather than an empty news hub
+    return feedCache?.data || [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Full article detail (video URL + complete text blocks) — cached by link
+// ---------------------------------------------------------------------------
+
+const detailCache = new Map<string, { data: TsArticleDetail; fetchedAt: number }>();
+
+export async function fetchTagesschauArticleDetail(link: string): Promise<TsArticleDetail | null> {
+  if (!link.startsWith('https://www.tagesschau.de/')) return null;
+  const now = Date.now();
+  const cached = detailCache.get(link);
+  if (cached && now - cached.fetchedAt < CACHE_TTL_MS_FEED) return cached.data;
+
+  // Resolve sophoraId: homepage cache first, else the URL slug (…-NNN.html)
+  const feed = await fetchTagesschauFeed(false);
+  let sophoraId = feed.find((a) => a.link === link)?.id.replace(`${SOURCE_ID}_`, '') || '';
+  if (!sophoraId) {
+    const slug = link.split('/').pop() || '';
+    const m = slug.match(/^(.+?-\d+)\.html?$/);
+    if (m) sophoraId = m[1];
+  }
+  if (!sophoraId) return null;
+
+  const raw = await tsFetchJson(`/article/${encodeURIComponent(sophoraId)}`);
+  const art = raw as unknown as TsItem & { news?: never };
+  const title = stripHtml(String(art.title || ''));
+  if (!title) return null;
+
+  const paragraphs: TsParagraph[] = [];
+  for (const block of art.content || []) {
+    const v = typeof block.value === 'string' ? block.value : '';
+    if (!v.trim()) continue;
+    const isHeadline = block.type === 'headline' || /<h[1-3][\s>]/i.test(v);
+    paragraphs.push({ type: isHeadline ? 'headline' : 'paragraph', text: stripHtml(v) });
+  }
+
+  const detail: TsArticleDetail = {
+    kicker: stripHtml(String(art.topline || '')),
+    title,
+    dateIso: String(art.date || ''),
+    videoUrl: pickVideoUrl(art.video?.streams),
+    videoPoster: pickImage(art.video?.teaserImage?.imageVariants || art.teaserImage?.imageVariants) ?? null,
+    paragraphs,
+    shareUrl: String(art.shareURL || link),
+  };
+  detailCache.set(link, { data: detail, fetchedAt: now });
+  if (detailCache.size > 200) detailCache.delete(detailCache.keys().next().value as string);
+  return detail;
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+export function createTagesschauRouter(): express.Router {
+  const router = express.Router();
+
+  router.get('/api/tagesschau/feed', async (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    try {
+      const articles = await fetchTagesschauFeed(req.query.force === '1');
+      res.json({ total: articles.length, articles });
+    } catch (e) {
+      res.status(502).json({ error: e instanceof Error ? e.message : 'tagesschau feed failed' });
+    }
+  });
+
+  router.get('/api/tagesschau/article', async (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    const link = String(req.query.link || '').trim();
+    if (!link.startsWith('https://www.tagesschau.de/')) {
+      res.status(400).json({ error: 'رابط tagesschau غير صالح.' });
+      return;
+    }
+    try {
+      const detail = await fetchTagesschauArticleDetail(link);
+      if (!detail) {
+        res.status(404).json({ error: 'لم يتم العثور على المقال في خدمة tagesschau.' });
+        return;
+      }
+      res.json(detail);
+    } catch (e) {
+      res.status(502).json({ error: e instanceof Error ? e.message : 'tagesschau article failed' });
+    }
+  });
+
+  return router;
+}

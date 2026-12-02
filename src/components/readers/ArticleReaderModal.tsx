@@ -19,7 +19,11 @@ import {
 import type { DictionaryLookupResult, NewsArticle } from '../../types/media';
 import { useUserData } from '../../context/UserDataContext';
 import { useGlobalAudio } from '../players/GlobalAudioContext';
-import { translateGermanOnDemand } from '../../services/api';
+import {
+  fetchTagesschauArticleDetail,
+  translateGermanOnDemand,
+  type TagesschauArticleDetail,
+} from '../../services/api';
 
 interface ArticleReaderModalProps {
   article: NewsArticle | null;
@@ -86,6 +90,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const [focusMode, setFocusMode] = useState(false);
   const [activeReadingSec, setActiveReadingSec] = useState(0);
 
+  // tagesschau import — full article detail (video stream + complete text)
+  const [tsDetail, setTsDetail] = useState<TagesschauArticleDetail | null>(null);
+  const [tsLoading, setTsLoading] = useState(false);
+  const [tsError, setTsError] = useState('');
+
   // Interactive German dictionary & vocab saving
   const [selectedWord, setSelectedWord] = useState('');
   const [selectedTokenIndex, setSelectedTokenIndex] = useState<string | null>(null);
@@ -114,6 +123,16 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       setNoteInput('');
       setSavedNotice(false);
       setActiveReadingSec(0);
+      // tagesschau import: fetch the full article (video URL + all text blocks)
+      setTsDetail(null);
+      setTsError('');
+      if (article.sourceId === 'tagesschau' || article.videoUrl) {
+        setTsLoading(true);
+        fetchTagesschauArticleDetail(article.link)
+          .then((d) => setTsDetail(d))
+          .catch(() => setTsError('تعذر تحميل النص الكامل — يُعرض المقتطف الرسمي.'))
+          .finally(() => setTsLoading(false));
+      }
     }
   }, [article, recordHistory]);
 
@@ -208,6 +227,35 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       : fontSize === 'lg'
       ? 'text-xl'
       : 'text-2xl';
+
+  // tagesschau import — video-top layout data (stream falls back to list data)
+  const isTsVideoArticle = Boolean(article && (article.sourceId === 'tagesschau' || article.videoUrl));
+  const videoSrc = tsDetail?.videoUrl || article?.videoUrl || null;
+  const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
+  const tsKicker = tsDetail?.kicker || article?.kicker || '';
+
+  // Shared tappable-token renderer: every German word opens the dictionary
+  const renderTappableTokens = (text: string, keyPrefix: string, sourceBlock: string) =>
+    text.split(/(\s+)/).map((tok, i) => {
+      if (/^\s+$/.test(tok)) return <React.Fragment key={`${keyPrefix}_${i}`}>{tok}</React.Fragment>;
+      const tKey = `${keyPrefix}_${i}`;
+      const active = selectedTokenIndex === tKey;
+      return (
+        <button
+          key={tKey}
+          type="button"
+          onClick={() => handleWordClick(tok, tKey, sourceBlock)}
+          className={`inline rounded-md px-0.5 transition-colors cursor-pointer text-start ${
+            active
+              ? 'bg-[#C8962E]/30 text-[#093D38] dark:text-[#E8C35A] ring-1 ring-[#C8962E]'
+              : 'hover:bg-[#C8962E]/20 focus:bg-[#C8962E]/25'
+          }`}
+          title="اضغط لترجمة هذه الكلمة وحفظها"
+        >
+          {tok}
+        </button>
+      );
+    });
 
   const speakWordDe = (word: string) => {
     if (!word.trim() || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -445,13 +493,37 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
         {/* Reading body */}
         <div className="p-5 sm:p-8 max-h-[75vh] overflow-y-auto space-y-6">
           <div className="max-w-2xl mx-auto space-y-4">
-            {article.imageUrl && !focusMode && (
+            {/* tagesschau-style article experience: VIDEO ON TOP, text below */}
+            {videoSrc && (
+              <video
+                key={videoSrc}
+                src={videoSrc}
+                poster={videoPoster || undefined}
+                controls
+                playsInline
+                preload="metadata"
+                className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
+                aria-label={article.title}
+              />
+            )}
+
+            {article.imageUrl && !focusMode && !videoSrc && (
               <img
                 src={article.imageUrl}
                 alt={article.title}
                 referrerPolicy="no-referrer"
                 className="w-full max-h-72 object-cover rounded-xl border border-[#0E4B4B]/10 dark:border-[#3EF2DF]/24"
               />
+            )}
+
+            {tsKicker && (
+              <div
+                className="text-sm font-medium text-[#52615D] dark:text-[#9EC5BE]"
+                dir="ltr"
+                lang="de"
+              >
+                {tsKicker}
+              </div>
             )}
 
             {/* Tappable German Headline */}
@@ -484,7 +556,15 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
             <div className="text-xs text-[#52615D] dark:text-[#9EC5BE] bg-[#EFE8D8]/75 dark:bg-[#08352F] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <span>
-                {article.audioUrl
+                {tsDetail
+                  ? 'النص الكامل الرسمي من tagesschau — اضغط على أي كلمة ألمانية للترجمة الفورية والحفظ.'
+                  : tsLoading
+                  ? 'جارٍ استيراد النص الكامل والفيديو من tagesschau...'
+                  : tsError
+                  ? tsError
+                  : isTsVideoArticle
+                  ? 'جاهز — الفيديو الأصلي أعلاه مع المقتطف الرسمي.'
+                  : article.audioUrl
                   ? 'الصوت المتاح: تسجيل صوتي أصلي من المصدر الرسمي'
                   : 'ملاحظة: يتم عرض المقتطف المتاح رسمياً من خلاصة RSS — اضغط على أي كلمة ألمانية للترجمة الفورية والحفظ.'}
               </span>
@@ -499,7 +579,32 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
               </a>
             </div>
 
-            {/* Interactive German Prose (tap any word!) */}
+            {/* Interactive German Prose (tap any word!) — full tagesschau text when imported */}
+            {tsDetail && tsDetail.paragraphs.length > 0 ? (
+              <div className="space-y-4">
+                {tsDetail.paragraphs.map((para, idx) =>
+                  para.type === 'headline' ? (
+                    <h3
+                      key={idx}
+                      dir="ltr"
+                      lang="de"
+                      className={`${fontSizeClass} font-editorial font-semibold text-[#0E4B4B] dark:text-[#7FF9EB] leading-snug pt-1`}
+                    >
+                      {renderTappableTokens(para.text, `ts_h_${idx}`, para.text)}
+                    </h3>
+                  ) : (
+                    <p
+                      key={idx}
+                      className={`${fontSizeClass} leading-relaxed text-[#1A2421] dark:text-[#F4EFE3] font-german select-text`}
+                      dir="ltr"
+                      lang="de"
+                    >
+                      {renderTappableTokens(para.text, `ts_p_${idx}`, para.text)}
+                    </p>
+                  )
+                )}
+              </div>
+            ) : (
             <p
               className={`${fontSizeClass} leading-relaxed text-[#1A2421] dark:text-[#F4EFE3] font-german select-text`}
               dir="ltr"
@@ -526,6 +631,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                 );
               })}
             </p>
+            )}
 
             {/* Upgraded Compact German Dictionary Panel */}
             {!focusMode && (

@@ -99,6 +99,10 @@ export interface NewsArticle {
   audioUrl?: string;
   isExcerpt: boolean;
   cefrLevel?: CEFRLevel;
+  /** tagesschau import — video-top article experience (MP4, native <video>) */
+  videoUrl?: string;
+  videoPoster?: string;
+  kicker?: string;
 }
 
 export type YouTubeCategory =

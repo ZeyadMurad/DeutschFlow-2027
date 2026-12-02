@@ -108,6 +108,7 @@ import type {
   VocabReviewRating,
   YouTubeVideo,
 } from './src/types/media.js';
+import { createTagesschauRouter, fetchTagesschauFeed } from './server/tagesschau.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -632,16 +633,34 @@ async function fetchSingleNewsFeed(
 }
 
 async function fetchAllNews(force = false): Promise<NewsArticle[]> {
-  const results = await Promise.all(NEWS_SOURCES.map((s) => fetchSingleNewsFeed(s, force)));
-  const combined = results.flat();
+  // tagesschau24 import joins the RSS pipeline: video-top articles with the
+  // official MP4 stream + full text, deduped together with the RSS feeds.
+  const [rssResults, tsArticles] = await Promise.all([
+    Promise.all(NEWS_SOURCES.map((s) => fetchSingleNewsFeed(s, force))),
+    fetchTagesschauFeed(force),
+  ]);
+  const combined = [...tsArticles, ...rssResults.flat()];
   const seenLinks = new Set<string>();
   const seenTitles = new Set<string>();
+  // Same tagesschau story can arrive via the JSON API (video + full text) and
+  // via the legacy RSS feed (text-only). Drop the RSS copy when the API copy
+  // (always carries `kicker`) covers the same article slug.
+  const apiTsSlugs = new Set(
+    tsArticles
+      .map((t) => (t.link.split('/').pop() || '').replace(/\.html?$/, '').toLowerCase())
+      .filter(Boolean)
+  );
   const deduped: NewsArticle[] = [];
 
   combined.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
   for (const art of combined) {
     const normLink = art.link.split('?')[0].toLowerCase();
     const normTitle = art.title.toLowerCase().trim();
+    const tsSlug =
+      art.sourceId === 'tagesschau'
+        ? (art.link.split('/').pop() || '').replace(/\.html?$/, '').toLowerCase()
+        : '';
+    if (tsSlug && apiTsSlugs.has(tsSlug) && !art.kicker) continue;
     if (seenLinks.has(normLink) || seenTitles.has(normTitle)) continue;
     seenLinks.add(normLink);
     seenTitles.add(normTitle);
@@ -981,6 +1000,8 @@ async function startServer() {
   app.use(createRadioKaraokeRouter());
   app.use(createPushRouter());
   app.use(createNotificationSchedulerRouter());
+  // tagesschau24 import: feed + full article detail (video-top experience)
+  app.use(createTagesschauRouter());
   // Phase 3.1 — real-data Web Push scheduler (opts-in only, quiet-hours aware)
   startNotificationScheduler();
 
