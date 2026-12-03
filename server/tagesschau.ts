@@ -188,12 +188,24 @@ function parseArdPlayerConfigs(html: string): ArdPlayerConfig[] {
 }
 
 export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
-  const res = await fetch('https://www.tagesschau.de/video', {
-    headers: { 'User-Agent': UA, Accept: 'text/html' },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) throw new Error(`tagesschau video page ${res.status}`);
-  const html = await res.text();
+  // Datacenter IPs sometimes get a consent interstitial or a slow 763 KB
+  // page — retry a couple of times before giving up.
+  let html = '';
+  let ok = false;
+  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+    try {
+      const res = await fetch('https://www.tagesschau.de/video', {
+        headers: { 'User-Agent': UA, Accept: 'text/html' },
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (!res.ok) throw new Error(`tagesschau video page ${res.status}`);
+      html = await res.text();
+      ok = html.includes('"mc":{"streams"') || html.includes('&quot;mc&quot;');
+    } catch {
+      // retry
+    }
+  }
+  if (!ok) return [];
   const configs = parseArdPlayerConfigs(html);
   const articles: NewsArticle[] = [];
   const seen = new Set<string>();
