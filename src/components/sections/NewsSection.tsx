@@ -149,7 +149,8 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
         latest: a.publishedAt,
       };
       cur.count += 1;
-      if (a.videoUrl) cur.videos += 1;
+      // video badge counts resolved streams AND /video/ article pages
+      if (a.videoUrl || a.link.includes('/video/')) cur.videos += 1;
       if (new Date(a.publishedAt).getTime() > new Date(cur.latest).getTime()) {
         cur.latest = a.publishedAt;
       }
@@ -386,7 +387,9 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                         }}
                         className="w-full h-full object-cover"
                       />
-                      {art.videoUrl && (
+                      {/* video badge: resolved stream OR a /video/ article page
+                          (ZDF heute etc. resolve the full stream on open) */}
+                      {(art.videoUrl || art.link.includes('/video/')) && (
                         <span className="absolute top-2.5 start-2.5 px-2 py-1 rounded-lg bg-[#FF5A4E] text-white text-[10px] font-bold inline-flex items-center gap-1">
                           <Play className="w-3 h-3 fill-current" />
                           فيديو

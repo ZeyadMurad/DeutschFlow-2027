@@ -21,6 +21,8 @@ export interface ArticleDetail extends TsArticleDetail {
   mediaCaption?: string;
   /** Source attribution line, e.g. "tagesschau, Das Erste, 28.11.2026 • 20:00 Uhr" */
   attribution?: string;
+  /** Full-length video duration in seconds (ZDF ISO PT23M42S → 1422) */
+  videoDuration?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +181,12 @@ function extractParagraphsFromHtml(html: string): Array<{ type: 'paragraph' | 'h
   let m: RegExpExecArray | null;
   while ((m = re.exec(body)) !== null) {
     const t = stripHtml(m[1]);
-    if (t.length >= 70 && t.split(' ').length >= 10) paras.push(t);
+    if (t.length < 70 || t.split(' ').length < 10) continue;
+    // Hide non-article boilerplate: newsletter plugs, related-story links,
+    // service notices — only real body paragraphs survive.
+    if (/^(Mehr (zum|über)|Weitere (Meldungen|Nachrichten|Themen|Artikel)|Nachrichten von|Newsletter|Anzeige\b|Copyright|©|Alle Rechte|Zur Startseite|Jetzt (abonnieren|testen)|Folgen Sie|Stand:|Quelle:|Redaktion|Themenseite|Mehr Infos|Hinweis:|Diese Seite|Teilen|Kommentare|E-Mail|Drucken|Artikel merken|Feedback)/i.test(t)) continue;
+    if (/(Newsletter|Abonnieren Sie|geistiges Eigentum|Urheberrecht)/i.test(t) && t.length < 220) continue;
+    paras.push(t);
     if (paras.length >= 40) break;
   }
   // Drop nav/boilerplate duplicates
@@ -199,6 +206,15 @@ function extractParagraphsFromHtml(html: string): Array<{ type: 'paragraph' | 'h
 
 const detailCache = new Map<string, { data: ArticleDetail; fetchedAt: number }>();
 
+/** ISO-8601 duration (PT23M42S) → total seconds, for full-length ZDF-style videos. */
+function extractDurationFromHtml(html: string): number | null {
+  const m = html.match(/"duration"\s*:\s*"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"/i);
+  if (!m) return null;
+  const h = Number(m[1] || 0), mi = Number(m[2] || 0), s = Number(m[3] || 0);
+  const total = h * 3600 + mi * 60 + s;
+  return total > 0 ? total : null;
+}
+
 async function genericArticleDetail(link: string): Promise<ArticleDetail | null> {
   const html = await fetchHtml(link);
   const videoUrl = extractVideoFromHtml(html);
@@ -217,6 +233,7 @@ async function genericArticleDetail(link: string): Promise<ArticleDetail | null>
     paragraphs,
     shareUrl: link,
     mediaCaption: caption || undefined,
+    videoDuration: extractDurationFromHtml(html) || undefined,
     attribution: undefined,
   };
 }

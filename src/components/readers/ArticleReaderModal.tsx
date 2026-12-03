@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   BookmarkPlus,
@@ -235,6 +235,50 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const videoSrc = tsDetail?.videoUrl || article?.videoUrl || null;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
+
+  // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
+  // Safari plays them natively; everywhere else we attach hls.js dynamically.
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
+  const isHls = Boolean(videoSrc && /\.m3u8(\?|$)/i.test(videoSrc));
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !videoSrc || !isHls) return;
+    let hls: { destroy: () => void } | null = null;
+    let cancelled = false;
+    (async () => {
+      if (el.canPlayType('application/vnd.apple.mpegurl')) {
+        el.src = videoSrc; // native (iOS Safari)
+        return;
+      }
+      try {
+        const mod = await import('hls.js');
+        const Hls = mod.default;
+        if (cancelled || !Hls?.isSupported()) return;
+        const inst = new Hls({ enableWorker: true });
+        inst.loadSource(videoSrc);
+        inst.attachMedia(el);
+        hls = inst;
+      } catch {
+        // final fallback: try the URL directly
+        el.src = videoSrc;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+    };
+  }, [videoSrc, isHls]);
+
+  const fmtDuration = (s: number) => {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+      : `${m}:${String(sec).padStart(2, '0')}`;
+  };
+  const shownDuration =
+    tsDetail?.videoDuration ||
+    (videoRealDuration && videoRealDuration > 1 ? Math.round(videoRealDuration) : null);
 
   // Shared tappable-token renderer: every German word opens the dictionary
   const renderTappableTokens = (text: string, keyPrefix: string, sourceBlock: string) =>
@@ -499,18 +543,36 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                 real playback: starts immediately (muted autoplay, unmute by tap) */}
             {videoSrc && (
               <figure className="space-y-1.5">
-                <video
-                  key={videoSrc}
-                  src={videoSrc}
-                  poster={videoPoster || undefined}
-                  controls
-                  autoPlay
-                  muted
-                  playsInline
-                  preload="auto"
-                  className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
-                  aria-label={article.title}
-                />
+                <div className="relative">
+                  <video
+                    key={videoSrc}
+                    ref={videoRef}
+                    src={isHls ? undefined : videoSrc}
+                    poster={videoPoster || undefined}
+                    controls
+                    autoPlay
+                    muted
+                    playsInline
+                    preload="auto"
+                    onLoadedMetadata={(e) => {
+                      const d = e.currentTarget.duration;
+                      if (Number.isFinite(d) && d > 1) setVideoRealDuration(d);
+                    }}
+                    className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
+                    aria-label={article.title}
+                  />
+                  {/* Full-length badge — mirrors the publisher's real runtime */}
+                  {shownDuration && shownDuration > 60 && (
+                    <span className="absolute top-2.5 left-2.5 z-10 rounded-lg bg-black/70 px-2.5 py-1 text-xs font-bold text-white font-mono-num pointer-events-none">
+                      {fmtDuration(shownDuration)}
+                    </span>
+                  )}
+                </div>
+                {shownDuration && shownDuration > 60 && (
+                  <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE] text-center">
+                    الفيديو الكامل بنفس مدة الموقع: {fmtDuration(shownDuration)}
+                  </p>
+                )}
                 {(tsDetail?.mediaCaption || tsDetail?.attribution || videoPoster) && (
                   <figcaption className="space-y-1 pt-0.5">
                     {tsDetail?.mediaCaption && (
@@ -556,7 +618,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
             {/* Tappable German Headline */}
             <h2
-              className="text-2xl sm:text-3xl font-editorial font-semibold text-[#1A2421] dark:text-[#F4EFE3] leading-snug"
+              className="text-2xl sm:text-3xl font-editorial font-bold text-[#155FA0] dark:text-[#7FB7EE] leading-snug"
               dir="ltr"
               lang="de"
             >
@@ -623,7 +685,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                   ) : (
                     <p
                       key={idx}
-                      className={`${fontSizeClass} leading-relaxed text-[#1A2421] dark:text-[#F4EFE3] font-german select-text`}
+                      className={`${fontSizeClass} ${
+                        idx === 0
+                          ? 'font-bold text-[#0B2E50] dark:text-[#CFE3F5] leading-relaxed'
+                          : 'leading-relaxed'
+                      } text-[#1A2421] dark:text-[#F4EFE3] font-german select-text`}
                       dir="ltr"
                       lang="de"
                     >

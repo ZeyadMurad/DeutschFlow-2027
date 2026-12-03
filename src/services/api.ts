@@ -191,6 +191,8 @@ export async function fetchTagesschauArticleDetail(link: string): Promise<Tagess
 export interface ArticleDetail extends TagesschauArticleDetail {
   mediaCaption?: string;
   attribution?: string;
+  /** Full-length video duration in seconds (e.g. ZDF PT23M42S → 1422) */
+  videoDuration?: number;
 }
 
 export async function fetchArticleDetail(link: string): Promise<ArticleDetail> {

@@ -84,6 +84,8 @@ export interface NewsSourceMeta {
   accessType: 'free_rss' | 'excerpt_only' | 'simplified';
   /** Appended to feed links lacking a page suffix (e.g. n-tv guids) */
   linkSuffix?: string;
+  /** Max headlines imported from this magazine's feed (default 20) */
+  maxItems?: number;
   cefrLevel?: CEFRLevel;
   country?: string;
 }

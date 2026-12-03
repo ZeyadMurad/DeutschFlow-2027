@@ -582,6 +582,7 @@ async function fetchSingleNewsFeed(
     category: NewsCategory;
     accessType: 'free_rss' | 'excerpt_only' | 'simplified';
     linkSuffix?: string;
+    maxItems?: number;
     cefrLevel?: NewsArticle['cefrLevel'];
   },
   force = false
@@ -610,7 +611,7 @@ async function fetchSingleNewsFeed(
     }
 
     const articles: NewsArticle[] = [];
-    for (const item of rawItems.slice(0, 20)) {
+    for (const item of rawItems.slice(0, source.maxItems ?? 20)) {
       const title = stripHtml(item.title);
       const linkRaw = extractLinkFromEntry(item);
       const validLink = validateExternalUrl(linkRaw);
@@ -710,9 +711,14 @@ async function fetchAllNews(force = false): Promise<NewsArticle[]> {
         ? (art.link.split('/').pop() || '').replace(/\.html?$/, '').toLowerCase()
         : '';
     if (tsSlug && apiTsSlugs.has(tsSlug) && !art.kicker) continue;
-    if (seenLinks.has(normLink) || seenTitles.has(normTitle)) continue;
-    seenLinks.add(normLink);
-    seenTitles.add(normTitle);
+    // Duplicate suppression runs WITHIN one magazine only: the same story
+    // may legitimately appear under two channels (DW Top + DW), and each
+    // chip must still show its own full headline count.
+    const linkKey = `${art.sourceId}:${normLink}`;
+    const titleKey = `${art.sourceId}:${normTitle}`;
+    if (seenLinks.has(linkKey) || seenTitles.has(titleKey)) continue;
+    seenLinks.add(linkKey);
+    seenTitles.add(titleKey);
     deduped.push(art);
   }
   return deduped;
