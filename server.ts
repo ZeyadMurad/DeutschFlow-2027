@@ -108,7 +108,7 @@ import type {
   VocabReviewRating,
   YouTubeVideo,
 } from './src/types/media.js';
-import { createTagesschauRouter, fetchTagesschauFeed } from './server/tagesschau.js';
+import { createTagesschauRouter, fetchTagesschauFeed, refreshTsvideoCache } from './server/tagesschau.js';
 import { createNewsStudioRouter } from './server/newsStudio.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -697,6 +697,7 @@ async function fetchAllNews(force = false): Promise<NewsArticle[]> {
   // (always carries `kicker`) covers the same article slug.
   const apiTsSlugs = new Set(
     tsArticles
+      .filter((t) => !t.id.startsWith('tsvideo_')) // Mediathek items aren't API duplicates
       .map((t) => (t.link.split('/').pop() || '').replace(/\.html?$/, '').toLowerCase())
       .filter(Boolean)
   );
@@ -706,8 +707,9 @@ async function fetchAllNews(force = false): Promise<NewsArticle[]> {
   for (const art of combined) {
     const normLink = art.link.split('?')[0].toLowerCase();
     const normTitle = art.title.toLowerCase().trim();
+    const isTsVideoItem = art.id.startsWith('tsvideo_');
     const tsSlug =
-      art.sourceId === 'tagesschau'
+      art.sourceId === 'tagesschau' && !isTsVideoItem
         ? (art.link.split('/').pop() || '').replace(/\.html?$/, '').toLowerCase()
         : '';
     if (tsSlug && apiTsSlugs.has(tsSlug) && !art.kicker) continue;
@@ -2215,6 +2217,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`DeutschFlow server running at http://localhost:${PORT}`);
+    // Warm the tagesschau24 Mediathek cache in the quiet moment after boot —
+    // the 763 KB /video page fetch is flaky under concurrent feed load.
+    void refreshTsvideoCache(true).catch(() => {});
+    // …and again once the boot-time feeds have settled.
+    setTimeout(() => { void refreshTsvideoCache(true).catch(() => {}); }, 60_000);
   });
 }
 

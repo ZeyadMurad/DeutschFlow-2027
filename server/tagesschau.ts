@@ -275,26 +275,57 @@ let feedCache: { data: NewsArticle[]; fetchedAt: number } | null = null;
 // more video entries (real full-length MP4 streams from the publisher).
 const TS_FEED_PATHS = ['/homepage', '/newsticker', '/inland', '/wirtschaft', '/ausland', '/sport'];
 
+// Mediathek cache: the /video page (763 KB) fetch is flaky when it competes
+// with ~20 concurrent feed fetches on Render. It succeeds reliably in a
+// quiet moment (proven by /api/debug/tsvideo), so it refreshes in the
+// background and merges into the next feed build.
+let tsvideoCache: { data: NewsArticle[]; fetchedAt: number } | null = null;
+let tsvideoInflight = false;
+
+export async function refreshTsvideoCache(force = false): Promise<NewsArticle[]> {
+  if (tsvideoInflight) return tsvideoCache?.data || [];
+  if (!force && tsvideoCache && Date.now() - tsvideoCache.fetchedAt < 10 * 60 * 1000) {
+    return tsvideoCache.data;
+  }
+  tsvideoInflight = true;
+  try {
+    const v = await fetchTagesschauVideoPage();
+    if (v.length > 0) {
+      tsvideoCache = { data: v, fetchedAt: Date.now() };
+      feedCache = null; // force the next build to merge the videos immediately
+    }
+    return v;
+  } finally {
+    tsvideoInflight = false;
+  }
+}
+
+function mergeTsvideo(articles: NewsArticle[]): NewsArticle[] {
+  if (!tsvideoCache) return articles;
+  const seenIds = new Set(articles.map((a) => a.id));
+  const merged = [...articles];
+  for (const v of tsvideoCache.data) {
+    if (!seenIds.has(v.id)) merged.unshift(v); // freshest broadcasts first
+    seenIds.add(v.id);
+  }
+  return merged;
+}
+
 export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]> {
   const now = Date.now();
   if (!force && feedCache && now - feedCache.fetchedAt < CACHE_TTL_MS_FEED) return feedCache.data;
   try {
-    const [results, videoPage] = await Promise.allSettled([
-      Promise.allSettled(TS_FEED_PATHS.map((p) => tsFetchJson(p))),
-      fetchTagesschauVideoPage(),
-    ]);
+    const results = await Promise.allSettled(TS_FEED_PATHS.map((p) => tsFetchJson(p)));
     const seenSophora = new Set<string>();
     const items: any[] = [];
-    if (results.status === 'fulfilled') {
-      for (const r of results.value) {
-        if (r.status !== 'fulfilled') continue;
-        const news = Array.isArray((r.value as any)?.news) ? (r.value as any).news : [];
-        for (const it of news) {
-          const key = String(it.sophoraId || it.shareURL || it.title || '');
-          if (!key || seenSophora.has(key)) continue;
-          seenSophora.add(key);
-          items.push(it);
-        }
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      const news = Array.isArray((r.value as any)?.news) ? (r.value as any).news : [];
+      for (const it of news) {
+        const key = String(it.sophoraId || it.shareURL || it.title || '');
+        if (!key || seenSophora.has(key)) continue;
+        seenSophora.add(key);
+        items.push(it);
       }
     }
     const articles: NewsArticle[] = [];
@@ -335,17 +366,15 @@ export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]>
     }
     // Newest first, sane cap — ticker + sections together can exceed 200.
     articles.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-    // Mediathek videos join the same tagesschau24 channel (full-length MP4s)
-    if (videoPage.status === 'fulfilled') {
-      const seenIds = new Set(articles.map((a) => a.id));
-      for (const v of videoPage.value) {
-        if (!seenIds.has(v.id)) {
-          articles.unshift(v); // Mediathek items are the freshest broadcasts
-          seenIds.add(v.id);
-        }
-      }
+    // Mediathek videos join the same tagesschau24 channel (full-length MP4s).
+    // On the first request the background cache may still be warming — kick
+    // it off and it merges into every later build (auto-refresh every 5 min).
+    const finalArticles = tsvideoCache ? mergeTsvideo(articles) : articles;
+    // keep the background cache fresh (10 min TTL, non-blocking)
+    if (!tsvideoCache || Date.now() - tsvideoCache.fetchedAt > 10 * 60 * 1000) {
+      void refreshTsvideoCache(true).catch(() => {});
     }
-    feedCache = { data: articles.slice(0, 110), fetchedAt: now };
+    feedCache = { data: finalArticles.slice(0, 110), fetchedAt: now };
     return feedCache.data;
   } catch {
     // Serve stale data rather than an empty news hub
