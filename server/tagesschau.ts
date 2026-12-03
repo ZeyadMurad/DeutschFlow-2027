@@ -187,12 +187,19 @@ function parseArdPlayerConfigs(html: string): ArdPlayerConfig[] {
   return configs;
 }
 
+// Last attempt instrumentation (visible via /api/debug/tsvideo)
+export const tsvideoDebug: { at: string; ok: boolean; count: number; error: string; ms: number } = {
+  at: '', ok: false, count: 0, error: '', ms: 0,
+};
+
 export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
   // Datacenter IPs sometimes get a consent interstitial or a slow 763 KB
-  // page — retry a couple of times before giving up.
+  // page — retry a few times before giving up.
+  const t0 = Date.now();
   let html = '';
   let ok = false;
-  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+  let lastErr = '';
+  for (let attempt = 0; attempt < 3 && !ok; attempt++) {
     try {
       const res = await fetch('https://www.tagesschau.de/video', {
         headers: { 'User-Agent': UA, Accept: 'text/html' },
@@ -201,11 +208,15 @@ export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
       if (!res.ok) throw new Error(`tagesschau video page ${res.status}`);
       html = await res.text();
       ok = html.includes('"mc":{"streams"') || html.includes('&quot;mc&quot;');
-    } catch {
-      // retry
+      if (!ok) lastErr = `page ok but no player configs (len ${html.length})`;
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100);
     }
   }
-  if (!ok) return [];
+  if (!ok) {
+    Object.assign(tsvideoDebug, { at: new Date().toISOString(), ok: false, count: 0, error: lastErr, ms: Date.now() - t0 });
+    return [];
+  }
   const configs = parseArdPlayerConfigs(html);
   const articles: NewsArticle[] = [];
   const seen = new Set<string>();
@@ -244,6 +255,7 @@ export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
       isExcerpt: true,
     } as NewsArticle);
   }
+  Object.assign(tsvideoDebug, { at: new Date().toISOString(), ok: true, count: articles.length, error: '', ms: Date.now() - t0 });
   return articles;
 }
 

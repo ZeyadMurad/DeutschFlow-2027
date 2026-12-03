@@ -1536,6 +1536,7 @@ async function startServer() {
   // Temporary diagnostics: what does THIS server actually get from the
   // tagesschau Mediathek page?
   app.get('/api/debug/tsvideo', async (_req, res) => {
+    const { tsvideoDebug } = await import('./server/tagesschau');
     try {
       const r = await fetch('https://www.tagesschau.de/video', {
         headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
@@ -1543,15 +1544,11 @@ async function startServer() {
       });
       const t = await r.text();
       res.json({
-        status: r.status,
-        len: t.length,
-        mcEscaped: (t.match(/&quot;mc&quot;/g) || []).length,
-        mcPlain: (t.match(/"mc":\s*\{"streams"/g) || []).length,
-        consentMarkers: /consent|cmpbox|sp-message|Einwilligung/i.test(t),
-        title: (t.match(/<title>([^<]+)<\/title>/) || [])[1] || '',
+        live: { status: r.status, len: t.length, mcEscaped: (t.match(/&quot;mc&quot;/g) || []).length },
+        lastFeedAttempt: tsvideoDebug,
       });
     } catch (e) {
-      res.json({ error: String(e).slice(0, 140) });
+      res.json({ error: String(e).slice(0, 140), lastFeedAttempt: tsvideoDebug });
     }
   });
 
