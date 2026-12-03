@@ -126,6 +126,116 @@ async function tsFetchJson(path: string): Promise<{ news?: TsItem[] } & Record<s
 }
 
 // ---------------------------------------------------------------------------
+// Mediathek videos (tagesschau.de/video) — real full-length progressive MP4s
+// ---------------------------------------------------------------------------
+
+interface ArdPlayerConfig {
+  mediadescription?: string;
+  posterImage?: { urlS?: string; urlM?: string; urlL?: string } | string;
+  mc?: {
+    streams?: Array<{ media?: Array<{ url?: string; maxHResolutionPx?: number; mimeType?: string }> }>;
+    meta?: Record<string, unknown>;
+  };
+}
+
+function unescapeHtmlEntities(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+/** Extract the embedded ARD player configs from the /video page HTML. */
+function parseArdPlayerConfigs(html: string): ArdPlayerConfig[] {
+  const u = unescapeHtmlEntities(html);
+  const configs: ArdPlayerConfig[] = [];
+  let from = 0;
+  while (configs.length < 40) {
+    const p = u.indexOf('"mc":{"streams"', from);
+    if (p < 0) break;
+    // walk back to the enclosing top-level '{'
+    let depth = 0;
+    let start = -1;
+    for (let k = p; k > p - 20000; k--) {
+      const c = u[k];
+      if (c === '}') depth++;
+      else if (c === '{') {
+        if (depth === 0) { start = k; break; }
+        depth--;
+      }
+    }
+    if (start < 0) { from = p + 1; continue; }
+    // walk forward to the matching '}'
+    let d = 0, end = -1, q = false;
+    for (let k = start; k < u.length; k++) {
+      const c = u[k];
+      if (q) {
+        if (c === '\\') { k++; continue; }
+        if (c === '"') q = false;
+        continue;
+      }
+      if (c === '"') q = true;
+      else if (c === '{') d++;
+      else if (c === '}') { d--; if (d === 0) { end = k + 1; break; } }
+    }
+    if (end < 0) break;
+    try { configs.push(JSON.parse(u.slice(start, end))); } catch { /* skip malformed */ }
+    from = end;
+  }
+  return configs;
+}
+
+export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
+  const res = await fetch('https://www.tagesschau.de/video', {
+    headers: { 'User-Agent': UA, Accept: 'text/html' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`tagesschau video page ${res.status}`);
+  const html = await res.text();
+  const configs = parseArdPlayerConfigs(html);
+  const articles: NewsArticle[] = [];
+  const seen = new Set<string>();
+  for (const cfg of configs) {
+    const title = stripHtml(String(cfg.mediadescription || '')).trim();
+    const media = cfg.mc?.streams?.[0]?.media || [];
+    // prefer the highest progressive MP4 rendition (webxxl = 1080p)
+    let best: { url: string; h: number } | null = null;
+    for (const m of media) {
+      const url = String(m.url || '');
+      if (!url.startsWith('https://') || !url.includes('.mp4') || url.includes('?download')) continue;
+      const h = Number(m.maxHResolutionPx || 0);
+      if (!best || h > best.h) best = { url, h };
+    }
+    if (!title || !best) continue;
+    const vid = (best.url.match(/TV-\d{8}-\d{4}-\d{4}/) || [])[0] || Buffer.from(best.url).toString('base64url').slice(0, 24);
+    if (seen.has(vid)) continue;
+    seen.add(vid);
+    const poster =
+      typeof cfg.posterImage === 'string'
+        ? cfg.posterImage
+        : cfg.posterImage?.urlL || cfg.posterImage?.urlM || cfg.posterImage?.urlS || undefined;
+    const metaShare = cfg.mc?.meta && typeof cfg.mc.meta.shareURL === 'string' ? cfg.mc.meta.shareURL : '';
+    articles.push({
+      id: `tsvideo_${vid}`,
+      title,
+      excerpt: title,
+      link: metaShare.startsWith('https') ? metaShare : 'https://www.tagesschau.de/video',
+      sourceId: SOURCE_ID,
+      sourceName: SOURCE_NAME,
+      category: 'politics',
+      publishedAt: new Date().toISOString(),
+      imageUrl: poster,
+      videoUrl: best.url,
+      videoPoster: poster,
+      isExcerpt: true,
+    } as NewsArticle);
+  }
+  return articles;
+}
+
+// ---------------------------------------------------------------------------
 // Feed (homepage) — cached
 // ---------------------------------------------------------------------------
 
@@ -140,19 +250,22 @@ export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]>
   const now = Date.now();
   if (!force && feedCache && now - feedCache.fetchedAt < CACHE_TTL_MS_FEED) return feedCache.data;
   try {
-    const results = await Promise.allSettled(
-      TS_FEED_PATHS.map((p) => tsFetchJson(p))
-    );
+    const [results, videoPage] = await Promise.allSettled([
+      Promise.allSettled(TS_FEED_PATHS.map((p) => tsFetchJson(p))),
+      fetchTagesschauVideoPage(),
+    ]);
     const seenSophora = new Set<string>();
     const items: any[] = [];
-    for (const r of results) {
-      if (r.status !== 'fulfilled') continue;
-      const news = Array.isArray((r.value as any)?.news) ? (r.value as any).news : [];
-      for (const it of news) {
-        const key = String(it.sophoraId || it.shareURL || it.title || '');
-        if (!key || seenSophora.has(key)) continue;
-        seenSophora.add(key);
-        items.push(it);
+    if (results.status === 'fulfilled') {
+      for (const r of results.value) {
+        if (r.status !== 'fulfilled') continue;
+        const news = Array.isArray((r.value as any)?.news) ? (r.value as any).news : [];
+        for (const it of news) {
+          const key = String(it.sophoraId || it.shareURL || it.title || '');
+          if (!key || seenSophora.has(key)) continue;
+          seenSophora.add(key);
+          items.push(it);
+        }
       }
     }
     const articles: NewsArticle[] = [];
@@ -193,7 +306,17 @@ export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]>
     }
     // Newest first, sane cap — ticker + sections together can exceed 200.
     articles.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-    feedCache = { data: articles.slice(0, 90), fetchedAt: now };
+    // Mediathek videos join the same tagesschau24 channel (full-length MP4s)
+    if (videoPage.status === 'fulfilled') {
+      const seenIds = new Set(articles.map((a) => a.id));
+      for (const v of videoPage.value) {
+        if (!seenIds.has(v.id)) {
+          articles.unshift(v); // Mediathek items are the freshest broadcasts
+          seenIds.add(v.id);
+        }
+      }
+    }
+    feedCache = { data: articles.slice(0, 110), fetchedAt: now };
     return feedCache.data;
   } catch {
     // Serve stale data rather than an empty news hub
