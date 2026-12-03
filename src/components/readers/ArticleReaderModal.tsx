@@ -20,9 +20,9 @@ import type { DictionaryLookupResult, NewsArticle } from '../../types/media';
 import { useUserData } from '../../context/UserDataContext';
 import { useGlobalAudio } from '../players/GlobalAudioContext';
 import {
-  fetchTagesschauArticleDetail,
+  fetchArticleDetail,
   translateGermanOnDemand,
-  type TagesschauArticleDetail,
+  type ArticleDetail,
 } from '../../services/api';
 
 interface ArticleReaderModalProps {
@@ -90,8 +90,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const [focusMode, setFocusMode] = useState(false);
   const [activeReadingSec, setActiveReadingSec] = useState(0);
 
-  // tagesschau import — full article detail (video stream + complete text)
-  const [tsDetail, setTsDetail] = useState<TagesschauArticleDetail | null>(null);
+  // News Studio — full article detail (real video stream + complete text)
+  // for ANY magazine: tagesschau via its JSON API, others via HTML extraction.
+  const [tsDetail, setTsDetail] = useState<ArticleDetail | null>(null);
   const [tsLoading, setTsLoading] = useState(false);
   const [tsError, setTsError] = useState('');
 
@@ -123,12 +124,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       setNoteInput('');
       setSavedNotice(false);
       setActiveReadingSec(0);
-      // tagesschau import: fetch the full article (video URL + all text blocks)
+      // News Studio import: fetch the full article (video URL + all text
+      // blocks) for EVERY magazine article; falls back to the RSS excerpt.
       setTsDetail(null);
       setTsError('');
-      if (article.sourceId === 'tagesschau' || article.videoUrl) {
+      if (/^https:\/\//.test(article.link)) {
         setTsLoading(true);
-        fetchTagesschauArticleDetail(article.link)
+        fetchArticleDetail(article.link)
           .then((d) => setTsDetail(d))
           .catch(() => setTsError('تعذر تحميل النص الكامل — يُعرض المقتطف الرسمي.'))
           .finally(() => setTsLoading(false));
@@ -493,18 +495,44 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
         {/* Reading body */}
         <div className="p-5 sm:p-8 max-h-[75vh] overflow-y-auto space-y-6">
           <div className="max-w-2xl mx-auto space-y-4">
-            {/* tagesschau-style article experience: VIDEO ON TOP, text below */}
+            {/* tagesschau-style article experience: VIDEO ON TOP, text below —
+                real playback: starts immediately (muted autoplay, unmute by tap) */}
             {videoSrc && (
-              <video
-                key={videoSrc}
-                src={videoSrc}
-                poster={videoPoster || undefined}
-                controls
-                playsInline
-                preload="metadata"
-                className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
-                aria-label={article.title}
-              />
+              <figure className="space-y-1.5">
+                <video
+                  key={videoSrc}
+                  src={videoSrc}
+                  poster={videoPoster || undefined}
+                  controls
+                  autoPlay
+                  muted
+                  playsInline
+                  preload="auto"
+                  className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
+                  aria-label={article.title}
+                />
+                {(tsDetail?.mediaCaption || tsDetail?.attribution || videoPoster) && (
+                  <figcaption className="space-y-1 pt-0.5">
+                    {tsDetail?.mediaCaption && (
+                      <p
+                        className="text-sm text-[#1A2421] dark:text-[#F4EFE3] leading-relaxed"
+                        dir="ltr"
+                        lang="de"
+                      >
+                        {tsDetail.mediaCaption}
+                      </p>
+                    )}
+                    <p
+                      className="text-xs italic text-[#52615D] dark:text-[#9EC5BE]"
+                      dir="ltr"
+                      lang="de"
+                    >
+                      {tsDetail?.attribution ||
+                        `${article.sourceName}, ${new Date(article.publishedAt).toLocaleDateString('de-DE')} • ${new Date(article.publishedAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`}
+                    </p>
+                  </figcaption>
+                )}
+              </figure>
             )}
 
             {article.imageUrl && !focusMode && !videoSrc && (

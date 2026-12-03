@@ -186,6 +186,19 @@ export async function fetchTagesschauArticleDetail(link: string): Promise<Tagess
   return (await res.json()) as TagesschauArticleDetail;
 }
 
+/** News Studio detail — works for ANY magazine: real video (when the
+ *  publisher embeds one) + full article text, tagesschau included. */
+export interface ArticleDetail extends TagesschauArticleDetail {
+  mediaCaption?: string;
+  attribution?: string;
+}
+
+export async function fetchArticleDetail(link: string): Promise<ArticleDetail> {
+  const res = await fetch(`/api/news/article-detail?link=${encodeURIComponent(link)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as ArticleDetail;
+}
+
 export async function fetchCustomNewsFeeds(sources: CustomRSSSource[]): Promise<NewsArticle[]> {
   if (!sources.length) return [];
   try {

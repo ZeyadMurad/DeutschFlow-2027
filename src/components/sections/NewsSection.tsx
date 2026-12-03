@@ -5,6 +5,8 @@ import {
   ExternalLink,
   Headphones,
   Heart,
+  Play,
+  Radio,
   Search,
   Sparkles,
   Volume2,
@@ -29,6 +31,19 @@ interface NewsSectionProps {
   defaultCategory?: NewsCategory;
   initialSourceId?: string;
   onOpenArticle: (article: NewsArticle) => void;
+}
+
+/** Arabic relative time — "أولاً بأول" studio feel. */
+function relativeTimeAr(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  if (Number.isNaN(diff)) return '';
+  const mins = Math.max(0, Math.floor(diff / 60000));
+  if (mins < 1) return 'الآن';
+  if (mins < 60) return `قبل ${mins} د`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `قبل ${hours} سا`;
+  const days = Math.floor(hours / 24);
+  return `قبل ${days} ي`;
 }
 
 const NEWS_CATEGORIES: Array<{ id: NewsCategory; labelAr: string; labelDe: string }> = [
@@ -123,6 +138,36 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
 
   const errorSourcesCount = health.filter((h) => h.status === 'error').length;
 
+  // Studio channel stats: every magazine present in the imported feed
+  const magazineStats = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; videos: number; latest: string }>();
+    for (const a of articles) {
+      const cur = map.get(a.sourceId) || {
+        name: a.sourceName,
+        count: 0,
+        videos: 0,
+        latest: a.publishedAt,
+      };
+      cur.count += 1;
+      if (a.videoUrl) cur.videos += 1;
+      if (new Date(a.publishedAt).getTime() > new Date(cur.latest).getTime()) {
+        cur.latest = a.publishedAt;
+      }
+      map.set(a.sourceId, cur);
+    }
+    return [...map.entries()]
+      .map(([id, v]) => ({ id, ...v }))
+      .sort((x, y) => new Date(y.latest).getTime() - new Date(x.latest).getTime());
+  }, [articles]);
+
+  // Lead story: newest video article (the studio's "top story")
+  const lead = useMemo(() => {
+    const withVideo = articles.filter(
+      (a) => a.videoUrl && !data.disabledSourceIds.includes(a.sourceId)
+    );
+    return withVideo[0] || null;
+  }, [articles, data.disabledSourceIds]);
+
   return (
     <SectionShell
       sectionId={sectionId}
@@ -133,6 +178,110 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       lastUpdated={lastUpdated}
       offlineCache={offlineCache}
     >
+      {/* Studio LIVE bar */}
+      <div className="bg-gradient-to-r from-[#093D38] to-[#0E4B4B] dark:from-[#041B18] dark:to-[#093D38] rounded-2xl border border-[#E8C35A]/30 px-4 sm:px-5 py-3.5 mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="relative flex h-3 w-3 shrink-0">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF5A4E] opacity-70" />
+            <span className="relative inline-flex rounded-full h-3 w-3 bg-[#FF5A4E]" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-[#F7F3EA] flex items-center gap-2">
+              <Radio className="w-4 h-4 text-[#E8C35A]" />
+              <span>استيديو الأخبار الألمانية — مباشر</span>
+            </p>
+            <p className="text-[11px] text-[#F7F3EA]/75 font-mono-num">
+              {magazineStats.length} مجلة · {articles.length} خبراً · تحديث تلقائي كل 5 دقائق · أولًا بأول
+            </p>
+          </div>
+        </div>
+        <span className="text-xs px-2.5 py-1 rounded-lg bg-[#E8C35A]/20 text-[#E8C35A] font-semibold shrink-0">
+          فيديو حقيقي داخل الخبر
+        </span>
+      </div>
+
+      {/* Lead story */}
+      {lead && (
+        <button
+          type="button"
+          onClick={() => onOpenArticle(lead)}
+          className="w-full mb-5 text-start df-card df-card-hover rounded-2xl overflow-hidden relative cursor-pointer group"
+        >
+          <div className="relative aspect-[16/9] max-h-[340px] bg-black overflow-hidden">
+            {lead.videoPoster && (
+              <img
+                src={lead.videoPoster}
+                alt={lead.title}
+                referrerPolicy="no-referrer"
+                loading="lazy"
+                className="w-full h-full object-cover opacity-90 group-hover:scale-[1.02] transition-transform duration-500"
+              />
+            )}
+            <span className="absolute top-3 start-3 px-2.5 py-1 rounded-lg bg-[#FF5A4E] text-white text-[11px] font-bold inline-flex items-center gap-1.5">
+              <Play className="w-3 h-3 fill-current" />
+              خبر رئيسي بالفيديو
+            </span>
+            <span className="absolute bottom-3 end-3 px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-mono-num">
+              {relativeTimeAr(lead.publishedAt)}
+            </span>
+          </div>
+          <div className="p-4 sm:p-5">
+            {lead.kicker && (
+              <p className="text-xs font-medium text-[#52615D] dark:text-[#9EC5BE] mb-1" dir="ltr" lang="de">
+                {lead.kicker}
+              </p>
+            )}
+            <h2
+              className="text-lg sm:text-xl font-bold text-[#1A2421] dark:text-[#F4EFE3] leading-snug font-german"
+              dir="ltr"
+              lang="de"
+            >
+              {lead.title}
+            </h2>
+            <p className="text-xs text-[#0E4B4B] dark:text-[#7FF9EB] font-semibold mt-1.5">
+              {lead.sourceName} · افتح الخبر: الفيديو يشتغل بالأعلى والنص الكامل تحته
+            </p>
+          </div>
+        </button>
+      )}
+
+      {/* Magazine channels */}
+      {magazineStats.length > 0 && (
+        <div className="mb-5 flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1">
+          <button
+            type="button"
+            onClick={() => setSourceFilter('')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer border ${
+              !sourceFilter
+                ? 'bg-[#0E4B4B] text-white border-[#0E4B4B]'
+                : 'bg-white dark:bg-[#072B26] text-[#1A2421] dark:text-[#F4EFE3] border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 hover:border-[#0E4B4B]/40'
+            }`}
+          >
+            كل القنوات
+          </button>
+          {magazineStats.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setSourceFilter(sourceFilter === m.id ? '' : m.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer border ${
+                sourceFilter === m.id
+                  ? 'bg-[#0E4B4B] text-white border-[#0E4B4B]'
+                  : 'bg-white dark:bg-[#072B26] text-[#1A2421] dark:text-[#F4EFE3] border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 hover:border-[#0E4B4B]/40'
+              }`}
+            >
+              <span>{m.name}</span>
+              {m.videos > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-[#FF5A4E]/15 text-[#FF5A4E] text-[10px] font-bold inline-flex items-center gap-0.5">
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  {m.videos}
+                </span>
+              )}
+              <span className="text-[10px] opacity-70 font-mono-num">{m.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {/* Filters */}
       <div className="bg-white dark:bg-[#072B26] rounded-2xl border border-[#0E4B4B]/12 dark:border-[#3EF2DF]/24 p-4 sm:p-5 mb-6 space-y-4">
         <div className="flex flex-col md:flex-row gap-3">
@@ -226,7 +375,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
               >
                 <div>
                   {art.imageUrl && (
-                    <div className="aspect-[16/9] bg-[#EFE8D8] overflow-hidden">
+                    <div className="aspect-[16/9] bg-[#EFE8D8] overflow-hidden relative">
                       <img
                         src={art.imageUrl}
                         alt={art.title}
@@ -237,6 +386,15 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                         }}
                         className="w-full h-full object-cover"
                       />
+                      {art.videoUrl && (
+                        <span className="absolute top-2.5 start-2.5 px-2 py-1 rounded-lg bg-[#FF5A4E] text-white text-[10px] font-bold inline-flex items-center gap-1">
+                          <Play className="w-3 h-3 fill-current" />
+                          فيديو
+                        </span>
+                      )}
+                      <span className="absolute bottom-2.5 end-2.5 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-mono-num">
+                        {relativeTimeAr(art.publishedAt)}
+                      </span>
                     </div>
                   )}
 
@@ -255,6 +413,15 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                       )}
                     </div>
 
+                    {art.kicker && (
+                      <p
+                        className="text-[11px] font-medium text-[#52615D] dark:text-[#9EC5BE] mb-1 truncate"
+                        dir="ltr"
+                        lang="de"
+                      >
+                        {art.kicker}
+                      </p>
+                    )}
                     <h3
                       onClick={() => onOpenArticle(art)}
                       className="text-base font-semibold text-[#1A2421] dark:text-[#F4EFE3] leading-snug mb-2 cursor-pointer hover:text-[#0E4B4B] dark:hover:text-[#E8C35A] dark:text-[#7FF9EB] font-german"

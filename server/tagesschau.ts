@@ -39,7 +39,7 @@ interface TsItem {
   sophoraId?: string;
   ressort?: string;
   firstSentence?: string;
-  video?: { streams?: Record<string, string>; teaserImage?: { imageVariants?: TsImageVariants } } | null;
+  video?: { streams?: Record<string, string>; teaserImage?: { imageVariants?: TsImageVariants }; alttext?: string; title?: string } | null;
   teaserImage?: { imageVariants?: TsImageVariants };
   content?: TsStreamBlock[];
 }
@@ -57,6 +57,8 @@ export interface TsArticleDetail {
   videoPoster: string | null;
   paragraphs: TsParagraph[];
   shareUrl: string;
+  /** Video caption (alt-text / media title), shown under the player */
+  mediaCaption?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +224,8 @@ export async function fetchTagesschauArticleDetail(link: string): Promise<TsArti
     videoPoster: pickImage(art.video?.teaserImage?.imageVariants || art.teaserImage?.imageVariants) ?? null,
     paragraphs,
     shareUrl: String(art.shareURL || link),
+    mediaCaption:
+      stripHtml(String(art.video?.alttext || art.video?.title || '')) || undefined,
   };
   detailCache.set(link, { data: detail, fetchedAt: now });
   if (detailCache.size > 200) detailCache.delete(detailCache.keys().next().value as string);

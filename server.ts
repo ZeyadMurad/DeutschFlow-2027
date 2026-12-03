@@ -109,6 +109,7 @@ import type {
   YouTubeVideo,
 } from './src/types/media.js';
 import { createTagesschauRouter, fetchTagesschauFeed } from './server/tagesschau.js';
+import { createNewsStudioRouter } from './server/newsStudio.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1002,6 +1003,8 @@ async function startServer() {
   app.use(createNotificationSchedulerRouter());
   // tagesschau24 import: feed + full article detail (video-top experience)
   app.use(createTagesschauRouter());
+  // News Studio: generic article detail (real video + full text) for ALL magazines
+  app.use(createNewsStudioRouter());
   // Phase 3.1 — real-data Web Push scheduler (opts-in only, quiet-hours aware)
   startNotificationScheduler();
 
