@@ -97,11 +97,17 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // ZDF heute full-length video: the /video/ page slug maps 1:1 to the
   // m3u8 resolver endpoint (server redirects to Akamai with CORS). This
   // works even when the publisher page itself is blocked server-side.
+  // The direct zdfheute.de stream URL is unusable in browsers (its 301
+  // redirect hop lacks CORS) — so the proxy ALWAYS wins for ZDF.
   const zdfSlug = useMemo(() => {
-    if (!article || !article.link.includes('zdfheute.de') || !article.link.includes('/video/')) return null;
-    const slug = article.link.split('/').pop() || '';
-    return slug.replace(/\.html?$/i, '') || null;
-  }, [article]);
+    if (article && article.link.includes('zdfheute.de') && article.link.includes('/video/')) {
+      const slug = article.link.split('/').pop() || '';
+      const s = slug.replace(/\.html?$/i, '');
+      if (s) return s;
+    }
+    const m = tsDetail?.videoUrl?.match(/zdfheute\.de\/api\/video\/([^\/\?]+?)(?:\.m3u8)?(?:\?|$)/i);
+    return m ? m[1] : null;
+  }, [article, tsDetail]);
   const zdfProxySrc = zdfSlug ? `/api/zdf-stream?slug=${encodeURIComponent(zdfSlug)}` : null;
 
   // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
@@ -109,7 +115,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // NOTE: hooks live at the very top — this component has early returns below.
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
-  const videoSrcEarly = tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc;
+  const videoSrcEarly = zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || null;
   const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
   useEffect(() => {
     const el = videoRef.current;
@@ -278,7 +284,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
   // tagesschau import — video-top layout data (stream falls back to list data)
   const isTsVideoArticle = Boolean(article && (article.sourceId === 'tagesschau' || article.videoUrl));
-  const videoSrc = tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc;
+  const videoSrc = zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || null;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
   const isHls = Boolean(
