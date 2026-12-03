@@ -1482,6 +1482,43 @@ async function startServer() {
     });
   });
 
+  // ZDF full-length stream resolver: zdfheute.de 301-redirects the m3u8 to
+  // Akamai but WITHOUT CORS on the redirect hop, so browsers can't fetch it
+  // directly. We resolve the redirect server-side (cached) and hand the
+  // browser the Akamai master playlist, which ships proper CORS headers.
+  const zdfStreamCache = new Map<string, { url: string; at: number }>();
+  app.get('/api/zdf-stream', async (req, res) => {
+    const slug = String(req.query.slug || '').replace(/[^a-z0-9\-]/gi, '').slice(0, 160);
+    if (!slug) {
+      res.status(400).json({ error: 'slug required' });
+      return;
+    }
+    const cached = zdfStreamCache.get(slug);
+    if (cached && Date.now() - cached.at < 9 * 60 * 1000) {
+      res.redirect(302, cached.url);
+      return;
+    }
+    try {
+      const r = await fetch(`https://www.zdfheute.de/api/video/${slug}.m3u8`, {
+        redirect: 'manual',
+        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
+      });
+      const loc = r.headers.get('location');
+      if (r.status >= 300 && r.status < 400 && loc) {
+        zdfStreamCache.set(slug, { url: loc, at: Date.now() });
+        res.redirect(302, loc);
+        return;
+      }
+      if (r.ok) {
+        res.type('application/vnd.apple.mpegurl').send(await r.text());
+        return;
+      }
+      res.status(502).json({ error: `zdf upstream ${r.status}` });
+    } catch {
+      res.status(502).json({ error: 'zdf unreachable' });
+    }
+  });
+
   // Unified Search across Radio, News, YouTube, Podcasts, Movies & Platforms
   app.get('/api/search', async (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();

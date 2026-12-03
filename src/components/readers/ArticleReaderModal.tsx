@@ -94,12 +94,22 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // for ANY magazine: tagesschau via its JSON API, others via HTML extraction.
   const [tsDetail, setTsDetail] = useState<ArticleDetail | null>(null);
 
+  // ZDF heute full-length video: the /video/ page slug maps 1:1 to the
+  // m3u8 resolver endpoint (server redirects to Akamai with CORS). This
+  // works even when the publisher page itself is blocked server-side.
+  const zdfSlug = useMemo(() => {
+    if (!article || !article.link.includes('zdfheute.de') || !article.link.includes('/video/')) return null;
+    const slug = article.link.split('/').pop() || '';
+    return slug.replace(/\.html?$/i, '') || null;
+  }, [article]);
+  const zdfProxySrc = zdfSlug ? `/api/zdf-stream?slug=${encodeURIComponent(zdfSlug)}` : null;
+
   // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
-  // Safari plays them natively; everywhere else we attach hls.js dynamically.
+  // Safari/Android play them natively; desktop Chrome uses hls.js.
   // NOTE: hooks live at the very top — this component has early returns below.
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
-  const videoSrcEarly = tsDetail?.videoUrl || article?.videoUrl || null;
+  const videoSrcEarly = tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc;
   const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
   useEffect(() => {
     const el = videoRef.current;
@@ -108,7 +118,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     let cancelled = false;
     (async () => {
       if (el.canPlayType('application/vnd.apple.mpegurl')) {
-        el.src = videoSrcEarly; // native (iOS Safari)
+        el.src = videoSrcEarly; // native HLS (Android Chrome / iOS Safari)
         return;
       }
       try {
@@ -268,10 +278,12 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
   // tagesschau import — video-top layout data (stream falls back to list data)
   const isTsVideoArticle = Boolean(article && (article.sourceId === 'tagesschau' || article.videoUrl));
-  const videoSrc = tsDetail?.videoUrl || article?.videoUrl || null;
+  const videoSrc = tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
-  const isHls = Boolean(videoSrc && /\.m3u8(\?|$)/i.test(videoSrc));
+  const isHls = Boolean(
+    videoSrc && (videoSrc === zdfProxySrc || /\.m3u8(\?|$)/i.test(videoSrc))
+  );
 
   const fmtDuration = (s: number) => {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
