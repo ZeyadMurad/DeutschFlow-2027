@@ -109,13 +109,21 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     return m ? m[1] : null;
   }, [article, tsDetail]);
   const zdfProxySrc = zdfSlug ? `/api/zdf-stream?slug=${encodeURIComponent(zdfSlug)}` : null;
+  // Direct publisher URL: media elements don't need CORS, so native-HLS
+  // devices (Android/iOS) play the full-length ZDF broadcast straight away.
+  const zdfDirectSrc = zdfSlug ? `https://www.zdfheute.de/api/video/${zdfSlug}.m3u8` : null;
+  const nativeHls =
+    typeof document !== 'undefined' &&
+    Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
 
   // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
   // Safari/Android play them natively; desktop Chrome uses hls.js.
   // NOTE: hooks live at the very top — this component has early returns below.
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
-  const videoSrcEarly = zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || null;
+  const videoSrcEarly = nativeHls
+    ? zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
+    : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
   const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
   useEffect(() => {
     const el = videoRef.current;
@@ -284,7 +292,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
 
   // tagesschau import — video-top layout data (stream falls back to list data)
   const isTsVideoArticle = Boolean(article && (article.sourceId === 'tagesschau' || article.videoUrl));
-  const videoSrc = zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || null;
+  const videoSrc = nativeHls
+    ? zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
+    : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
   const isHls = Boolean(
