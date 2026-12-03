@@ -1486,7 +1486,9 @@ async function startServer() {
   // Akamai but WITHOUT CORS on the redirect hop, so browsers can't fetch it
   // directly. We resolve the redirect server-side (cached) and hand the
   // browser the Akamai master playlist, which ships proper CORS headers.
+  // zdfheute is flaky from datacenter IPs → 3 retries + short negative cache.
   const zdfStreamCache = new Map<string, { url: string; at: number }>();
+  const zdfFailCache = new Map<string, number>();
   app.get('/api/zdf-stream', async (req, res) => {
     const slug = String(req.query.slug || '').replace(/[^a-z0-9\-]/gi, '').slice(0, 160);
     if (!slug) {
@@ -1494,29 +1496,41 @@ async function startServer() {
       return;
     }
     const cached = zdfStreamCache.get(slug);
-    if (cached && Date.now() - cached.at < 9 * 60 * 1000) {
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
       res.redirect(302, cached.url);
       return;
     }
-    try {
-      const r = await fetch(`https://www.zdfheute.de/api/video/${slug}.m3u8`, {
-        redirect: 'manual',
-        headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
-      });
-      const loc = r.headers.get('location');
-      if (r.status >= 300 && r.status < 400 && loc) {
-        zdfStreamCache.set(slug, { url: loc, at: Date.now() });
-        res.redirect(302, loc);
-        return;
-      }
-      if (r.ok) {
-        res.type('application/vnd.apple.mpegurl').send(await r.text());
-        return;
-      }
-      res.status(502).json({ error: `zdf upstream ${r.status}` });
-    } catch {
-      res.status(502).json({ error: 'zdf unreachable' });
+    const failedAt = zdfFailCache.get(slug);
+    if (failedAt && Date.now() - failedAt < 60 * 1000) {
+      res.status(502).json({ error: 'zdf temporarily unreachable' });
+      return;
     }
+    let loc: string | null = null;
+    for (let attempt = 0; attempt < 3 && !loc; attempt++) {
+      try {
+        const r = await fetch(`https://www.zdfheute.de/api/video/${slug}.m3u8`, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+          headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36' },
+        });
+        const l = r.headers.get('location');
+        if (r.status >= 300 && r.status < 400 && l) loc = l;
+        else if (r.ok) {
+          // endpoint answered with the playlist body itself
+          res.type('application/vnd.apple.mpegurl').send(await r.text());
+          return;
+        }
+      } catch {
+        // retry
+      }
+    }
+    if (loc) {
+      zdfStreamCache.set(slug, { url: loc, at: Date.now() });
+      res.redirect(302, loc);
+      return;
+    }
+    zdfFailCache.set(slug, Date.now());
+    res.status(502).json({ error: 'zdf unreachable' });
   });
 
   // Unified Search across Radio, News, YouTube, Podcasts, Movies & Platforms

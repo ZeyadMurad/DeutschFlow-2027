@@ -76,6 +76,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
   const [health, setHealth] = useState<SourceHealthStatus[]>([]);
   const [category, setCategory] = useState<NewsCategory>(defaultCategory);
   const [sourceFilter, setSourceFilter] = useState(initialSourceId);
+  const [videosOnly, setVideosOnly] = useState(false);
   const [query, setQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'week'>('all');
   const [loading, setLoading] = useState(true);
@@ -122,6 +123,7 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       if (data.disabledSourceIds.includes(a.sourceId)) return false;
       if (category !== 'all' && a.category !== category) return false;
       if (sourceFilter && a.sourceId !== sourceFilter) return false;
+      if (videosOnly && !(a.videoUrl || a.link.includes('/video/'))) return false;
       if (dateFilter === 'today') {
         if (now - new Date(a.publishedAt).getTime() > 24 * 60 * 60 * 1000) return false;
       } else if (dateFilter === 'week') {
@@ -134,7 +136,12 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
       }
       return true;
     });
-  }, [articles, category, data.disabledSourceIds, dateFilter, query, sourceFilter]);
+  }, [articles, category, data.disabledSourceIds, dateFilter, query, sourceFilter, videosOnly]);
+
+  const videoCount = useMemo(
+    () => articles.filter((a) => !data.disabledSourceIds.includes(a.sourceId) && (a.videoUrl || a.link.includes('/video/'))).length,
+    [articles, data.disabledSourceIds]
+  );
 
   const errorSourcesCount = health.filter((h) => h.status === 'error').length;
 
@@ -251,9 +258,27 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
         <div className="mb-5 flex gap-2 overflow-x-auto pb-1.5 -mx-1 px-1">
           <button
             type="button"
-            onClick={() => setSourceFilter('')}
+            onClick={() => setVideosOnly(!videosOnly)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer border ${
+              videosOnly
+                ? 'bg-[#FF5A4E] text-white border-[#FF5A4E] shadow-md'
+                : 'bg-white dark:bg-[#072B26] text-[#FF5A4E] border-[#FF5A4E]/40 dark:border-[#FF5A4E]/50 hover:bg-[#FF5A4E]/10'
+            }`}
+          >
+            <Play className="w-3 h-3 fill-current" />
+            الأخبار المرئية
+            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${videosOnly ? 'bg-white/25' : 'bg-[#FF5A4E]/15'}`}>
+              {videoCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSourceFilter('');
+              setVideosOnly(false);
+            }}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer border ${
-              !sourceFilter
+              !sourceFilter && !videosOnly
                 ? 'bg-[#0E4B4B] text-white border-[#0E4B4B]'
                 : 'bg-white dark:bg-[#072B26] text-[#1A2421] dark:text-[#F4EFE3] border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 hover:border-[#0E4B4B]/40'
             }`}

@@ -131,12 +131,30 @@ async function tsFetchJson(path: string): Promise<{ news?: TsItem[] } & Record<s
 
 let feedCache: { data: NewsArticle[]; fetchedAt: number } | null = null;
 
+// Full tagesschau24 coverage: homepage + ticker + every section feed — the
+// same sources the tagesschau24 app/site uses. Section feeds carry many
+// more video entries (real full-length MP4 streams from the publisher).
+const TS_FEED_PATHS = ['/homepage', '/newsticker', '/inland', '/wirtschaft', '/ausland', '/sport'];
+
 export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]> {
   const now = Date.now();
   if (!force && feedCache && now - feedCache.fetchedAt < CACHE_TTL_MS_FEED) return feedCache.data;
   try {
-    const json = await tsFetchJson('/homepage');
-    const items = Array.isArray(json.news) ? json.news : [];
+    const results = await Promise.allSettled(
+      TS_FEED_PATHS.map((p) => tsFetchJson(p))
+    );
+    const seenSophora = new Set<string>();
+    const items: any[] = [];
+    for (const r of results) {
+      if (r.status !== 'fulfilled') continue;
+      const news = Array.isArray((r.value as any)?.news) ? (r.value as any).news : [];
+      for (const it of news) {
+        const key = String(it.sophoraId || it.shareURL || it.title || '');
+        if (!key || seenSophora.has(key)) continue;
+        seenSophora.add(key);
+        items.push(it);
+      }
+    }
     const articles: NewsArticle[] = [];
     for (const it of items) {
       const title = stripHtml(String(it.title || ''));
@@ -149,7 +167,7 @@ export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]>
       const firstPara =
         it.firstSentence ||
         stripHtml(
-          (it.content || [])
+          ((it.content || []) as Array<{ value?: unknown; type?: string }>)
             .filter((b) => typeof b.value === 'string' && !b.type)
             .map((b) => String(b.value))
             .join(' ')
@@ -173,8 +191,10 @@ export async function fetchTagesschauFeed(force = false): Promise<NewsArticle[]>
         kicker: stripHtml(String(it.topline || '')) || undefined,
       } as NewsArticle);
     }
-    feedCache = { data: articles, fetchedAt: now };
-    return articles;
+    // Newest first, sane cap — ticker + sections together can exceed 200.
+    articles.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+    feedCache = { data: articles.slice(0, 90), fetchedAt: now };
+    return feedCache.data;
   } catch {
     // Serve stale data rather than an empty news hub
     return feedCache?.data || [];

@@ -43,7 +43,7 @@ export const RADIO_FLAGSHIP_STATIONS: Array<{
 export const NEWS_SOURCES: NewsSourceMeta[] = [
   {
     id: 'tagesschau',
-    name: 'Tagesschau (ARD)',
+    name: 'tagesschau24',
     shortName: 'tagesschau',
     websiteUrl: 'https://www.tagesschau.de',
     rssUrl: 'https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml',

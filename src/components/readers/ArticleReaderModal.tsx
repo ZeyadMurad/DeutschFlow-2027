@@ -127,14 +127,19 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const videoSrcEarly = nativeHls
     ? (proxyFallback ? zdfProxySrc : null) || zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
     : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
-  const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
+  const isHlsEarly = Boolean(
+    videoSrcEarly && (videoSrcEarly === zdfProxySrc || /\.m3u8(\?|$)/i.test(videoSrcEarly))
+  );
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !videoSrcEarly || !isHlsEarly) return;
     let hls: { destroy: () => void } | null = null;
     let cancelled = false;
     (async () => {
-      if (el.canPlayType('application/vnd.apple.mpegurl')) {
+      // First try: the device's native HLS (no CORS needed for media
+      // elements). After a native failure (proxyFallback) go straight to
+      // hls.js through the same-origin resolver instead.
+      if (!proxyFallback && el.canPlayType('application/vnd.apple.mpegurl')) {
         el.src = videoSrcEarly; // native HLS (Android Chrome / iOS Safari)
         return;
       }
@@ -155,7 +160,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       cancelled = true;
       hls?.destroy();
     };
-  }, [videoSrcEarly, isHlsEarly]);
+  }, [videoSrcEarly, isHlsEarly, proxyFallback]);
   const [tsLoading, setTsLoading] = useState(false);
   const [tsError, setTsError] = useState('');
 
@@ -310,9 +315,12 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
       : `${m}:${String(sec).padStart(2, '0')}`;
   };
+  // Real measured duration wins — JSON-LD may describe a different clip
+  // (e.g. vertical reels) than what actually plays.
   const shownDuration =
+    (videoRealDuration && videoRealDuration > 1 ? Math.round(videoRealDuration) : null) ||
     tsDetail?.videoDuration ||
-    (videoRealDuration && videoRealDuration > 1 ? Math.round(videoRealDuration) : null);
+    null;
 
   // Shared tappable-token renderer: every German word opens the dictionary
   const renderTappableTokens = (text: string, keyPrefix: string, sourceBlock: string) =>
