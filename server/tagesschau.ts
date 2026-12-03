@@ -240,11 +240,16 @@ export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
         ? cfg.posterImage
         : cfg.posterImage?.urlL || cfg.posterImage?.urlM || cfg.posterImage?.urlS || undefined;
     const metaShare = cfg.mc?.meta && typeof cfg.mc.meta.shareURL === 'string' ? cfg.mc.meta.shareURL : '';
+    // UNIQUE per-video link: the cross-source dedupe drops same-link items,
+    // so a shared /video URL would keep only the first Mediathek item.
+    const link = metaShare.startsWith('https')
+      ? metaShare
+      : `https://www.tagesschau.de/video#${vid}`;
     articles.push({
       id: `tsvideo_${vid}`,
       title,
       excerpt: title,
-      link: metaShare.startsWith('https') ? metaShare : 'https://www.tagesschau.de/video',
+      link,
       sourceId: SOURCE_ID,
       sourceName: SOURCE_NAME,
       category: 'politics',
