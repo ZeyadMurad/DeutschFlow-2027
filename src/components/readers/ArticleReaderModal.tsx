@@ -115,6 +115,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const nativeHls =
     typeof document !== 'undefined' &&
     Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+  // Safety net: if the direct native stream errors out, swap to the
+  // server proxy once (desktop headless edge cases, flaky networks).
+  const [proxyFallback, setProxyFallback] = useState(false);
 
   // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
   // Safari/Android play them natively; desktop Chrome uses hls.js.
@@ -122,7 +125,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
   const videoSrcEarly = nativeHls
-    ? zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
+    ? (proxyFallback ? zdfProxySrc : null) || zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
     : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
   const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
   useEffect(() => {
@@ -293,7 +296,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // tagesschau import — video-top layout data (stream falls back to list data)
   const isTsVideoArticle = Boolean(article && (article.sourceId === 'tagesschau' || article.videoUrl));
   const videoSrc = nativeHls
-    ? zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
+    ? (proxyFallback ? zdfProxySrc : null) || zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
     : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
@@ -588,6 +591,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                     onLoadedMetadata={(e) => {
                       const d = e.currentTarget.duration;
                       if (Number.isFinite(d) && d > 1) setVideoRealDuration(d);
+                    }}
+                    onError={() => {
+                      if (!proxyFallback && zdfProxySrc) setProxyFallback(true);
                     }}
                     className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
                     aria-label={article.title}
