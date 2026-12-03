@@ -82,6 +82,8 @@ export interface NewsSourceMeta {
   descriptionAr: string;
   descriptionDe: string;
   accessType: 'free_rss' | 'excerpt_only' | 'simplified';
+  /** Appended to feed links lacking a page suffix (e.g. n-tv guids) */
+  linkSuffix?: string;
   cefrLevel?: CEFRLevel;
   country?: string;
 }

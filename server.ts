@@ -507,6 +507,48 @@ function extractImageFromEntry(entry: Record<string, unknown>): string | undefin
   return undefined;
 }
 
+/** Real article video straight from the feed (media:content / enclosure),
+ *  e.g. WELT ships playable MP4 renditions in its RSS. */
+function extractVideoFromEntry(entry: Record<string, unknown>): string | undefined {
+  const isVideoUrl = (u: string) =>
+    /\.(mp4|m3u8)(\?|$)/i.test(u) || /\/video\/|content-discovery\.video|videohub|productvideo/i.test(u);
+  // media:content may sit directly on the item or inside media:group (WELT)
+  const groups = asRecordArray(entry['media:group']);
+  const mediaContent = [
+    ...asRecordArray(entry['media:content']),
+    ...groups.flatMap((g) => asRecordArray(g['media:content'])),
+  ];
+  for (const m of mediaContent) {
+    const url = m['@_url'] ? String(m['@_url']) : '';
+    const type = String(m['@_type'] || m['@_medium'] || '');
+    if (url && (type.startsWith('video/') || isVideoUrl(url))) {
+      const valid = validateExternalUrl(url);
+      if (valid) return valid.toString();
+    }
+  }
+  const enclosure = asRecordArray(entry.enclosure);
+  for (const enc of enclosure) {
+    const url = enc['@_url'] ? String(enc['@_url']) : '';
+    const type = String(enc['@_type'] || '');
+    if (url && (type.startsWith('video/') || (!type && isVideoUrl(url)))) {
+      const valid = validateExternalUrl(url);
+      if (valid) return valid.toString();
+    }
+  }
+  const links = asRecordArray(entry.link);
+  for (const l of links) {
+    if (l['@_rel'] === 'enclosure') {
+      const url = String(l['@_href'] || '');
+      const type = String(l['@_type'] || '');
+      if (url && (type.startsWith('video/') || (!type && isVideoUrl(url)))) {
+        const valid = validateExternalUrl(url);
+        if (valid) return valid.toString();
+      }
+    }
+  }
+  return undefined;
+}
+
 function extractAudioFromEntry(entry: Record<string, unknown>): string | undefined {
   const enclosures = asRecordArray(entry.enclosure);
   for (const enc of enclosures) {
@@ -539,6 +581,7 @@ async function fetchSingleNewsFeed(
     websiteUrl: string;
     category: NewsCategory;
     accessType: 'free_rss' | 'excerpt_only' | 'simplified';
+    linkSuffix?: string;
     cefrLevel?: NewsArticle['cefrLevel'];
   },
   force = false
@@ -577,18 +620,23 @@ async function fetchSingleNewsFeed(
         item.description || item.summary || item['content:encoded'] || item.content || '';
       const cleanSummary = stripHtml(rawSummary).slice(0, 460);
       const pubRaw = item.pubDate || item.published || item.updated || item['dc:date'];
+      // Some publisher guids lack the page suffix (n-tv) — fix the link
+      const linkStr = source.linkSuffix && !validLink.toString().endsWith(source.linkSuffix)
+        ? validLink.toString() + source.linkSuffix
+        : validLink.toString();
 
       articles.push({
         id: `${source.id}_${Buffer.from(validLink.toString()).toString('base64url').slice(0, 20)}`,
         title,
         excerpt: cleanSummary || title,
-        link: validLink.toString(),
+        link: linkStr,
         sourceId: source.id,
         sourceName: source.name,
         category: source.category,
         publishedAt: safeIsoDate(pubRaw),
         imageUrl: extractImageFromEntry(item),
         audioUrl: extractAudioFromEntry(item),
+        videoUrl: extractVideoFromEntry(item),
         isExcerpt: source.accessType === 'excerpt_only' || cleanSummary.length < 400,
         cefrLevel: source.cefrLevel,
       });

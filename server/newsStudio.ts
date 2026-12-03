@@ -89,7 +89,21 @@ function extractVideoFromHtml(html: string): string | null {
       // fall through to regex extraction
     }
   }
-  // 2) Direct progressive MP4 URLs — prefer high resolution.
+  // 2) og:video / twitter player stream meta
+  const ogVideo = html.match(
+    /<meta[^>]+property=["']og:video(?:\.secure_url)?["'][^>]+content=["']([^"']+)["']/i
+  );
+  if (ogVideo?.[1]?.startsWith('https://') && /\.(mp4|m3u8)/i.test(ogVideo[1])) {
+    return ogVideo[1];
+  }
+  // 3) <video>/<source> tags
+  const sourceTag = html.match(
+    /<(?:video|source)[^>]+(?:src|data-src)=["'](https:\/\/[^"']+?)["']/i
+  );
+  if (sourceTag?.[1] && /\.(mp4|m3u8)/i.test(sourceTag[1])) {
+    return sourceTag[1];
+  }
+  // 4) Direct progressive MP4 URLs — prefer high resolution.
   const mp4s = [...html.matchAll(/https:\/\/[^\s"'\\<>]+\.mp4[^\s"'\\<>]*/g)].map((m) => m[0]);
   const scored = mp4s
     .filter((u) => !u.includes('.smil') && !u.includes('image'))
@@ -104,7 +118,9 @@ function extractVideoFromHtml(html: string): string | null {
     })
     .sort((a, b) => b.score - a.score);
   if (scored.length) return scored[0].u;
-  return null;
+  // 5) HLS fallback
+  const m3u8 = html.match(/https:\/\/[^\s"'\\<>]+\.m3u8[^\s"'\\<>]*/i);
+  return m3u8?.[0] || null;
 }
 
 function extractPosterFromHtml(html: string): string | null {
