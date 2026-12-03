@@ -93,6 +93,42 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // News Studio — full article detail (real video stream + complete text)
   // for ANY magazine: tagesschau via its JSON API, others via HTML extraction.
   const [tsDetail, setTsDetail] = useState<ArticleDetail | null>(null);
+
+  // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
+  // Safari plays them natively; everywhere else we attach hls.js dynamically.
+  // NOTE: hooks live at the very top — this component has early returns below.
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
+  const videoSrcEarly = tsDetail?.videoUrl || article?.videoUrl || null;
+  const isHlsEarly = Boolean(videoSrcEarly && /\.m3u8(\?|$)/i.test(videoSrcEarly));
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !videoSrcEarly || !isHlsEarly) return;
+    let hls: { destroy: () => void } | null = null;
+    let cancelled = false;
+    (async () => {
+      if (el.canPlayType('application/vnd.apple.mpegurl')) {
+        el.src = videoSrcEarly; // native (iOS Safari)
+        return;
+      }
+      try {
+        const mod = await import('hls.js');
+        const Hls = mod.default;
+        if (cancelled || !Hls?.isSupported()) return;
+        const inst = new Hls({ enableWorker: true });
+        inst.loadSource(videoSrcEarly);
+        inst.attachMedia(el);
+        hls = inst;
+      } catch {
+        // final fallback: try the URL directly
+        el.src = videoSrcEarly;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      hls?.destroy();
+    };
+  }, [videoSrcEarly, isHlsEarly]);
   const [tsLoading, setTsLoading] = useState(false);
   const [tsError, setTsError] = useState('');
 
@@ -235,40 +271,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const videoSrc = tsDetail?.videoUrl || article?.videoUrl || null;
   const videoPoster = tsDetail?.videoPoster || article?.videoPoster || null;
   const tsKicker = tsDetail?.kicker || article?.kicker || '';
-
-  // HLS streams (ZDF heute etc. ship full-length 2–25 min m3u8 broadcasts).
-  // Safari plays them natively; everywhere else we attach hls.js dynamically.
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
   const isHls = Boolean(videoSrc && /\.m3u8(\?|$)/i.test(videoSrc));
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el || !videoSrc || !isHls) return;
-    let hls: { destroy: () => void } | null = null;
-    let cancelled = false;
-    (async () => {
-      if (el.canPlayType('application/vnd.apple.mpegurl')) {
-        el.src = videoSrc; // native (iOS Safari)
-        return;
-      }
-      try {
-        const mod = await import('hls.js');
-        const Hls = mod.default;
-        if (cancelled || !Hls?.isSupported()) return;
-        const inst = new Hls({ enableWorker: true });
-        inst.loadSource(videoSrc);
-        inst.attachMedia(el);
-        hls = inst;
-      } catch {
-        // final fallback: try the URL directly
-        el.src = videoSrc;
-      }
-    })();
-    return () => {
-      cancelled = true;
-      hls?.destroy();
-    };
-  }, [videoSrc, isHls]);
 
   const fmtDuration = (s: number) => {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
