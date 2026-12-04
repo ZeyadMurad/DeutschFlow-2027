@@ -39,14 +39,14 @@ type UILang = 'ar' | 'de' | 'en';
 
 const L = {
   ar: {
-    title: 'تعدين الجمل',
+    title: 'ترجمة الجمل',
     subtitle: 'اقرأ الألمانية كما تُكتب — انقر أي كلمة لتحليلها في سياقها، واستخرج مفرداتك وجُمَلك',
     pickArticle: 'اختر نصاً من الأخبار المبسطة',
     pasteOwn: 'أو الصق نصك الألماني هنا',
     pastePh: 'الصق فقرة ألمانية (3–4 جمل على الأقل)…',
     loadBtn: 'افتح في مساحة القراءة',
     loading: 'يحمّل المحتوى…',
-    empty: 'لا توجد أخبار متاحة الآن — الصق نصك الخاص بالأعلى وابدأ التعدين.',
+    empty: 'لا توجد أخبار متاحة الآن — الصق نصك الخاص بالأعلى وابدأ الترجمة والاستخراج.',
     fontSize: 'حجم النص',
     translateToggle: 'عرض الترجمة تحت الجمل',
     wordHint: 'انقر أي كلمة ألمانية للتحليل السياقي الكامل',
@@ -90,7 +90,7 @@ const L = {
     expressSave: 'احفظ كتعبير',
   },
   de: {
-    title: 'Sentence Mining',
+    title: 'Satzübersetzung',
     subtitle: 'Lies Deutsch — klicke Wörter für Kontext-Analyse und ernte Vokabeln & Sätze',
     pickArticle: 'Wähle einen vereinfachten Artikel',
     pasteOwn: 'oder füge deinen eigenen Text ein',
@@ -140,7 +140,7 @@ const L = {
     expressSave: 'Als Ausdruck speichern',
   },
   en: {
-    title: 'Sentence Mining',
+    title: 'Sentence Translation',
     subtitle: 'Read German naturally — click words for context-aware analysis, mine vocabulary & sentences',
     pickArticle: 'Pick a simplified news article',
     pasteOwn: 'or paste your own German text',

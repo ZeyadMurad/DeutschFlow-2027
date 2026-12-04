@@ -41,7 +41,7 @@ import type { PracticeExerciseMode } from '../sections/VocabularyPracticeModal';
 
 const L = {
   ar: {
-    title: 'ذكاء التعلم',
+    title: 'المراقب الذكي',
     subtitle: 'محرك التعلم التكيفي — يفهم أدائك الحقيقي ويوجه خطوتك التالية',
     readiness: 'جاهزية التعلم',
     readinessHint: 'مركّبة من إتقانك، انتظام مراجعاتك، جودة دقتك وتوازن مهاراتك',
@@ -64,10 +64,10 @@ const L = {
     startPractice: 'ابدأ',
     practiceModalTitle: 'تدريب موجّه من توصياتك',
     empty: 'ابدأ بالتعلم — حفظ الكلمات، المراجعات والتمرينات ستولّد هنا أدلة يفهمها المحرك.',
-    goToMining: 'اذهب للتعدين',
+    goToMining: 'افتح ترجمة الجمل',
   },
   de: {
-    title: 'Lern-Intelligenz',
+    title: 'Lern-Monitor',
     subtitle: 'Die adaptive Engine versteht deinen echten Fortschritt und lenkt deinen nächsten Schritt',
     readiness: 'Lernbereitschaft',
     readinessHint: 'Aus Meisterschaft, Review-Disziplin, Genauigkeit und Skill-Balance',
@@ -90,10 +90,10 @@ const L = {
     startPractice: 'Starten',
     practiceModalTitle: 'Gezieltes Training aus deinen Empfehlungen',
     empty: 'Beginne zu lernen — gespeicherte Wörter, Reviews und Übungen erzeugen hier die Evidenz.',
-    goToMining: 'Zum Mining',
+    goToMining: 'Zur Satzübersetzung',
   },
   en: {
-    title: 'Learning Intelligence',
+    title: 'Smart Observer',
     subtitle: 'The adaptive engine understands your real performance and directs your next step',
     readiness: 'Learning readiness',
     readinessHint: 'Composed from mastery, review discipline, accuracy quality and skill balance',
@@ -116,7 +116,7 @@ const L = {
     startPractice: 'Start',
     practiceModalTitle: 'Targeted practice from your recommendations',
     empty: 'Start learning — saved words, reviews and exercises generate the evidence here.',
-    goToMining: 'Go to mining',
+    goToMining: 'Open Sentence Translation',
   },
 } as const;
 

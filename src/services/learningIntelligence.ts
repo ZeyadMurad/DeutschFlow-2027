@@ -463,8 +463,8 @@ function buildRecommendations(
       priority: 5,
       icon: 'mining',
       titleAr: 'عُدّة كلماتك لم تُغذَّ هذا الأسبوع',
-      titleEn: 'No new words mined this week',
-      reasonAr: 'اقرأ نصاً ألمانياً واستخرج كلمات جديدة — التعدين من سياق حقيقي أثبت أثراً أقوى من الحفظ المجرد.',
+      titleEn: 'No new sentences translated this week',
+      reasonAr: 'اقرأ نصاً ألمانياً واستخرج كلمات جديدة — الترجمة من سياق حقيقي أثبت أثراً أقوى من الحفظ المجرد.',
       action: { kind: 'open_mining' },
     });
   }
