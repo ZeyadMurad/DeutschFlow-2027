@@ -82,6 +82,13 @@ export interface NewsSourceMeta {
   descriptionAr: string;
   descriptionDe: string;
   accessType: 'free_rss' | 'excerpt_only' | 'simplified';
+  /**
+   * Press-source split: 'video_studio' publishers (broadcasters with news
+   * video) live ONLY in the German News studio; 'reading' publishers
+   * (text-first newspapers/magazines/science/medical) live ONLY in the
+   * Newspapers & Magazines reading section. Absent on non-press sources.
+   */
+  pressKind?: 'video_studio' | 'reading';
   /** Appended to feed links lacking a page suffix (e.g. n-tv guids) */
   linkSuffix?: string;
   /** Max headlines imported from this magazine's feed (default 20) */

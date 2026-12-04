@@ -91,7 +91,16 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
           fetchNewsFeed({ force }),
           fetchCustomNewsFeeds(data.customSources),
         ]);
-        const merged = [...customArticles, ...mainRes.articles].sort(
+        // The German News icon is a LIVE VIDEO STUDIO: only broadcaster
+        // publishers (pressKind 'video_studio') stream news video here.
+        // Text-first newspapers/magazines (pressKind 'reading') live in the
+        // Newspapers & Magazines reading section instead. User-added custom
+        // feeds always stay visible.
+        const studioSourceIds = new Set(
+          mainRes.sources.filter((s) => s.pressKind !== 'reading').map((s) => s.id)
+        );
+        const studioArticles = mainRes.articles.filter((a) => studioSourceIds.has(a.sourceId));
+        const merged = [...customArticles, ...studioArticles].sort(
           (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
         );
         setArticles(merged);

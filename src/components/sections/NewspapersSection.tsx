@@ -1,9 +1,19 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, ExternalLink, Newspaper } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Newspaper,
+} from 'lucide-react';
 import { fetchNewsFeed } from '../../services/api';
-import type { NewsArticle, NewsSourceMeta, SourceHealthStatus, UILanguage } from '../../types/media';
+import type {
+  NewsArticle,
+  NewsSourceMeta,
+  SourceHealthStatus,
+  UILanguage,
+} from '../../types/media';
 import { SectionShell } from './SectionShell';
-import { NewsSection } from './NewsSection';
 
 interface NewspapersSectionProps {
   lang: UILanguage;
@@ -38,42 +48,192 @@ const EXTERNAL_PRESS_CATALOG = [
   },
 ];
 
+/** Arabic relative date for the reading list. */
+function pressDateAr(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('de-DE');
+}
+
+/**
+ * Newspapers & Magazines — READING ONLY. Text-first German publishers
+ * (newspapers, magazines, science and medical journals): news, reports,
+ * educational writing and scientific/medical publications. No live studio,
+ * no video cards — the news-video publishers live in the German News
+ * studio instead, so the two icons never duplicate each other. Articles
+ * open in the same interactive reader with the same translation pipeline.
+ */
 export const NewspapersSection: React.FC<NewspapersSectionProps> = ({
   lang,
   onBack,
   onOpenArticle,
 }) => {
-  const [sources, setSources] = useState<NewsSourceMeta[]>([]);
+  const [articles, setArticles] = useState<NewsArticle[]>([]);
+  const [readingSources, setReadingSources] = useState<NewsSourceMeta[]>([]);
   const [health, setHealth] = useState<SourceHealthStatus[]>([]);
-  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<NewsSourceMeta | null>(null);
   const [loading, setLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState('');
+  const [offlineCache, setOfflineCache] = useState(false);
 
-  useEffect(() => {
-    void fetchNewsFeed()
-      .then((res) => {
-        setSources(res.sources);
-        setHealth(res.health);
-      })
-      .finally(() => setLoading(false));
+  const loadPress = useCallback(async (force = false) => {
+    setLoading(true);
+    try {
+      const res = await fetchNewsFeed({ force });
+      setReadingSources(res.sources.filter((s) => s.pressKind === 'reading'));
+      setHealth(res.health);
+      setArticles(res.articles);
+      setLastUpdated(res.lastUpdated);
+      setOfflineCache(Boolean(res.fromOfflineCache));
+    } catch {
+      setOfflineCache(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  if (selectedSourceId) {
+  useEffect(() => {
+    void loadPress(false);
+  }, [loadPress]);
+
+  const sourceArticles = useMemo(() => {
+    if (!selectedSource) return [];
+    return articles
+      .filter((a) => a.sourceId === selectedSource.id)
+      .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+  }, [articles, selectedSource]);
+
+  const selectedHealth = selectedSource
+    ? health.find((x) => x.id === selectedSource.id)
+    : null;
+
+  /* ---------------- Reading view for one newspaper / magazine ---------------- */
+  if (selectedSource) {
     return (
-      <NewsSection
+      <SectionShell
         sectionId="newspapers"
         lang={lang}
-        onBack={() => setSelectedSourceId(null)}
-        initialSourceId={selectedSourceId}
-        onOpenArticle={onOpenArticle}
-      />
+        onBack={() => setSelectedSource(null)}
+        onRefresh={() => void loadPress(true)}
+        refreshing={loading}
+        lastUpdated={lastUpdated}
+        offlineCache={offlineCache}
+      >
+        {/* Reading-only header (no live studio bar here on purpose) */}
+        <div className="df-card rounded-2xl border border-[#0D4A42]/20 dark:border-[#3EF2DF]/30 px-4 sm:px-5 py-4 mb-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] border border-[#0E4B4B]/12 dark:border-[#3EF2DF]/24 flex items-center justify-center text-[#0E4B4B] dark:text-[#7FF9EB] shrink-0">
+                <BookOpen className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-lg font-bold text-[#1A2421] dark:text-[#F4EFE3] font-german" dir="ltr">
+                  {selectedSource.name}
+                </h2>
+                <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">
+                  {lang === 'de' ? selectedSource.descriptionDe : selectedSource.descriptionAr}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#0E4B4B]/10 dark:bg-[#3EF2DF]/12 text-[#0E4B4B] dark:text-[#7FF9EB] shrink-0">
+              <BookOpen className="w-3.5 h-3.5" />
+              قراءة خالصة — دون فيديو
+            </span>
+          </div>
+          <p className="text-[11px] text-[#52615D]/80 dark:text-[#9EC5BE]/80 mt-2.5 font-mono-num">
+            {sourceArticles.length} خبراً وتقريراً ودراسة للقراءة · أخبار وتقارير وكتابات تعليمية ومنشورات علمية وطبية
+            {selectedHealth?.itemCount ? ` · ${selectedHealth.itemCount} عنوان في الخلاصة` : ''}
+          </p>
+        </div>
+
+        {loading ? (
+          <div className="flex items-center justify-center py-10 text-[#52615D] dark:text-[#9EC5BE]">
+            <Loader2 className="w-6 h-6 animate-spin" />
+          </div>
+        ) : sourceArticles.length === 0 ? (
+          <div className="df-card rounded-2xl px-5 py-8 text-center text-sm text-[#52615D] dark:text-[#9EC5BE]">
+            لا توجد عناوين متاحة الآن من هذه الخلاصة — جرّب التحديث بعد قليل، أو افتح الموقع الرسمي للمجلة.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {sourceArticles.map((a) => (
+              <article
+                key={a.id}
+                className="df-card df-card-hover rounded-2xl p-4 sm:p-5 flex flex-col gap-2.5"
+              >
+                <div className="flex items-center gap-2 text-[11px] text-[#52615D] dark:text-[#9EC5BE] font-mono-num">
+                  <span>{pressDateAr(a.publishedAt)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{a.sourceName}</span>
+                </div>
+                {a.kicker && (
+                  <p className="text-xs font-medium text-[#52615D] dark:text-[#9EC5BE]" dir="ltr" lang="de">
+                    {a.kicker}
+                  </p>
+                )}
+                <h3
+                  className="text-base font-bold text-[#1A2421] dark:text-[#F4EFE3] leading-snug font-german"
+                  dir="ltr"
+                  lang="de"
+                >
+                  {a.title}
+                </h3>
+                {a.excerpt && (
+                  <p
+                    className="text-xs text-[#52615D] dark:text-[#9EC5BE] leading-relaxed line-clamp-3 font-german"
+                    dir="ltr"
+                    lang="de"
+                  >
+                    {a.excerpt}
+                  </p>
+                )}
+                <div className="flex items-center gap-2 pt-2 border-t border-[#0E4B4B]/8 dark:border-[#3EF2DF]/24">
+                  <button
+                    type="button"
+                    onClick={() => onOpenArticle(a)}
+                    className="flex-1 py-2 px-3 rounded-xl bg-[#0E4B4B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#093535] cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>اقرأ المقال</span>
+                  </button>
+                  <a
+                    href={a.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-2 rounded-xl bg-[#F7F3EA] dark:bg-[#041B18] text-[#0E4B4B] dark:text-[#7FF9EB] text-xs font-medium inline-flex items-center gap-1.5 hover:bg-[#EFE8D8] dark:hover:bg-[#0B3C35]"
+                  >
+                    <span>المصدر</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </SectionShell>
     );
   }
 
+  /* ---------------- Grid of reading publishers ---------------- */
   return (
-    <SectionShell sectionId="newspapers" lang={lang} onBack={onBack} refreshing={loading}>
+    <SectionShell
+      sectionId="newspapers"
+      lang={lang}
+      onBack={onBack}
+      onRefresh={() => void loadPress(true)}
+      refreshing={loading}
+      lastUpdated={lastUpdated}
+      offlineCache={offlineCache}
+    >
+      <div className="mb-3 rounded-2xl border border-[#E8C35A]/35 bg-[#E8C35A]/10 px-4 py-3 text-xs text-[#6E4F12] dark:text-[#FBE8A6] inline-flex items-center gap-2">
+        <BookOpen className="w-4 h-4 shrink-0" />
+        هذه الأيقونة للقراءة فقط: أخبار وتقارير وكتابات تعليمية ومنشورات علمية وطبية ألمانية نصية — بلا فيديو. بث الفيديوهات
+        الإخبارية موجود كاملًا في أيقونة الأخبار الألمانية (الاستوديو المباشر).
+      </div>
+
       <div className="mb-8">
         <h2 className="text-base font-semibold text-[#0E4B4B] dark:text-[#7FF9EB] mb-4">
-          الصحف والمجلات المرتبطة بخلاصات RSS مباشرة ({sources.length})
+          الصحف والمجلات الألمانية للقراءة ({readingSources.length})
         </h2>
 
         {loading ? (
@@ -84,7 +244,7 @@ export const NewspapersSection: React.FC<NewspapersSectionProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {sources.map((src) => {
+            {readingSources.map((src) => {
               const h = health.find((x) => x.id === src.id);
               return (
                 <article
@@ -120,11 +280,11 @@ export const NewspapersSection: React.FC<NewspapersSectionProps> = ({
                   <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#0E4B4B]/8 dark:border-[#3EF2DF]/24">
                     <button
                       type="button"
-                      onClick={() => setSelectedSourceId(src.id)}
+                      onClick={() => setSelectedSource(src)}
                       className="flex-1 py-2 px-3 rounded-xl bg-[#0E4B4B] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#093535] cursor-pointer"
                     >
                       <BookOpen className="w-3.5 h-3.5" />
-                      <span>استعراض العناوين</span>
+                      <span>استعراض للقراءة</span>
                     </button>
                     <a
                       href={src.websiteUrl}

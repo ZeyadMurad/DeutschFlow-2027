@@ -51,6 +51,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'خدمة الأخبار الرئيسية في التلفزيون الألماني العام ARD — أخبار عاجلة وتحليلات سياسية واقتصادية موثوقة.',
     descriptionDe: 'Die führende Nachrichtensendung der ARD mit aktuellen Meldungen aus Politik, Wirtschaft und Gesellschaft.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'dw_deutsch',
@@ -63,6 +64,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'البث الدولي الألماني — تغطية شاملة للأخبار الدولية والألمانية ومحتوى مخصص لمتعلمي اللغة.',
     descriptionDe: 'Deutschlands internationaler Sender mit Berichten aus Europa und der Welt.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'dw_top',
@@ -74,6 +76,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'أبرز العناوين اليومية المختارة من دويتشه فيله بلغة واضحة ومتزنة.',
     descriptionDe: 'Ausgewählte Top-Nachrichten des Tages von der Deutschen Welle.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'spiegel',
@@ -86,6 +89,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'أكبر مجلة إخبارية ألمانية — تحقيقات، سياسة، واقتصاد (مقتطفات RSS رسمية).',
     descriptionDe: 'Deutschlands großes Nachrichten-Magazin für Politik, Wirtschaft und Gesellschaft.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'zeit',
@@ -97,6 +101,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'صحيفة أسبوعية ألمانية رفيعة المستوى معروفة بالتحليلات الثقافية والفكرية والاجتماعية.',
     descriptionDe: 'Überregionale Wochenzeitung für Politik, Kultur, Wissen und Feuilleton.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'faz',
@@ -108,6 +113,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'إحدى أعرق الصحف اليومية الألمانية في السياسة والاقتصاد والثقافة.',
     descriptionDe: 'Traditionsreiche deutsche Tageszeitung für Politik, Wirtschaft und Feuilleton.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'sz',
@@ -119,6 +125,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'صحيفة يومية ألمانية بارزة تصدر في ميونخ — تغطية معمقة للسياسة والثقافة.',
     descriptionDe: 'Große deutsche Tageszeitung aus München mit Fokus auf Politik, Kultur und Panorama.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'tagesspiegel',
@@ -131,6 +138,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'الصحيفة الرائدة في العاصمة برلين — شؤون ألمانيا، برلين، والثقافة.',
     descriptionDe: 'Berliner Tageszeitung für Hauptstadtpolitik, Gesellschaft und Kultur.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'welt',
@@ -143,6 +151,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'أخبار ألمانيا والعالم من صحيفة WELT — مع فيديو الخبر الأصلي الناطق عند توفره.',
     descriptionDe: 'Nachrichten von WELT — mit dem echten Sprechervideo des Artikels, wo verfügbar.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'ntv',
@@ -156,6 +165,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'قناة n-tv الإخبارية — أخبار لحظية مع فيديو الخبر الحقيقي من صفحتها.',
     descriptionDe: 'n-tv Nachrichten — mit echtem Artikel-Video aus der Verlagsseite.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'zdfheute',
@@ -168,6 +178,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'غرفة الأخبار المركزية للقناة العامة الثانية ZDF — أوسع تغطية لحظية.',
     descriptionDe: 'ZDFheute-Nachrichtenredaktion — die umfangreichsten aktuellen Meldungen.',
     accessType: 'free_rss',
+    pressKind: 'video_studio',
   },
   {
     id: 'handelsblatt',
@@ -179,6 +190,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'أهم صحيفة اقتصادية ومالية في ألمانيا — الأسواق، الشركات، والاقتصاد الأوروبي.',
     descriptionDe: 'Deutschlands führende Wirtschafts- und Finanzzeitung.',
     accessType: 'excerpt_only',
+    pressKind: 'reading',
   },
   {
     id: 'taz',
@@ -190,6 +202,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'صحيفة يومية مستقلة ومجتمعية تركز على البيئة والمجتمع والسياسة.',
     descriptionDe: 'Unabhängige, genossenschaftliche Tageszeitung aus Berlin.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'stern',
@@ -201,6 +214,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'مجلة ألمانية عامة تهتم بالمجتمع والثقافة والمنوعات والأخبار.',
     descriptionDe: 'Deutsches Magazin für Reportagen, Gesellschaft, Kultur und Politik.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'heise',
@@ -212,6 +226,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'المصدر الألماني الأول لأخبار التكنولوجيا والبرمجة والذكاء الاصطناعي والأمن الرقمي.',
     descriptionDe: 'Deutschlands bekanntes Newsportal für IT, Technik, Wissenschaft und Netzpolitik.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'spektrum',
@@ -223,6 +238,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'مجلة علمية رصينة تنشر أحدث الأبحاث في الفيزياء والطب والفضاء والبيئة.',
     descriptionDe: 'Renommiertes Wissenschaftsmagazin für Forschung, Naturwissenschaften und Medizin.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'aerzteblatt',
@@ -234,6 +250,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'المجلة الطبية الرسمية للأطباء في ألمانيا — أخبار الصحة والطب والسياسات الصحية.',
     descriptionDe: 'Fachinformationen und aktuelle Meldungen aus Medizin und Gesundheitspolitik.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'kicker',
@@ -245,6 +262,7 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'المرجع الرياضي الأول في ألمانيا لأخبار البوندسليغا والرياضة الألمانية.',
     descriptionDe: 'Deutschlands führendes Sportmagazin für Bundesliga und internationalen Sport.',
     accessType: 'free_rss',
+    pressKind: 'reading',
   },
   {
     id: 'nachrichtenleicht',
@@ -256,7 +274,34 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     descriptionAr: 'أخبار أسبوعية باللغة الألمانية المبسطة مع ملفات صوتية رسمية من Deutschlandfunk — مثالية للمتعلمين.',
     descriptionDe: 'Wochennachrichten in einfacher Sprache vom Deutschlandfunk mit Original-Audio.',
     accessType: 'simplified',
+    pressKind: 'reading',
     cefrLevel: 'A2',
+  },
+  {
+    id: 'wissenschaft_de',
+    name: 'wissenschaft.de',
+    shortName: 'Wissenschaft.de',
+    websiteUrl: 'https://www.wissenschaft.de',
+    rssUrl: 'https://www.wissenschaft.de/feed/',
+    category: 'science',
+    descriptionAr: 'مجلة العلوم الألمانية الشهيرة — أخبار الأبحاث والفضاء والبيئة والتكنولوجيا للقراءة النصية.',
+    descriptionDe: 'Nachrichten aus Forschung, Weltraum, Umwelt und Technik zum Lesen.',
+    accessType: 'excerpt_only',
+    pressKind: 'reading',
+    cefrLevel: 'B1',
+  },
+  {
+    id: 'pharma_magazin',
+    name: 'Pharma Magazin',
+    shortName: 'Pharma Magazin',
+    websiteUrl: 'https://www.pharma-magazin.de',
+    rssUrl: 'https://www.pharma-magazin.de/rss/',
+    category: 'health',
+    descriptionAr: 'مجلة ألمانية متخصصة في الطب والصحة والأدوية والمنشورات الطبية للقراءة النصية.',
+    descriptionDe: 'Fachmagazin für Medizin, Gesundheit und Arzneimittel zum Lesen.',
+    accessType: 'excerpt_only',
+    pressKind: 'reading',
+    cefrLevel: 'B2',
   },
 ];
 
