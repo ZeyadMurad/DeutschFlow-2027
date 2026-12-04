@@ -85,13 +85,17 @@ function ffmpegBinary(): string | null {
   }
 }
 
-/** Fetch helper with a browser UA and a hard timeout. */
+/** Fetch helper with a browser UA, a hard timeout, and an honest ok-check —
+ *  Akamai edges intermittently answer 503 with an HTML body; callers must
+ *  never mistake that for playlist/video content. */
 async function fetchWithUa(url: string, timeoutMs = 45_000): Promise<Response> {
-  return fetch(url, {
+  const res = await fetch(url, {
     headers: { 'User-Agent': UA, Accept: '*/*' },
     signal: AbortSignal.timeout(timeoutMs),
     redirect: 'follow',
   });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res;
 }
 
 /**
@@ -128,7 +132,20 @@ async function downloadDirect(url: string, outPath: string): Promise<number> {
  * on some builds, while Node's fetch is the transport this server trusts).
  */
 async function downloadHls(masterUrl: string, outPath: string): Promise<number> {
-  let txt = await (await fetchWithUa(masterUrl)).text();
+  // Master fetch with retries — the CDN 503s intermittently; never accept a
+  // non-playlist body as a master.
+  let txt = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      txt = await (await fetchWithUa(masterUrl)).text();
+      if (txt.includes('#EXTM3U') || txt.includes('#EXT-X-')) break;
+      txt = '';
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  if (!txt) throw new Error('تعذر جلب قائمة تشغيل HLS من الناشر (استجابة غير قائمة)');
   const variants: Array<{ bw: number; uri: string; audioOnly: boolean }> = [];
   if (txt.includes('#EXT-X-STREAM-INF')) {
     const lines = txt.split(/\r?\n/);
