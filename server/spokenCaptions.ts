@@ -42,8 +42,12 @@ const AUDIO_BITRATE_BPS = 32_000; // CBR mono — duration = bytes*8/bitrate
 const CHUNK_BYTES = 3_400_000; // ~14 min of audio per chunk, below upload limits
 const MAX_CHUNKS = 10; // covers ~2.5 h of speech
 const FFMPEG_TIMEOUT_MS = 240_000;
-const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // ready cues
+const UNAVAILABLE_TTL_MS = 10 * 60 * 1000; // transient CDN/network failures retry sooner
 const MAX_CUES = 500;
+const DOWNLOAD_CAP_BYTES = 90 * 1024 * 1024;
+const MAX_HLS_SEGMENTS = 700;
+const HLS_PARALLEL = 6;
 
 const cache = new Map<string, { state: SpokenCaptionsState; at: number }>();
 const inflight = new Set<string>();
@@ -65,7 +69,8 @@ function cacheKey(url: string): string {
 function cacheGet(key: string): SpokenCaptionsState | null {
   const hit = cache.get(key);
   if (!hit) return null;
-  if (Date.now() - hit.at > CACHE_TTL_MS) {
+  const ttl = hit.state.status === 'ready' ? CACHE_TTL_MS : UNAVAILABLE_TTL_MS;
+  if (Date.now() - hit.at > ttl) {
     cache.delete(key);
     return null;
   }
@@ -80,19 +85,137 @@ function ffmpegBinary(): string | null {
   }
 }
 
-/** Extract mono 16 kHz CBR-32k MP3 audio from any mp4/HLS video URL. */
-async function extractAudio(videoUrl: string, outFile: string): Promise<void> {
+/** Fetch helper with a browser UA and a hard timeout. */
+async function fetchWithUa(url: string, timeoutMs = 45_000): Promise<Response> {
+  return fetch(url, {
+    headers: { 'User-Agent': UA, Accept: '*/*' },
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: 'follow',
+  });
+}
+
+/**
+ * tagesschau/ARD CDNs ship one file per rendition; the smallest (480p webs)
+ * carries the identical audio track at a fraction of the size.
+ */
+function smallestMp4Rendition(url: string): string {
+  return url.replace(/\.(webxxl|webxl|webl|webm|webs)\.h264\.mp4(?=\?|$)/i, '.webs.h264.mp4');
+}
+
+function resolvePlaylistUrl(base: string, ref: string): string {
+  try {
+    return new URL(ref, base).href;
+  } catch {
+    return ref;
+  }
+}
+
+async function downloadDirect(url: string, outPath: string): Promise<number> {
+  const res = await fetchWithUa(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} أثناء تنزيل الفيديو`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length < 20_000) throw new Error('ملف الفيديو فارغ تقريبًا');
+  if (buf.length > DOWNLOAD_CAP_BYTES) throw new Error('حجم الفيديو يتجاوز حد التفريغ');
+  await fs.writeFile(outPath, buf);
+  return buf.length;
+}
+
+/**
+ * Download an HLS stream (master → lowest-bandwidth variant → all segments,
+ * fetched with a small ordered pool) and concatenate the raw container so a
+ * LOCAL ffmpeg can decode it — ffmpeg's own TLS fetch segfaults on some
+ * builds, while Node's fetch is the transport this server already trusts.
+ */
+async function downloadHls(masterUrl: string, outPath: string): Promise<number> {
+  let playlistUrl = masterUrl;
+  let txt = await (await fetchWithUa(playlistUrl)).text();
+  if (txt.includes('#EXT-X-STREAM-INF')) {
+    const lines = txt.split(/\r?\n/);
+    let best: { bw: number; uri: string } | null = null;
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+      const bw = Number(lines[i].match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+      for (let j = i + 1; j < lines.length; j++) {
+        const l = lines[j].trim();
+        if (l && !l.startsWith('#')) {
+          if (!best || bw < best.bw) best = { bw, uri: l };
+          break;
+        }
+      }
+    }
+    if (!best) throw new Error('قائمة تشغيل HLS بلا مقاطع');
+    playlistUrl = resolvePlaylistUrl(playlistUrl, best.uri);
+    txt = await (await fetchWithUa(playlistUrl)).text();
+  }
+  const lines = txt.split(/\r?\n/);
+  const segs: string[] = [];
+  let initUri = '';
+  for (const l of lines) {
+    const t = l.trim();
+    if (t.startsWith('#EXT-X-MAP')) initUri = t.match(/URI="([^"]+)"/)?.[1] || '';
+    else if (t && !t.startsWith('#')) segs.push(resolvePlaylistUrl(playlistUrl, t));
+  }
+  if (segs.length === 0) throw new Error('لا مقاطع HLS في القائمة');
+
+  const isTs = /\.ts(\?|$)/i.test(segs[0]);
+  const buffers: Array<Buffer | null> = new Array(Math.min(segs.length, MAX_HLS_SEGMENTS)).fill(null);
+  if (initUri) buffers.unshift(null); // reserved slot for the init segment
+  let total = 0;
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < buffers.length) {
+      const idx = next++;
+      const uri = idx === 0 && initUri ? resolvePlaylistUrl(playlistUrl, initUri) : segs[initUri ? idx - 1 : idx];
+      if (!uri) continue;
+      const r = await fetchWithUa(uri);
+      if (!r.ok) throw new Error(`مقطع HLS HTTP ${r.status}`);
+      const b = Buffer.from(await r.arrayBuffer());
+      buffers[idx] = b;
+      total += b.length;
+      if (total > DOWNLOAD_CAP_BYTES) throw new Error('حجم البث يتجاوز حد التفريغ');
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(HLS_PARALLEL, buffers.length) }, worker));
+
+  const rawPath = outPath.replace(/\.mp3$/, `.${isTs ? 'ts' : 'mp4'}`);
+  await fs.writeFile(rawPath, Buffer.concat(buffers as Buffer[]));
+  return total;
+}
+
+/**
+ * Stage the publisher's video as a LOCAL container file (Node fetch, rendition
+ * swap, HLS concat) and decode it with a LOCAL ffmpeg run into mono 16 kHz
+ * CBR-32k MP3 — no network I/O inside ffmpeg.
+ */
+async function extractAudio(videoUrl: string, dir: string): Promise<string> {
   const bin = ffmpegBinary();
   if (!bin) throw new Error('ffmpeg binary unavailable');
+  const mp3Path = path.join(dir, 'audio.mp3');
+  const rawPath = path.join(
+    dir,
+    /\.m3u8(\?|$)/i.test(videoUrl) ? 'stream.ts' : /\.webxxl|\.webxl|\.webl|\.webm|\.webs/i.test(videoUrl) ? 'video.mp4' : 'source.mp4'
+  );
+  const url = /\.m3u8(\?|$)/i.test(videoUrl)
+    ? videoUrl
+    : smallestMp4Rendition(videoUrl) || videoUrl;
+  try {
+    if (/\.m3u8(\?|$)/i.test(url)) {
+      await downloadHls(url, rawPath);
+    } else {
+      await downloadDirect(url, rawPath).catch(() => downloadDirect(videoUrl, rawPath));
+    }
+  } catch (e) {
+    // rendition swap miss or transient CDN error — one retry with the original URL
+    if (url !== videoUrl) await downloadDirect(videoUrl, rawPath);
+    else throw e;
+  }
   const args = [
     '-hide_banner',
     '-loglevel',
     'error',
     '-nostdin',
-    '-user_agent',
-    UA,
     '-i',
-    videoUrl,
+    rawPath,
     '-vn',
     '-ac',
     '1',
@@ -103,7 +226,7 @@ async function extractAudio(videoUrl: string, outFile: string): Promise<void> {
     '-f',
     'mp3',
     '-y',
-    outFile,
+    mp3Path,
   ];
   await new Promise<void>((resolve, reject) => {
     execFile(
@@ -118,6 +241,7 @@ async function extractAudio(videoUrl: string, outFile: string): Promise<void> {
       }
     );
   });
+  return mp3Path;
 }
 
 interface SegmentLike {
@@ -147,58 +271,71 @@ function toCues(segments: SegmentLike[]): SpokenCue[] {
   return cues;
 }
 
+const TRANSIENT_RE = /HTTP \d{3}|ffmpeg|ECONN|ETIMEDOUT|fetch failed|network|فارغ تقريبًا|أثناء تنزيل/;
+
+async function runOnce(videoUrl: string, dir: string): Promise<SpokenCaptionsState> {
+  const outFile = await extractAudio(videoUrl, dir);
+  const stat = await fs.stat(outFile);
+  if (stat.size < 20_000) {
+    return { status: 'unavailable', reason: 'لا يوجد مسار صوتي منطوق داخل هذا الفيديو.' };
+  }
+  // CBR math: exact second offset for every byte cut.
+  const totalDurationSec = (stat.size * 8) / AUDIO_BITRATE_BPS;
+  const buffers: Array<{ buf: Buffer; offsetSec: number }> = [];
+  const raw = await fs.readFile(outFile);
+  for (let i = 0, c = 0; i < raw.length && c < MAX_CHUNKS; i += CHUNK_BYTES, c++) {
+    const slice = raw.subarray(i, Math.min(raw.length, i + CHUNK_BYTES));
+    if (slice.length < 8_000) break;
+    buffers.push({ buf: slice, offsetSec: (i * 8) / AUDIO_BITRATE_BPS });
+  }
+  const segments: SegmentLike[] = [];
+  let provider = '';
+  for (let i = 0; i < buffers.length; i++) {
+    const out = await transcribeAudioBuffer({
+      audioBuffer: buffers[i].buf,
+      mimeType: 'audio/mpeg',
+      fileName: `cc_${i + 1}.mp3`,
+      offsetSec: buffers[i].offsetSec,
+    });
+    provider = provider || out.providerName || '';
+    segments.push(...(out.segments || []));
+    if (!out.segments?.length && out.textDe?.trim()) {
+      // Provider without segment timing: spread its text across the chunk window.
+      const t0 = buffers[i].offsetSec;
+      const t1 = Math.min(totalDurationSec, t0 + (buffers[i].buf.length * 8) / AUDIO_BITRATE_BPS);
+      segments.push({ tSec: t0, endSec: t1, textDe: out.textDe.trim() });
+    }
+  }
+  const cues = toCues(segments);
+  if (cues.length === 0) {
+    return { status: 'unavailable', reason: 'تعذر التعرف على كلام منطوق واضح داخل هذا المقطع.' };
+  }
+  return { status: 'ready', cues, provider };
+}
+
 async function processJob(videoUrl: string): Promise<SpokenCaptionsState> {
   const key = cacheKey(videoUrl);
   const dir = path.join(os.tmpdir(), `df-cc-${key.replace(/[^a-z0-9]/gi, '').slice(-40) || 'v'}`);
-  const outFile = path.join(dir, 'audio.mp3');
   try {
     await fs.mkdir(dir, { recursive: true });
-    await extractAudio(videoUrl, outFile);
-    const stat = await fs.stat(outFile);
-    if (stat.size < 20_000) {
-      return { status: 'unavailable', reason: 'لا يوجد مسار صوتي منطوق داخل هذا الفيديو.' };
-    }
-    // CBR math: exact second offset for every byte cut.
-    const totalDurationSec = (stat.size * 8) / AUDIO_BITRATE_BPS;
-    const buffers: Array<{ buf: Buffer; offsetSec: number }> = [];
-    const raw = await fs.readFile(outFile);
-    for (let i = 0, c = 0; i < raw.length && c < MAX_CHUNKS; i += CHUNK_BYTES, c++) {
-      const slice = raw.subarray(i, Math.min(raw.length, i + CHUNK_BYTES));
-      if (slice.length < 8_000) break;
-      buffers.push({ buf: slice, offsetSec: (i * 8) / AUDIO_BITRATE_BPS });
-    }
-    const segments: SegmentLike[] = [];
-    let provider = '';
-    for (let i = 0; i < buffers.length; i++) {
-      const out = await transcribeAudioBuffer({
-        audioBuffer: buffers[i].buf,
-        mimeType: 'audio/mpeg',
-        fileName: `cc_${i + 1}.mp3`,
-        offsetSec: buffers[i].offsetSec,
-      });
-      provider = provider || out.providerName || '';
-      segments.push(...(out.segments || []));
-      if (!out.segments?.length && out.textDe?.trim()) {
-        // Provider without segment timing: spread its text across the chunk window.
-        const t0 = buffers[i].offsetSec;
-        const t1 = Math.min(totalDurationSec, t0 + (buffers[i].buf.length * 8) / AUDIO_BITRATE_BPS);
-        segments.push({ tSec: t0, endSec: t1, textDe: out.textDe.trim() });
+    let last: SpokenCaptionsState | null = null;
+    // Two attempts: publisher CDNs occasionally 404/drop one request.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 3500));
+      try {
+        last = await runOnce(videoUrl, dir);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/GEMINI_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|DEEPGRAM_API_KEY|unconfigured/i.test(msg)) {
+          last = { status: 'unavailable', reason: 'التفريغ الصوتي يتطلب ضبط مفتاح مزود على الخادم.' };
+          break;
+        }
+        last = { status: 'unavailable', reason: `تعذر تحليل الكلام المنطوق: ${msg.slice(0, 120)}` };
       }
+      if (last.status === 'ready') return last;
+      if (last.status === 'unavailable' && !TRANSIENT_RE.test(last.reason || '')) return last;
     }
-    const cues = toCues(segments);
-    if (cues.length === 0) {
-      return { status: 'unavailable', reason: 'تعذر التعرف على كلام منطوق واضح داخل هذا المقطع.' };
-    }
-    return { status: 'ready', cues, provider };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (/GEMINI_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|DEEPGRAM_API_KEY|unconfigured/i.test(msg)) {
-      return {
-        status: 'unavailable',
-        reason: 'التفريغ الصوتي يتطلب ضبط مفتاح مزود على الخادم.',
-      };
-    }
-    return { status: 'unavailable', reason: `تعذر تحليل الكلام المنطوق: ${msg.slice(0, 120)}` };
+    return last as SpokenCaptionsState;
   } finally {
     fs.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
