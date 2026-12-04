@@ -47,7 +47,8 @@ import { DocumentariesSection } from './components/sections/DocumentariesSection
 import { PodcastsSection } from './components/sections/PodcastsSection';
 import { MoviesSection } from './components/sections/MoviesSection';
 import { LearningSection } from './components/sections/LearningSection';
-import { SmartDictionaryWorkspace } from './components/dictionary/SmartDictionaryWorkspace';
+import { DictionaryHub } from './components/dictionary/DictionaryHub';
+import { FloatingDictionaryButton } from './components/dictionary/FloatingDictionaryButton';
 import { SentenceMiningWorkspace } from './components/mining/SentenceMiningWorkspace';
 import { LearningIntelligenceDashboard } from './components/intelligence/LearningIntelligenceDashboard';
 import { SectionShell } from './components/sections/SectionShell';
@@ -638,7 +639,7 @@ const DeutschFlowWorkspace: React.FC = () => {
           </SectionShell>
         ) : activeSection === 'dictionary' ? (
           <SectionShell sectionId="dictionary" lang={lang} onBack={() => navigateTo('home')}>
-            <SmartDictionaryWorkspace lang={lang} onBack={() => navigateTo('home')} onGoMining={() => navigateTo('mining')} />
+            <DictionaryHub lang={lang} onBack={() => navigateTo('home')} />
           </SectionShell>
         ) : activeSection === 'mining' ? (
           <SectionShell sectionId="mining" lang={lang} onBack={() => navigateTo('home')}>
@@ -750,6 +751,11 @@ const DeutschFlowWorkspace: React.FC = () => {
           />
         )}
       </main>
+
+      {/* Floating Smart Dictionary shortcut — elegant colorful icon, one tap away from anywhere */}
+      {activeSection !== 'dictionary' && (
+        <FloatingDictionaryButton lang={lang} onClick={() => navigateTo('dictionary')} />
+      )}
 
       {/* Fixed Glassmorphic 5-Icon Bottom Navigation Bar (Matching Reference Image 1) */}
       <nav

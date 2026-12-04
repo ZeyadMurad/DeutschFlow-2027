@@ -226,6 +226,16 @@ body {
   100% { transform: scale(1.45); opacity: 0; }
 }
 
+/* Floating Smart Dictionary shortcut — soft golden halo pulse */
+@keyframes df-fab-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(243, 207, 104, 0.45); }
+  55% { box-shadow: 0 0 0 12px rgba(243, 207, 104, 0); }
+}
+
+.df-fab-pulse {
+  animation: df-fab-pulse 2.4s ease-in-out infinite;
+}
+
 @keyframes df-fp-breathe {
   0%, 100% { opacity: 0.85; }
   50% { opacity: 1; }
@@ -304,7 +314,8 @@ body {
   .df-check-badge,
   .df-overlay-card,
   .df-shake,
-  .df-ring-burst {
+  .df-ring-burst,
+  .df-fab-pulse {
     animation: none;
   }
 }

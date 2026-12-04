@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Heart,
   Loader2,
+  Mic,
   Pause,
   Play,
   Radio,
@@ -14,6 +15,7 @@ import { fetchRadioStations } from '../../services/api';
 import type { RadioCategory, RadioStation, UILanguage } from '../../types/media';
 import { useGlobalAudio } from '../players/GlobalAudioContext';
 import { useUserData } from '../../context/UserDataContext';
+import { RadioKaraokeSection } from '../radio/RadioKaraokeSection';
 import { SectionShell } from './SectionShell';
 
 interface RadioSectionProps {
@@ -21,6 +23,11 @@ interface RadioSectionProps {
   onBack: () => void;
   defaultCategory?: RadioCategory;
 }
+
+const RADIO_HUB_TABS: Array<{ id: 'stations' | 'karaoke'; labelAr: string; labelDe: string; labelEn: string }> = [
+  { id: 'stations', labelAr: 'الإذاعة الألمانية', labelDe: 'Deutsches Radio', labelEn: 'German Radio' },
+  { id: 'karaoke', labelAr: 'الكاريوكي الإذاعي', labelDe: 'Radio-Karaoke', labelEn: 'Radio Karaoke' },
+];
 
 const RADIO_CATEGORIES: Array<{ id: RadioCategory; labelAr: string; labelDe: string }> = [
   { id: 'all', labelAr: 'الكل', labelDe: 'Alle' },
@@ -53,6 +60,8 @@ export const RadioSection: React.FC<RadioSectionProps> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [offlineCache, setOfflineCache] = useState(false);
+  // Radio hub tabs — live stations + the radio karaoke studio (ex standalone card)
+  const [hubTab, setHubTab] = useState<'stations' | 'karaoke'>('stations');
 
   const { mode, status, activeStation, playRadio, togglePlayPause, retryCurrentRadio } =
     useGlobalAudio();
@@ -108,6 +117,29 @@ export const RadioSection: React.FC<RadioSectionProps> = ({
       refreshing={loading}
       offlineCache={offlineCache}
     >
+      {/* Radio hub tabs — الإذاعة الألمانية | الكاريوكي الإذاعي */}
+      <div className="df-card rounded-2xl p-2.5 mb-5 flex flex-wrap gap-1.5">
+        {RADIO_HUB_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setHubTab(t.id)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              hubTab === t.id
+                ? 'bg-[#093D38] text-white dark:bg-[#E8C35A] dark:text-[#041B18]'
+                : 'bg-[#F7F3EA] dark:bg-[#041B18] text-[#172320] dark:text-[#DCECE8] hover:bg-[#EFE8D8] dark:hover:bg-[#0B3C35]'
+            }`}
+          >
+            {t.id === 'stations' ? <Radio className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            <span>{lang === 'ar' ? t.labelAr : lang === 'de' ? t.labelDe : t.labelEn}</span>
+          </button>
+        ))}
+      </div>
+
+      {hubTab === 'karaoke' ? (
+        <RadioKaraokeSection lang={lang} onBack={onBack} embedded />
+      ) : (
+      <>
       {/* Search & Filters */}
       <div className="bg-white dark:bg-[#072B26] rounded-2xl border border-[#0E4B4B]/12 dark:border-[#3EF2DF]/24 p-4 sm:p-5 mb-6 space-y-4">
         <div className="flex flex-col md:flex-row gap-3">
@@ -381,6 +413,8 @@ export const RadioSection: React.FC<RadioSectionProps> = ({
             </div>
           )}
         </>
+      )}
+      </>
       )}
     </SectionShell>
   );

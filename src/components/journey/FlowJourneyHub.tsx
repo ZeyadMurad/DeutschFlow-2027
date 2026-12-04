@@ -27,8 +27,9 @@ import { SectionShell } from '../sections/SectionShell';
 import { VocabularyBankView } from '../sections/VocabularyBankView';
 import { AchievementsAndReportsView } from './AchievementsAndReportsView';
 import { CEFRPathView } from './CEFRPathView';
+import { LearningIntelligenceDashboard } from '../intelligence/LearningIntelligenceDashboard';
 
-export type JourneyTab = 'overview' | 'cefr' | 'grammar' | 'vocabulary' | 'reports';
+export type JourneyTab = 'overview' | 'cefr' | 'grammar' | 'vocabulary' | 'reports' | 'observer';
 
 interface FlowJourneyHubProps {
   lang: UILanguage;
@@ -219,6 +220,7 @@ export const FlowJourneyHub: React.FC<FlowJourneyHubProps> = ({
     { id: 'grammar', label: lang === 'en' ? 'Grammar & Sentences' : 'القواعد والجمل المهمة', icon: <Layers className="w-3.5 h-3.5" /> },
     { id: 'vocabulary', label: lang === 'en' ? 'Smart Vocabulary Bank' : 'بنك المفردات الذكي', icon: <BookOpen className="w-3.5 h-3.5" /> },
     { id: 'reports', label: lang === 'en' ? 'Achievements & Weekly Report' : 'الإنجازات والتقرير الأسبوعي', icon: <Award className="w-3.5 h-3.5" /> },
+    { id: 'observer', label: lang === 'en' ? 'Smart Observer' : 'المراقب الذكي', icon: <Sparkles className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -595,6 +597,11 @@ export const FlowJourneyHub: React.FC<FlowJourneyHubProps> = ({
             }
           }}
         />
+      )}
+
+      {/* TAB 6: SMART OBSERVER — adaptive learning monitor (ex "ذكاء التعلم" card) */}
+      {tab === 'observer' && (
+        <LearningIntelligenceDashboard lang={lang} onNavigate={onNavigate} />
       )}
 
       {/* DAILY 5-WORD VOCABULARY STUDY & QUIZ MODAL */}

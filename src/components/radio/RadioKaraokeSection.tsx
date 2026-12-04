@@ -301,7 +301,9 @@ export const RadioKaraokeSection: React.FC<{
   lang: UILanguage;
   onBack: () => void;
   onGoMining?: () => void;
-}> = ({ lang, onBack, onGoMining }) => {
+  /** Embedded mode — rendered as a tab inside RadioSection (no own header/container) */
+  embedded?: boolean;
+}> = ({ lang, onBack, onGoMining, embedded = false }) => {
   const t = T[lang];
   const { data, addVocab, toggleFavorite, isFavorite, logLearningActivity } = useUserData();
   const audio = useGlobalAudio();
@@ -592,8 +594,9 @@ export const RadioKaraokeSection: React.FC<{
   ];
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32">
+    <div className={embedded ? 'pt-1 pb-10' : 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32'}>
       {/* Header */}
+      {!embedded && (
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-3">
           <button
@@ -610,6 +613,7 @@ export const RadioKaraokeSection: React.FC<{
           </div>
         </div>
       </div>
+      )}
 
       {/* Source mode tabs — live stations vs DW slow news with synced text */}
       <div className="flex items-center gap-1.5 mb-3 p-1 rounded-2xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 dark:border-[#3EF2DF]/22 w-full sm:w-fit">

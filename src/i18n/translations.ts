@@ -14,12 +14,9 @@ export interface SectionDefinition {
 }
 
 export const HOME_SECTION_ORDER: CoreSectionId[] = [
-  'intelligence',
   'dictionary',
-  'mining',
   'learning',
   'flow-journey',
-  'radio-karaoke',
   'roleplay',
   'social',
   'newspapers',
@@ -144,13 +141,15 @@ export const MAIN_SECTIONS: SectionDefinition[] = [
     accent: 'coral',
   },
   {
+    // No longer a standalone home card — lives as the "المراقب الذكي" tab
+    // inside رحلتي التعليمية (Flow Journey). The route stays as a fallback.
     id: 'intelligence',
-    titleAr: 'ذكاء التعلم',
-    titleDe: 'Lern-Intelligenz',
-    titleEn: 'Learning Intelligence',
-    subtitleAr: 'محرك التعلم التكيفي — يفهم أداءك الحقيقي ويقترح خطوتك التالية',
-    subtitleDe: 'Die adaptive Engine versteht deinen Fortschritt',
-    subtitleEn: 'The adaptive engine maps your real progress',
+    titleAr: 'المراقب الذكي',
+    titleDe: 'Lern-Monitor',
+    titleEn: 'Smart Observer',
+    subtitleAr: 'محرك التعلم التكيفي — يراقب أداءك الحقيقي ويقترح خطوتك التالية',
+    subtitleDe: 'Der adaptive Monitor versteht deinen Fortschritt',
+    subtitleEn: 'The adaptive observer maps your real progress',
     accent: 'gold',
   },
   {
@@ -164,13 +163,15 @@ export const MAIN_SECTIONS: SectionDefinition[] = [
     accent: 'petrol',
   },
   {
+    // No longer a standalone home card — lives as the "ترجمة الجمل" tab
+    // inside القاموس الذكي. The route stays as a fallback.
     id: 'mining',
-    titleAr: 'تعدين الجمل',
-    titleDe: 'Sentence Mining',
-    titleEn: 'Sentence Mining',
-    subtitleAr: 'اقرأ نصوصاً ألمانية حقيقية واستخرج الكلمات والجُمَل في سياقها',
-    subtitleDe: 'Lies deutsche Texte und ernte Wörter im Kontext',
-    subtitleEn: 'Read authentic German and mine words in context',
+    titleAr: 'ترجمة الجمل',
+    titleDe: 'Satzübersetzung',
+    titleEn: 'Sentence Translation',
+    subtitleAr: 'اقرأ وترجم نصوصاً ألمانية حقيقية واستخرج الكلمات والجُمَل في سياقها',
+    subtitleDe: 'Lies & übersetze deutsche Texte und ernte Wörter im Kontext',
+    subtitleEn: 'Read & translate authentic German, mine words in context',
     accent: 'coral',
   },
   {
