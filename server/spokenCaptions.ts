@@ -233,7 +233,7 @@ async function extractAudio(videoUrl: string, dir: string): Promise<string> {
   const isHls = /\.m3u8(\?|$)/i.test(videoUrl);
   const url = isHls ? videoUrl : smallestMp4Rendition(videoUrl) || videoUrl;
 
-  const attempts: Array<() => Promise<void>> = [];
+  const attempts: Array<() => Promise<unknown>> = [];
   if (isHls) {
     attempts.push(() => downloadHls(videoUrl, rawPath));
   } else {
