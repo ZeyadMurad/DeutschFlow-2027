@@ -121,65 +121,103 @@ async function downloadDirect(url: string, outPath: string): Promise<number> {
 }
 
 /**
- * Download an HLS stream (master → lowest-bandwidth variant → all segments,
- * fetched with a small ordered pool) and concatenate the raw container so a
- * LOCAL ffmpeg can decode it — ffmpeg's own TLS fetch segfaults on some
- * builds, while Node's fetch is the transport this server already trusts.
+ * Download an HLS stream: master → variants tried in smart order (audio-only
+ * first — tiny and ideal for ASR — then lowest bandwidth up), each with a
+ * small ordered segment pool and per-segment retry; concatenates the raw
+ * container so a LOCAL ffmpeg can decode it (ffmpeg's own TLS fetch segfaults
+ * on some builds, while Node's fetch is the transport this server trusts).
  */
 async function downloadHls(masterUrl: string, outPath: string): Promise<number> {
-  let playlistUrl = masterUrl;
-  let txt = await (await fetchWithUa(playlistUrl)).text();
+  let txt = await (await fetchWithUa(masterUrl)).text();
+  const variants: Array<{ bw: number; uri: string; audioOnly: boolean }> = [];
   if (txt.includes('#EXT-X-STREAM-INF')) {
     const lines = txt.split(/\r?\n/);
-    let best: { bw: number; uri: string } | null = null;
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
-      const bw = Number(lines[i].match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+      const attrs = lines[i];
+      const bw = Number(attrs.match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+      const codecs = attrs.match(/CODECS="([^"]*)"/)?.[1] || '';
+      const audioOnly = /mp4a/.test(codecs) && !/avc1|hvc1/.test(codecs);
       for (let j = i + 1; j < lines.length; j++) {
         const l = lines[j].trim();
         if (l && !l.startsWith('#')) {
-          if (!best || bw < best.bw) best = { bw, uri: l };
+          variants.push({ bw, uri: l, audioOnly });
           break;
         }
       }
     }
-    if (!best) throw new Error('قائمة تشغيل HLS بلا مقاطع');
-    playlistUrl = resolvePlaylistUrl(playlistUrl, best.uri);
-    txt = await (await fetchWithUa(playlistUrl)).text();
+    // Audio-only renditions are the cheapest path to the spoken word.
+    variants.sort((a, b) => Number(b.audioOnly) - Number(a.audioOnly) || a.bw - b.bw);
+    if (variants.length === 0) throw new Error('قائمة تشغيل HLS بلا مقاطع');
+  } else {
+    variants.push({ bw: 0, uri: masterUrl, audioOnly: false });
   }
-  const lines = txt.split(/\r?\n/);
-  const segs: string[] = [];
-  let initUri = '';
-  for (const l of lines) {
-    const t = l.trim();
-    if (t.startsWith('#EXT-X-MAP')) initUri = t.match(/URI="([^"]+)"/)?.[1] || '';
-    else if (t && !t.startsWith('#')) segs.push(resolvePlaylistUrl(playlistUrl, t));
-  }
-  if (segs.length === 0) throw new Error('لا مقاطع HLS في القائمة');
 
-  const isTs = /\.ts(\?|$)/i.test(segs[0]);
-  const buffers: Array<Buffer | null> = new Array(Math.min(segs.length, MAX_HLS_SEGMENTS)).fill(null);
-  if (initUri) buffers.unshift(null); // reserved slot for the init segment
-  let total = 0;
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < buffers.length) {
-      const idx = next++;
-      const uri = idx === 0 && initUri ? resolvePlaylistUrl(playlistUrl, initUri) : segs[initUri ? idx - 1 : idx];
-      if (!uri) continue;
-      const r = await fetchWithUa(uri);
-      if (!r.ok) throw new Error(`مقطع HLS HTTP ${r.status}`);
-      const b = Buffer.from(await r.arrayBuffer());
-      buffers[idx] = b;
-      total += b.length;
-      if (total > DOWNLOAD_CAP_BYTES) throw new Error('حجم البث يتجاوز حد التفريغ');
+  const lastErrByVariant: string[] = [];
+  for (const v of variants.slice(0, 4)) {
+    try {
+      const playlistUrl = resolvePlaylistUrl(masterUrl, v.uri);
+      const plTxt = await (await fetchWithUa(playlistUrl)).text();
+      const lines = plTxt.split(/\r?\n/);
+      const segs: string[] = [];
+      let initUri = '';
+      for (const l of lines) {
+        const t = l.trim();
+        if (t.startsWith('#EXT-X-MAP')) initUri = t.match(/URI="([^"]+)"/)?.[1] || '';
+        else if (t && !t.startsWith('#')) segs.push(resolvePlaylistUrl(playlistUrl, t));
+      }
+      if (segs.length === 0) throw new Error('لا مقاطع في المسار');
+
+      const isTs = /\.ts(\?|$)/i.test(segs[0]);
+      const slots = Math.min(segs.length, MAX_HLS_SEGMENTS);
+      const buffers: Array<Buffer | null> = new Array(slots).fill(null);
+      if (initUri) buffers.unshift(null); // reserved slot for the init segment
+      let total = 0;
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (next < buffers.length) {
+          const idx = next++;
+          const uri = idx === 0 && initUri ? resolvePlaylistUrl(playlistUrl, initUri) : segs[initUri ? idx - 1 : idx];
+          if (!uri) continue;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const r = await fetchWithUa(uri);
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              const b = Buffer.from(await r.arrayBuffer());
+              buffers[idx] = b;
+              total += b.length;
+              break;
+            } catch (e) {
+              if (attempt === 1) throw e;
+              await new Promise((r2) => setTimeout(r2, 1200));
+            }
+          }
+          if (total > DOWNLOAD_CAP_BYTES) throw new Error('حجم البث يتجاوز حد التفريغ');
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(HLS_PARALLEL, buffers.length) }, worker));
+
+      const rawPath = outPath.replace(/\.mp3$/, `.${isTs ? 'ts' : 'mp4'}`);
+      await fs.writeFile(rawPath, Buffer.concat(buffers as Buffer[]));
+      return total;
+    } catch (e) {
+      lastErrByVariant.push(`${v.audioOnly ? 'audio' : `bw${v.bw}`}: ${e instanceof Error ? e.message.slice(0, 60) : '?'}`);
+      // next variant
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(HLS_PARALLEL, buffers.length) }, worker));
+  }
+  throw new Error(`تعذر تنزيل مقاطع HLS [${lastErrByVariant.join(' | ').slice(0, 160)}]`);
+}
 
-  const rawPath = outPath.replace(/\.mp3$/, `.${isTs ? 'ts' : 'mp4'}`);
-  await fs.writeFile(rawPath, Buffer.concat(buffers as Buffer[]));
-  return total;
+/**
+ * ard-mcdn progressive MP4s sometimes reject datacenter IPs with 404/403 —
+ * derive the adaptive.tagesschau.de master of the SAME clip (identical audio
+ * track) so the HLS path can take over.
+ */
+function deriveAdaptiveMaster(url: string): string | null {
+  if (!/tagesschau|ard-mcdn/i.test(url)) return null;
+  const m = url.match(/\/video\/(\d{4})\/(\d{3,4})\/(TV-\d{8}-\d{4}-\d{4})\./i);
+  if (!m) return null;
+  return `https://adaptive.tagesschau.de/i/video/${m[1]}/${m[2]}/${m[3]},.webs.h264.mp4,.webl.h264.mp4,.webxl.h264.mp4,.webxxl.h264.mp4,.webm.h264.mp4,.csmil/master.m3u8`;
 }
 
 /**
@@ -191,23 +229,31 @@ async function extractAudio(videoUrl: string, dir: string): Promise<string> {
   const bin = ffmpegBinary();
   if (!bin) throw new Error('ffmpeg binary unavailable');
   const mp3Path = path.join(dir, 'audio.mp3');
-  const rawPath = path.join(
-    dir,
-    /\.m3u8(\?|$)/i.test(videoUrl) ? 'stream.ts' : /\.webxxl|\.webxl|\.webl|\.webm|\.webs/i.test(videoUrl) ? 'video.mp4' : 'source.mp4'
-  );
-  const url = /\.m3u8(\?|$)/i.test(videoUrl)
-    ? videoUrl
-    : smallestMp4Rendition(videoUrl) || videoUrl;
-  try {
-    if (/\.m3u8(\?|$)/i.test(url)) {
-      await downloadHls(url, rawPath);
-    } else {
-      await downloadDirect(url, rawPath).catch(() => downloadDirect(videoUrl, rawPath));
+  const rawPath = path.join(dir, /\.m3u8(\?|$)/i.test(videoUrl) ? 'stream.ts' : 'video.mp4');
+  const isHls = /\.m3u8(\?|$)/i.test(videoUrl);
+  const url = isHls ? videoUrl : smallestMp4Rendition(videoUrl) || videoUrl;
+
+  const attempts: Array<() => Promise<void>> = [];
+  if (isHls) {
+    attempts.push(() => downloadHls(videoUrl, rawPath));
+  } else {
+    attempts.push(() => downloadDirect(url, rawPath));
+    if (url !== videoUrl) attempts.push(() => downloadDirect(videoUrl, rawPath));
+    const adaptive = deriveAdaptiveMaster(videoUrl);
+    if (adaptive) attempts.push(() => downloadHls(adaptive, rawPath));
+  }
+  let lastErr: unknown = null;
+  for (const run of attempts) {
+    try {
+      await run();
+      lastErr = null;
+      break;
+    } catch (e) {
+      lastErr = e;
     }
-  } catch (e) {
-    // rendition swap miss or transient CDN error — one retry with the original URL
-    if (url !== videoUrl) await downloadDirect(videoUrl, rawPath);
-    else throw e;
+  }
+  if (lastErr) {
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
   const args = [
     '-hide_banner',
