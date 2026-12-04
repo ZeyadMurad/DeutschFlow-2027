@@ -282,9 +282,13 @@ const DeutschFlowWorkspace: React.FC = () => {
   const hiddenSet = new Set(appConfig?.hiddenModuleIds || []);
   const orderedSections = HOME_SECTION_ORDER
     .map((id) => MAIN_SECTIONS.find((s) => s.id === id))
-    // The dictionary has its own always-visible floating button — a home-grid
-    // card for it is redundant, so it renders there only.
-    .filter((s): s is (typeof MAIN_SECTIONS)[number] => Boolean(s && !hiddenSet.has(s.id) && s.id !== 'dictionary'));
+    // The dictionary lives on its always-visible floating button, and the
+    // leaderboard & friends panel moved into the avatar modal — home-grid
+    // cards for them are redundant, so they render there only.
+    .filter(
+      (s): s is (typeof MAIN_SECTIONS)[number] =>
+        Boolean(s && !hiddenSet.has(s.id) && s.id !== 'dictionary' && s.id !== 'social')
+    );
 
   const heroTitle =
     (lang === 'ar'
