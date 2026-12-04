@@ -168,28 +168,68 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   }, [ccSentences, videoRealDuration]);
 
   const ccActive = ccMode !== 'off';
+  // Sentence translation straight from the BROWSER: datacenter IPs (Render)
+  // are rate-limited by the free translation endpoints, but user devices
+  // are not. Google gtx first (no key, CORS open), then our /api/translate.
+  const translateSentenceBrowser = async (de: string): Promise<string> => {
+    try {
+      const r = await fetch(
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=de&tl=ar&dt=t&q=${encodeURIComponent(de)}`,
+        { signal: AbortSignal.timeout(9000) }
+      );
+      if (r.ok) {
+        const j = (await r.json()) as Array<Array<[string, unknown]> | string>;
+        const t = (j?.[0] || []) as Array<[string, unknown]>;
+        const text = t.map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('');
+        if (text.trim()) return text;
+      }
+    } catch {
+      // fall through to the server pipeline
+    }
+    try {
+      const r = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: de, target: 'ar' }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (r.ok) {
+        const j = (await r.json()) as { translation?: string };
+        if (j?.translation) return j.translation;
+      }
+    } catch {
+      // give up for this sentence
+    }
+    return '';
+  };
   // Sequential on-demand translation: first 8 sentences immediately, the
-  // rest one-by-one in the background (server rate-limits full sentences).
+  // rest one-by-one in the background. Failures are counted so the UI can
+  // say "unavailable" instead of "translating…" forever.
+  const [ccFailed, setCcFailed] = useState(0);
   React.useEffect(() => {
     setCcTranslations({});
+    setCcFailed(0);
     if (!ccActive || !ccSentences.length) return;
     let cancelled = false;
-    const put = (i: number, v: string) =>
-      setCcTranslations((p) => (cancelled || !v ? p : { ...p, [i]: v }));
+    const put = (i: number, v: string, failed: boolean) => {
+      if (cancelled) return;
+      if (v) setCcTranslations((p) => ({ ...p, [i]: v }));
+      if (failed) setCcFailed((n) => n + 1);
+    };
     const first = Math.min(8, ccSentences.length);
     for (let i = 0; i < first; i++) {
-      translateGermanOnDemand(ccSentences[i], 'ar', ccSentences[i])
-        .then((r) => put(i, r.translation || ''))
-        .catch(() => {});
+      translateSentenceBrowser(ccSentences[i])
+        .then((v) => put(i, v, !v))
+        .catch(() => put(i, '', true));
     }
     let i = first;
     const step = () => {
       if (cancelled || i >= ccSentences.length) return;
       const s = ccSentences[i];
       const idx = i++;
-      translateGermanOnDemand(s, 'ar', s)
-        .then((r) => put(idx, r.translation || ''))
-        .catch(() => {})
+      translateSentenceBrowser(s)
+        .then((v) => put(idx, v, !v))
+        .catch(() => put(idx, '', true))
         .finally(() => window.setTimeout(step, 500));
     };
     const t = window.setTimeout(step, 900);
@@ -744,7 +784,10 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                       )}
                       {ccMode !== 'de' && (
                         <p dir="rtl" lang="ar" className="text-[13px] leading-snug text-[#F7DF8A] font-semibold">
-                          {ccTranslations[ccIdx] || '… يُترجم الآن'}
+                          {ccTranslations[ccIdx] ||
+                            (ccFailed >= 3
+                              ? 'الترجمة الحية غير متاحة من هذه الشبكة حاليًا — جرّب لاحقًا'
+                              : '… يُترجم الآن')}
                         </p>
                       )}
                     </div>
