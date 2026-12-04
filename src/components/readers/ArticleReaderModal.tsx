@@ -138,11 +138,15 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   const [ccTranslations, setCcTranslations] = useState<Record<number, string>>({});
 
   const ccSentences = useMemo(() => {
-    const blocks: Array<{ type: 'paragraph' | 'headline'; text: string }> = [];
-    if (tsDetail?.paragraphs?.length) blocks.push(...tsDetail.paragraphs);
-    else if (article?.excerpt) blocks.push({ type: 'paragraph', text: article.excerpt });
-    else if (article) blocks.push({ type: 'paragraph', text: article.title });
-    const raw = blocks.map((b) => b.text).join(' ');
+    const all: Array<{ type: 'paragraph' | 'headline'; text: string }> = [];
+    if (tsDetail?.paragraphs?.length) all.push(...tsDetail.paragraphs);
+    else if (article?.excerpt) all.push({ type: 'paragraph', text: article.excerpt });
+    else if (article) all.push({ type: 'paragraph', text: article.title });
+    // Drop Arabic-language blocks (Mediathek-clip fallback notice) BEFORE
+    // joining — an Arabic sentence glued to a German one (no period in
+    // between) would otherwise eliminate the whole German caption.
+    const german = all.filter((b) => !/[\u0600-\u06FF]/.test(b.text));
+    const raw = german.map((b) => b.text).join(' ');
     return raw
       .split(/(?<=[\.\!\?\»\“])\s+(?=[A-ZÄÖÜ„»0-9])/)
       .map((s) => s.trim())
