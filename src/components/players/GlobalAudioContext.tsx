@@ -335,8 +335,12 @@ export const GlobalAudioProvider: React.FC<{ children: React.ReactNode }> = ({ c
   );
 
   const playPodcastEpisode = useCallback(
-    (episode: PodcastEpisode, queue: PodcastEpisode[] = []) => {
-      setPodcastQueue(queue.filter((q) => q.id !== episode.id && q.hasAudio));
+    (episode: PodcastEpisode, _queue: PodcastEpisode[] = []) => {
+      // Play ONLY the tapped episode — no auto-advance through the rest of the
+      // feed (the learner explicitly chose this one). Extra episodes can still
+      // be added manually via the "add to queue" button.
+      void _queue;
+      setPodcastQueue([]);
       playPodcastInternal(episode);
     },
     [playPodcastInternal]

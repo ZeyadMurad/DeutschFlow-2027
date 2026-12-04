@@ -236,6 +236,16 @@ body {
   animation: df-fab-pulse 2.4s ease-in-out infinite;
 }
 
+/* Soft breathing gold glow behind the floating dictionary artwork */
+@keyframes df-fab-glow {
+  0%, 100% { opacity: 0.55; transform: scale(1); filter: blur(10px); background: radial-gradient(circle, rgba(212,175,55,0.5) 0%, rgba(212,175,55,0) 70%); }
+  50% { opacity: 1; transform: scale(1.12); filter: blur(14px); background: radial-gradient(circle, rgba(247,223,138,0.75) 0%, rgba(212,175,55,0) 72%); }
+}
+
+.df-fab-glow {
+  animation: df-fab-glow 2.8s ease-in-out infinite;
+}
+
 @keyframes df-fp-breathe {
   0%, 100% { opacity: 0.85; }
   50% { opacity: 1; }

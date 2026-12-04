@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 import { XMLParser } from 'fast-xml-parser';
 import {
@@ -945,7 +946,14 @@ async function fetchPodcastShow(show: PodcastShowMeta, force = false): Promise<P
         coverUrl;
 
       episodes.push({
-        id: `${show.id}_${Buffer.from(audioUrl || validLink || title).toString('base64url').slice(0, 18)}`,
+        // Full-hash id: the old first-18-base64-chars slice collided for every
+        // episode of a show (all NDR audio URLs share the "https://ndr-pod…"
+        // prefix → every row lit up as "playing" at once). sha1 over the audio
+        // url + pub date is stable and unique per episode.
+        id: `${show.id}_${createHash('sha1')
+          .update(`${audioUrl || validLink || title}|${item.pubDate || ''}`)
+          .digest('base64url')
+          .slice(0, 24)}`,
         showId: show.id,
         showTitle: show.title,
         title,

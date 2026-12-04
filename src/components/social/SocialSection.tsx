@@ -219,7 +219,7 @@ function RankBadge({ rank }: { rank: number }) {
   );
 }
 
-export const SocialSection: React.FC<{ lang: UILanguage; onBack: () => void }> = ({ lang, onBack }) => {
+export const SocialSection: React.FC<{ lang: UILanguage; onBack: () => void; embedded?: boolean }> = ({ lang, onBack, embedded = false }) => {
   const t = T[lang];
   const [tab, setTab] = useState<'leaderboard' | 'friends' | 'privacy'>('leaderboard');
   const [me, setMe] = useState<SocialMe | null>(null);
@@ -347,24 +347,26 @@ export const SocialSection: React.FC<{ lang: UILanguage; onBack: () => void }> =
   const myRankEntry = useMemo(() => entries.find((e) => e.isMe) || null, [entries]);
 
   return (
-    <div className="max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 mb-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="w-9 h-9 rounded-xl bg-white dark:bg-[#08302B] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/28 flex items-center justify-center cursor-pointer hover:border-[#C8962E]"
-            aria-label="back"
-          >
-            {lang === 'ar' ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
-          </button>
-          <div>
-            <h1 className="text-lg sm:text-xl font-editorial font-bold text-[#093D38] dark:text-white">{t.title}</h1>
-            <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{t.subtitle}</p>
+    <div className={embedded ? 'space-y-4' : 'max-w-5xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-32'}>
+      {/* Header (hidden when embedded inside the account modal) */}
+      {!embedded && (
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              className="w-9 h-9 rounded-xl bg-white dark:bg-[#08302B] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/28 flex items-center justify-center cursor-pointer hover:border-[#C8962E]"
+              aria-label="back"
+            >
+              {lang === 'ar' ? <ArrowRight className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
+            </button>
+            <div>
+              <h1 className="text-lg sm:text-xl font-editorial font-bold text-[#093D38] dark:text-white">{t.title}</h1>
+              <p className="text-xs text-[#52615D] dark:text-[#9EC5BE]">{t.subtitle}</p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {!authed && meError && (
         <div className="mb-4 rounded-2xl bg-[#FFF9E8] dark:bg-[#3A2E05]/50 border border-[#C8962E]/35 px-4 py-3 text-sm text-[#6E4F12] dark:text-[#FBE8A6] inline-flex items-center gap-2">

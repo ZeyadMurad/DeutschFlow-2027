@@ -10,9 +10,12 @@ import {
   Pencil,
   Sparkles,
   Trash2,
+  UserRound,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { SocialSection } from '../social/SocialSection';
 import {
   avatarUrl,
   deleteAccountForever,
@@ -54,6 +57,8 @@ const TEXT = {
     deleted: 'تم حذف الحساب نهائياً.',
     backupNote: 'ملاحظة: تُستبعد النسخ الاحتياطية للخادم وفق سياسة مزود الاستضافة (حتى 30 يوماً).',
     close: 'إغلاق',
+    tabAccount: 'ملفي وحسابي',
+    tabSocial: 'الترتيب والأصدقاء',
     dbOffline: 'قاعدة البيانات غير مُفعّلة — البيانات محفوظة محلياً على هذا الجهاز فقط.',
   },
   de: {
@@ -88,6 +93,8 @@ const TEXT = {
     deleted: 'Konto endgültig gelöscht.',
     backupNote: 'Backups entfallen gemäß Aufbewahrungsrichtlinie des Hosters (bis zu 30 Tage).',
     close: 'Schließen',
+    tabAccount: 'Profil & Konto',
+    tabSocial: 'Rangliste & Freunde',
     dbOffline: 'Datenbank nicht aktiv — Daten nur lokal gespeichert.',
   },
   en: {
@@ -122,6 +129,8 @@ const TEXT = {
     deleted: 'Account permanently deleted.',
     backupNote: 'Backups expire per the hosting provider retention policy (up to 30 days).',
     close: 'Close',
+    tabAccount: 'Profile & account',
+    tabSocial: 'Leaderboard & friends',
     dbOffline: 'Database not enabled — data saved locally on this device only.',
   },
 } as const;
@@ -130,6 +139,9 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
   const t = TEXT[lang];
   const { session, capabilities, updateProfile, signOut, startGoogleSignIn, refreshSession } = useAuth();
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
+  // Two tabs inside the avatar modal: the account profile itself and the
+  // leaderboard/friends panel (moved off the home grid into here).
+  const [view, setView] = useState<'account' | 'social'>('account');
 
   const [me, setMe] = useState<AccountMeResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -302,7 +314,41 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
           </button>
         </div>
 
+        {/* Tab switcher: account profile / leaderboard & friends */}
+        <div className="flex gap-1.5 px-5 pt-3" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'account'}
+            onClick={() => setView('account')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              view === 'account'
+                ? 'bg-[#E8C35A] text-[#3A2E05]'
+                : 'bg-[#0E4F47]/8 dark:bg-white/8 text-[#52615D] dark:text-[#A4C8C1] hover:bg-[#0E4F47]/15 dark:hover:bg-white/15'
+            }`}
+          >
+            <UserRound className="w-3.5 h-3.5" /> {t.tabAccount}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === 'social'}
+            onClick={() => setView('social')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+              view === 'social'
+                ? 'bg-[#E8C35A] text-[#3A2E05]'
+                : 'bg-[#0E4F47]/8 dark:bg-white/8 text-[#52615D] dark:text-[#A4C8C1] hover:bg-[#0E4F47]/15 dark:hover:bg-white/15'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" /> {t.tabSocial}
+          </button>
+        </div>
+
         <div className="px-5 py-4 space-y-4 overflow-y-auto">
+          {view === 'social' ? (
+            <SocialSection lang={lang} onBack={() => setView('account')} embedded />
+          ) : (
+          <>
           {loading && (
             <div className="flex items-center justify-center py-8 text-[#52615D] dark:text-[#A4C8C1]">
               <Loader2 className="w-6 h-6 animate-spin" />
@@ -548,6 +594,8 @@ export const AccountModal: React.FC<{ open: boolean; lang: UILanguage; onClose: 
               </button>
               <p className="text-[9px] text-[#52615D]/75 dark:text-[#A4C8C1]/70">{t.backupNote}</p>
             </div>
+          )}
+          </>
           )}
         </div>
       </div>

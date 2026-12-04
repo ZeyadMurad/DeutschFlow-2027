@@ -282,7 +282,9 @@ const DeutschFlowWorkspace: React.FC = () => {
   const hiddenSet = new Set(appConfig?.hiddenModuleIds || []);
   const orderedSections = HOME_SECTION_ORDER
     .map((id) => MAIN_SECTIONS.find((s) => s.id === id))
-    .filter((s): s is (typeof MAIN_SECTIONS)[number] => Boolean(s && !hiddenSet.has(s.id)));
+    // The dictionary has its own always-visible floating button — a home-grid
+    // card for it is redundant, so it renders there only.
+    .filter((s): s is (typeof MAIN_SECTIONS)[number] => Boolean(s && !hiddenSet.has(s.id) && s.id !== 'dictionary'));
 
   const heroTitle =
     (lang === 'ar'
