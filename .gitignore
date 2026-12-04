@@ -9,3 +9,4 @@ coverage/
 data/
 .deutschflow-admin.json
 package-lock.json
+core/
