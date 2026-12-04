@@ -173,7 +173,10 @@ export const NEWS_SOURCES: NewsSourceMeta[] = [
     shortName: 'ZDF heute',
     websiteUrl: 'https://www.zdfheute.de',
     rssUrl: 'https://www.zdf.de/rss/zdf/nachrichten',
-    maxItems: 60,
+    // The ZDF feed holds 200+ items with video stories spread across the whole
+    // list — a 60-item cap landed entirely on text items (zero videos).
+    // 140 keeps the freshest headlines AND the video stories.
+    maxItems: 140,
     category: 'politics',
     descriptionAr: 'غرفة الأخبار المركزية للقناة العامة الثانية ZDF — أوسع تغطية لحظية.',
     descriptionDe: 'ZDFheute-Nachrichtenredaktion — die umfangreichsten aktuellen Meldungen.',

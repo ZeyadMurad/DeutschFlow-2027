@@ -124,6 +124,82 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   // NOTE: hooks live at the very top — this component has early returns below.
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoRealDuration, setVideoRealDuration] = useState<number | null>(null);
+
+  // ------------------------------------------------------------------
+  // Live CC translation (YouTube-style): the article's German sentences
+  // are timed proportionally over the real video duration and translated
+  // to Arabic through the existing /api/translate pipeline, shown as an
+  // overlay caption bar on the player. Modes: off / ar / de / both.
+  // ------------------------------------------------------------------
+  type CcMode = 'off' | 'ar' | 'de' | 'both';
+  const [ccMode, setCcMode] = useState<CcMode>('off');
+  const [ccMenuOpen, setCcMenuOpen] = useState(false);
+  const [ccTime, setCcTime] = useState(0);
+  const [ccTranslations, setCcTranslations] = useState<Record<number, string>>({});
+
+  const ccSentences = useMemo(() => {
+    const blocks: Array<{ type: 'paragraph' | 'headline'; text: string }> = [];
+    if (tsDetail?.paragraphs?.length) blocks.push(...tsDetail.paragraphs);
+    else if (article?.excerpt) blocks.push({ type: 'paragraph', text: article.excerpt });
+    else if (article) blocks.push({ type: 'paragraph', text: article.title });
+    const raw = blocks.map((b) => b.text).join(' ');
+    return raw
+      .split(/(?<=[\.\!\?\»\“])\s+(?=[A-ZÄÖÜ„»0-9])/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 25)
+      .slice(0, 36);
+  }, [tsDetail, article]);
+
+  // Sentence timing: word-count-weighted slices of the real duration.
+  const ccPlan = useMemo(() => {
+    if (!ccSentences.length || !videoRealDuration || videoRealDuration <= 2) return [];
+    const totalWords = ccSentences.reduce((n, s) => n + s.split(/\s+/).length, 0) || 1;
+    let t = 0;
+    return ccSentences.map((de) => {
+      const d = (de.split(/\s+/).length / totalWords) * videoRealDuration;
+      const item = { t0: t, t1: t + d, de };
+      t += d;
+      return item;
+    });
+  }, [ccSentences, videoRealDuration]);
+
+  const ccActive = ccMode !== 'off';
+  // Sequential on-demand translation: first 8 sentences immediately, the
+  // rest one-by-one in the background (server rate-limits full sentences).
+  React.useEffect(() => {
+    setCcTranslations({});
+    if (!ccActive || !ccSentences.length) return;
+    let cancelled = false;
+    const put = (i: number, v: string) =>
+      setCcTranslations((p) => (cancelled || !v ? p : { ...p, [i]: v }));
+    const first = Math.min(8, ccSentences.length);
+    for (let i = 0; i < first; i++) {
+      translateGermanOnDemand(ccSentences[i], 'ar', ccSentences[i])
+        .then((r) => put(i, r.translation || ''))
+        .catch(() => {});
+    }
+    let i = first;
+    const step = () => {
+      if (cancelled || i >= ccSentences.length) return;
+      const s = ccSentences[i];
+      const idx = i++;
+      translateGermanOnDemand(s, 'ar', s)
+        .then((r) => put(idx, r.translation || ''))
+        .catch(() => {})
+        .finally(() => window.setTimeout(step, 500));
+    };
+    const t = window.setTimeout(step, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [ccActive, ccSentences]);
+
+  const ccItem = useMemo(
+    () => (ccActive ? ccPlan.find((x) => ccTime >= x.t0 && ccTime < x.t1) || null : null),
+    [ccActive, ccPlan, ccTime]
+  );
+  const ccIdx = ccItem ? ccPlan.indexOf(ccItem) : -1;
   const videoSrcEarly = nativeHls
     ? (proxyFallback ? zdfProxySrc : null) || zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
     : zdfProxySrc || tsDetail?.videoUrl || article?.videoUrl || zdfDirectSrc;
@@ -194,11 +270,12 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
       setActiveReadingSec(0);
       // News Studio import: fetch the full article (video URL + all text
       // blocks) for EVERY magazine article; falls back to the RSS excerpt.
+      // The title guards the video match server-side (no promotional teasers).
       setTsDetail(null);
       setTsError('');
       if (/^https:\/\//.test(article.link)) {
         setTsLoading(true);
-        fetchArticleDetail(article.link)
+        fetchArticleDetail(article.link, article.title)
           .then((d) => setTsDetail(d))
           .catch(() => setTsError('تعذر تحميل النص الكامل — يُعرض المقتطف الرسمي.'))
           .finally(() => setTsLoading(false));
@@ -600,12 +677,74 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                       const d = e.currentTarget.duration;
                       if (Number.isFinite(d) && d > 1) setVideoRealDuration(d);
                     }}
+                    onTimeUpdate={(e) => setCcTime(e.currentTarget.currentTime)}
                     onError={() => {
                       if (!proxyFallback && zdfProxySrc) setProxyFallback(true);
                     }}
                     className="w-full aspect-video rounded-xl border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/24 bg-black shadow-md"
                     aria-label={article.title}
                   />
+                  {/* Live CC translation — YouTube-style overlay + mode menu */}
+                  <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+                    {ccMode !== 'off' && (
+                      <span className="rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-[#F7DF8A] pointer-events-none">
+                        {ccMode.toUpperCase()}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCcMenuOpen((o) => !o)}
+                      className={`rounded-md px-2 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                        ccMode !== 'off'
+                          ? 'bg-[#C8962E] text-white hover:bg-[#B2821F]'
+                          : 'bg-black/70 text-white hover:bg-black/85'
+                      }`}
+                      title="ترجمة حية للفيديو (نمط الترجمة الفرعية)"
+                    >
+                      CC
+                    </button>
+                    {ccMenuOpen && (
+                      <div className="absolute top-full right-0 mt-1.5 w-40 rounded-xl bg-white dark:bg-[#0B3C35] border border-[#0E4B4B]/15 dark:border-[#3EF2DF]/25 shadow-xl p-1.5 flex flex-col z-30">
+                        <p className="text-[10px] font-semibold text-[#52615D] dark:text-[#9EC5BE] px-2 py-1">
+                          ترجمة الفيديو:
+                        </p>
+                        {([
+                          ['off', 'إيقاف'],
+                          ['ar', 'عربي (مترجم)'],
+                          ['de', 'ألماني (نص)'],
+                          ['both', 'مزدوج AR+DE'],
+                        ] as Array<[CcMode, string]>).map(([m, label]) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => {
+                              setCcMode(m);
+                              setCcMenuOpen(false);
+                            }}
+                            className={`text-start px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-[#C8962E]/15 ${
+                              ccMode === m ? 'text-[#C8962E] font-bold' : 'text-[#1A2421] dark:text-[#F4EFE3]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {ccMode !== 'off' && ccItem && (
+                    <div className="absolute bottom-2.5 inset-x-2.5 z-10 rounded-xl bg-black/75 px-3.5 py-2 text-center pointer-events-none shadow-lg">
+                      {(ccMode === 'de' || ccMode === 'both') && (
+                        <p dir="ltr" lang="de" className="text-[13px] leading-snug text-white font-medium">
+                          {ccItem.de}
+                        </p>
+                      )}
+                      {ccMode !== 'de' && (
+                        <p dir="rtl" lang="ar" className="text-[13px] leading-snug text-[#F7DF8A] font-semibold">
+                          {ccTranslations[ccIdx] || '… يُترجم الآن'}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {/* Full-length badge — mirrors the publisher's real runtime */}
                   {shownDuration && shownDuration > 60 && (
                     <span className="absolute top-2.5 left-2.5 z-10 rounded-lg bg-black/70 px-2.5 py-1 text-xs font-bold text-white font-mono-num pointer-events-none">

@@ -195,8 +195,9 @@ export interface ArticleDetail extends TagesschauArticleDetail {
   videoDuration?: number;
 }
 
-export async function fetchArticleDetail(link: string): Promise<ArticleDetail> {
-  const res = await fetch(`/api/news/article-detail?link=${encodeURIComponent(link)}`);
+export async function fetchArticleDetail(link: string, expectTitle?: string): Promise<ArticleDetail> {
+  const t = expectTitle ? `&t=${encodeURIComponent(expectTitle)}` : '';
+  const res = await fetch(`/api/news/article-detail?link=${encodeURIComponent(link)}${t}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as ArticleDetail;
 }

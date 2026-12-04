@@ -215,12 +215,26 @@ function extractDurationFromHtml(html: string): number | null {
   return total > 0 ? total : null;
 }
 
-async function genericArticleDetail(link: string): Promise<ArticleDetail | null> {
+async function genericArticleDetail(
+  link: string,
+  expectTitle?: string
+): Promise<ArticleDetail | null> {
   const html = await fetchHtml(link);
-  const videoUrl = extractVideoFromHtml(html);
-  const poster = extractPosterFromHtml(html);
   const title = extractTitleFromHtml(html);
   if (!title) return null;
+  // Publisher pages often embed a PROMOTIONAL player (newest programme
+  // teaser, other stories' videos). Only trust a stream when the page is
+  // really about the requested article: ≥45% title-token overlap.
+  let titleOk = true;
+  if (expectTitle) {
+    const toks = (s: string) =>
+      s.toLowerCase().replace(/[^a-zäöüß\s]/gi, ' ').split(/\s+/).filter((t) => t.length > 3);
+    const a = new Set(toks(expectTitle));
+    const b = toks(title);
+    const hit = b.filter((t) => a.has(t)).length;
+    titleOk = b.length > 0 && hit / Math.max(1, a.size) >= 0.45;
+  }
+  const videoUrl = titleOk ? extractVideoFromHtml(html) : null;
   const paragraphs = extractParagraphsFromHtml(html);
   if (!videoUrl && paragraphs.length === 0) return null;
   const caption = extractCaptionFromHtml(html);
@@ -229,7 +243,7 @@ async function genericArticleDetail(link: string): Promise<ArticleDetail | null>
     title,
     dateIso: extractDateFromHtml(html) || '',
     videoUrl,
-    videoPoster: poster,
+    videoPoster: titleOk ? extractPosterFromHtml(html) : null,
     paragraphs,
     shareUrl: link,
     mediaCaption: caption || undefined,
@@ -238,7 +252,10 @@ async function genericArticleDetail(link: string): Promise<ArticleDetail | null>
   };
 }
 
-export async function fetchArticleDetail(link: string): Promise<ArticleDetail | null> {
+export async function fetchArticleDetail(
+  link: string,
+  expectTitle?: string
+): Promise<ArticleDetail | null> {
   if (!/^https:\/\//.test(link)) return null;
   const now = Date.now();
   const cached = detailCache.get(link);
@@ -248,9 +265,13 @@ export async function fetchArticleDetail(link: string): Promise<ArticleDetail | 
   if (link.includes('tagesschau.de/')) {
     const ts = await fetchTagesschauArticleDetail(link).catch(() => null);
     if (ts) detail = { ...ts };
+    // Catalog-page links (…/video#TV-…) resolve ONLY through the tagesschau
+    // API path above — the generic HTML extractor would grab whatever
+    // programme teaser happens to be newest on the /video page (the
+    // "same video everywhere" bug).
   }
-  if (!detail) {
-    detail = await genericArticleDetail(link).catch(() => null);
+  if (!detail && !link.includes('/video#')) {
+    detail = await genericArticleDetail(link, expectTitle).catch(() => null);
   }
   if (detail) {
     detailCache.set(link, { data: detail, fetchedAt: now });
@@ -269,12 +290,13 @@ export function createNewsStudioRouter(): express.Router {
   router.get('/api/news/article-detail', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=600');
     const link = String(req.query.link || '').trim();
+    const expectTitle = String(req.query.t || '').trim() || undefined;
     if (!/^https:\/\//.test(link)) {
       res.status(400).json({ error: 'رابط المقال غير صالح.' });
       return;
     }
     try {
-      const detail = await fetchArticleDetail(link);
+      const detail = await fetchArticleDetail(link, expectTitle);
       if (!detail) {
         res.status(404).json({ error: 'لا يتوفر نص كامل لهذا المقال.' });
         return;
