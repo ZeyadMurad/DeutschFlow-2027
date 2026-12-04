@@ -110,7 +110,7 @@ import type {
   YouTubeVideo,
 } from './src/types/media.js';
 import { createTagesschauRouter, fetchTagesschauFeed, refreshTsvideoCache } from './server/tagesschau.js';
-import { createNewsStudioRouter } from './server/newsStudio.js';
+import { createNewsStudioRouter, resolvePublisherVideos } from './server/newsStudio.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -731,6 +731,10 @@ async function fetchAllNews(force = false): Promise<NewsArticle[]> {
     seenTitles.add(titleKey);
     deduped.push(art);
   }
+  // Studio coverage: publishers whose RSS ships no video (ZDF heute) get
+  // their own full-length page streams + durations resolved for the newest
+  // articles (bounded + cached, see resolvePublisherVideos).
+  await resolvePublisherVideos(deduped).catch(() => {});
   return deduped;
 }
 

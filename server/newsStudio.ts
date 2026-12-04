@@ -12,6 +12,7 @@ import {
   fetchTagesschauArticleDetail,
   type TsArticleDetail,
 } from './tagesschau.js';
+import type { NewsArticle } from '../src/types/media.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -308,4 +309,132 @@ export function createNewsStudioRouter(): express.Router {
   });
 
   return router;
+}
+
+// ---------------------------------------------------------------------------
+// Import-time publisher video resolution (studio list coverage)
+// ---------------------------------------------------------------------------
+
+/**
+ * Exact full-length duration of an HLS clip: the sum of #EXTINF segments of
+ * the media playlist (or of the first variant of a master playlist). This is
+ * the publisher's own video length — the same number their site displays.
+ */
+export async function hlsDurationSec(url: string): Promise<number | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: '*/*' },
+      signal: AbortSignal.timeout(9_000),
+    });
+    if (!res.ok) return null;
+    const txt = await res.text();
+    let sum = 0;
+    for (const m of txt.matchAll(/#EXTINF:([\d.]+)/g)) sum += parseFloat(m[1]);
+    if (sum > 0) return Math.round(sum);
+    // Master manifest → follow the first variant playlist.
+    const variant = txt.match(/#EXT-X-STREAM-INF[^\r\n]*\r?\n([^\r\n#]+)/);
+    if (variant?.[1]) {
+      const vUrl = new URL(variant[1].trim(), url);
+      const inner = await fetch(vUrl.href, {
+        headers: { 'User-Agent': UA, Accept: '*/*' },
+        signal: AbortSignal.timeout(9_000),
+      });
+      if (inner.ok) {
+        let innerSum = 0;
+        for (const m of (await inner.text()).matchAll(/#EXTINF:([\d.]+)/g)) innerSum += parseFloat(m[1]);
+        return innerSum > 0 ? Math.round(innerSum) : null;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface ZdfPageVideo {
+  videoUrl: string;
+  poster: string | null;
+  durationSec: number | null;
+}
+
+// Persistent across /api/news rebuilds: the article arrays are rebuilt from
+// feed caches, but resolved ZDF page results are reused for a full hour.
+const zdfPageCache = new Map<string, { data: ZdfPageVideo | null; at: number }>();
+const ZDF_PAGE_TTL_MS = 60 * 60 * 1000;
+
+async function resolveZdfPageVideo(link: string, expectTitle: string): Promise<ZdfPageVideo | null> {
+  const html = await fetchHtml(link);
+  const title = extractTitleFromHtml(html);
+  if (!title) return null;
+  // Same guard as the reader: a ZDF page is trusted only when it is really
+  // about the requested article (≥45% title-token overlap) — never attach a
+  // programme teaser from another story.
+  const toks = (s: string) =>
+    s.toLowerCase().replace(/[^a-zäöüß\s]/gi, ' ').split(/\s+/).filter((t) => t.length > 3);
+  const a = new Set(toks(expectTitle));
+  const b = toks(title);
+  const hit = b.filter((t) => a.has(t)).length;
+  if (a.size === 0 || b.length === 0 || hit / Math.max(1, a.size) < 0.45) return null;
+  const videoUrl = extractVideoFromHtml(html);
+  if (!videoUrl) return null;
+  let durationSec = extractDurationFromHtml(html);
+  if (!durationSec && /\.m3u8(\?|$)/i.test(videoUrl)) {
+    durationSec = await hlsDurationSec(videoUrl);
+  }
+  return { videoUrl, poster: extractPosterFromHtml(html), durationSec };
+}
+
+/**
+ * Studio list coverage: publishers like ZDF heute do not ship video URLs in
+ * their RSS. For the newest still-unresolved articles (bounded per pass so a
+ * cold start stays fast), fetch the article page once, verify it matches the
+ * headline, and attach the page's own full-length HLS stream + duration +
+ * poster. Results persist in zdfPageCache, so periodic /api/news rebuilds
+ * resolve new arrivals only.
+ */
+export async function resolvePublisherVideos(articles: NewsArticle[], maxPerPass = 16): Promise<void> {
+  const now = Date.now();
+  const candidates: NewsArticle[] = [];
+  for (const art of articles) {
+    if (art.videoUrl || art.sourceId !== 'zdfheute') continue;
+    if (!/^https:\/\/www\.zdfheute\.de\/(artikel|panorama|politik|wirtschaft|wissen|gesundheit)\//.test(art.link)) continue;
+    candidates.push(art);
+    if (candidates.length >= maxPerPass) break;
+  }
+  if (candidates.length === 0) return;
+
+  let inflight = 0;
+  const results = new Map<string, ZdfPageVideo | null>();
+  const queue = candidates.map((art) => ({ art, key: art.link.split('?')[0] }));
+  const run = async (job: { art: NewsArticle; key: string }): Promise<void> => {
+    const cached = zdfPageCache.get(job.key);
+    if (cached && now - cached.at < ZDF_PAGE_TTL_MS) {
+      results.set(job.key, cached.data);
+      return;
+    }
+    while (inflight >= 4) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    inflight++;
+    try {
+      const data = await resolveZdfPageVideo(job.art.link, job.art.title);
+      results.set(job.key, data);
+      zdfPageCache.set(job.key, { data, at: Date.now() });
+      if (zdfPageCache.size > 500) zdfPageCache.delete(zdfPageCache.keys().next().value as string);
+    } catch {
+      results.set(job.key, null);
+      zdfPageCache.set(job.key, { data: null, at: Date.now() });
+    } finally {
+      inflight--;
+    }
+  };
+  await Promise.all(queue.map(run));
+
+  for (const job of queue) {
+    const v = results.get(job.key);
+    if (!v) continue;
+    job.art.videoUrl = v.videoUrl;
+    if (v.poster) job.art.videoPoster = v.poster;
+    if (v.durationSec) job.art.videoDurationSec = v.durationSec;
+  }
 }

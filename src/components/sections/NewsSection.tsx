@@ -46,6 +46,13 @@ function relativeTimeAr(iso: string): string {
   return `قبل ${days} ي`;
 }
 
+/** Publisher-declared video length — m:ss (matches the channel's own site). */
+function fmtDur(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 const NEWS_CATEGORIES: Array<{ id: NewsCategory; labelAr: string; labelDe: string }> = [
   { id: 'all', labelAr: 'الكل', labelDe: 'Alle' },
   { id: 'politics', labelAr: 'السياسة', labelDe: 'Politik' },
@@ -237,6 +244,11 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
             <span className="absolute top-3 start-3 px-2.5 py-1 rounded-lg bg-[#FF5A4E] text-white text-[11px] font-bold inline-flex items-center gap-1.5">
               <Play className="w-3 h-3 fill-current" />
               خبر رئيسي بالفيديو
+              {lead.videoDurationSec ? (
+                <span className="bg-white/25 px-1.5 rounded font-mono-num">
+                  {fmtDur(lead.videoDurationSec)}
+                </span>
+              ) : null}
             </span>
             <span className="absolute bottom-3 end-3 px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-mono-num">
               {relativeTimeAr(lead.publishedAt)}
@@ -427,6 +439,11 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                         <span className="absolute top-2.5 start-2.5 px-2 py-1 rounded-lg bg-[#FF5A4E] text-white text-[10px] font-bold inline-flex items-center gap-1">
                           <Play className="w-3 h-3 fill-current" />
                           فيديو
+                          {art.videoDurationSec ? (
+                            <span className="bg-white/25 px-1 rounded font-mono-num">
+                              {fmtDur(art.videoDurationSec)}
+                            </span>
+                          ) : null}
                         </span>
                       )}
                       <span className="absolute bottom-2.5 end-2.5 px-2 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-mono-num">

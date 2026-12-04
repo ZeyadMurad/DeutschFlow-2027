@@ -113,6 +113,8 @@ export interface NewsArticle {
   /** tagesschau import — video-top article experience (MP4, native <video>) */
   videoUrl?: string;
   videoPoster?: string;
+  /** Exact full-length video duration (seconds) from the publisher's own stream metadata, when known. */
+  videoDurationSec?: number;
   kicker?: string;
 }
 
