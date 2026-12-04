@@ -133,8 +133,11 @@ async function downloadHls(masterUrl: string, outPath: string): Promise<number> 
   if (txt.includes('#EXT-X-STREAM-INF')) {
     const lines = txt.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
-      const attrs = lines[i];
+      const l0 = lines[i];
+      // I-frame playlists carry an inline URI and must NOT be treated as
+      // media variants (their next line belongs to something else entirely).
+      if (!l0.startsWith('#EXT-X-STREAM-INF') || l0.startsWith('#EXT-X-I-FRAME-STREAM-INF')) continue;
+      const attrs = l0;
       const bw = Number(attrs.match(/BANDWIDTH=(\d+)/)?.[1] || 0);
       const codecs = attrs.match(/CODECS="([^"]*)"/)?.[1] || '';
       const audioOnly = /mp4a/.test(codecs) && !/avc1|hvc1/.test(codecs);
@@ -144,16 +147,20 @@ async function downloadHls(masterUrl: string, outPath: string): Promise<number> 
           variants.push({ bw, uri: l, audioOnly });
           break;
         }
+        if (l.startsWith('#EXT-X-STREAM-INF')) break; // malformed master — bail this entry
       }
     }
     // Audio-only renditions are the cheapest path to the spoken word.
     variants.sort((a, b) => Number(b.audioOnly) - Number(a.audioOnly) || a.bw - b.bw);
     if (variants.length === 0) throw new Error('قائمة تشغيل HLS بلا مقاطع');
   } else {
+    // Diagnostic: a geo/IP-dependent CDN may answer with a different body.
+    console.warn('[spokenCaptions] master without STREAM-INF, head:', txt.slice(0, 200).replace(/\n/g, ' | '));
     variants.push({ bw: 0, uri: masterUrl, audioOnly: false });
   }
 
   const lastErrByVariant: string[] = [];
+  const masterHead = txt.slice(0, 110).replace(/\s+/g, ' ');
   for (const v of variants.slice(0, 4)) {
     try {
       const playlistUrl = resolvePlaylistUrl(masterUrl, v.uri);
@@ -201,11 +208,12 @@ async function downloadHls(masterUrl: string, outPath: string): Promise<number> 
       await fs.writeFile(rawPath, Buffer.concat(buffers as Buffer[]));
       return total;
     } catch (e) {
-      lastErrByVariant.push(`${v.audioOnly ? 'audio' : `bw${v.bw}`}: ${e instanceof Error ? e.message.slice(0, 60) : '?'}`);
+      const tag = v.bw === 0 ? `master-nonplaylist[${masterHead}]` : v.audioOnly ? 'audio' : `bw${v.bw}`;
+      lastErrByVariant.push(`${tag}: ${e instanceof Error ? e.message.slice(0, 60) : '?'}`);
       // next variant
     }
   }
-  throw new Error(`تعذر تنزيل مقاطع HLS [${lastErrByVariant.join(' | ').slice(0, 160)}]`);
+  throw new Error(`تعذر تنزيل مقاطع HLS [${lastErrByVariant.join(' | ').slice(0, 220)}]`);
 }
 
 /**
