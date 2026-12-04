@@ -29,7 +29,8 @@
     "sharp": "^0.35.5",
     "vite": "^8.3.0",
     "vite-plugin-pwa": "^2.0.0",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
@@ -43,5 +44,8 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "@types/express": "^4.17.21"
-  }
+  },
+  "trustedDependencies": [
+    "ffmpeg-static"
+  ]
 }

@@ -13,6 +13,7 @@ import {
   type TsArticleDetail,
 } from './tagesschau.js';
 import type { NewsArticle } from '../src/types/media.js';
+import { getSpokenCaptions } from './spokenCaptions.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -287,6 +288,19 @@ export async function fetchArticleDetail(
 
 export function createNewsStudioRouter(): express.Router {
   const router = express.Router();
+
+  // Speech-synchronized CC cues: the client polls this while the CC layer is
+  // active; the server reports processing/queued/ready/unavailable honestly
+  // and cues carry the timing of the ACTUALLY SPOKEN narration (ASR output).
+  router.get('/api/news/spoken-cues', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const video = String(req.query.u || '').trim();
+    if (!video) {
+      res.status(400).json({ status: 'unavailable', reason: 'رابط الفيديو مطلوب.' });
+      return;
+    }
+    res.json(getSpokenCaptions(video));
+  });
 
   router.get('/api/news/article-detail', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=600');

@@ -240,6 +240,11 @@ export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
         ? cfg.posterImage
         : cfg.posterImage?.urlL || cfg.posterImage?.urlM || cfg.posterImage?.urlS || undefined;
     const metaShare = cfg.mc?.meta && typeof cfg.mc.meta.shareURL === 'string' ? cfg.mc.meta.shareURL : '';
+    // The publisher's own runtime — displayed as the same-as-site duration badge.
+    const officialDuration =
+      typeof cfg.mc?.meta?.durationSeconds === 'number' && cfg.mc.meta.durationSeconds > 0
+        ? Math.round(cfg.mc.meta.durationSeconds)
+        : undefined;
     // UNIQUE per-video link: the cross-source dedupe drops same-link items,
     // so a shared /video URL would keep only the first Mediathek item.
     const link = metaShare.startsWith('https')
@@ -257,6 +262,7 @@ export async function fetchTagesschauVideoPage(): Promise<NewsArticle[]> {
       imageUrl: poster,
       videoUrl: best.url,
       videoPoster: poster,
+      videoDurationSec: officialDuration,
       isExcerpt: true,
     } as NewsArticle);
   }

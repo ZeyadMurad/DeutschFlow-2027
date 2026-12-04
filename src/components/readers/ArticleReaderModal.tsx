@@ -243,6 +243,122 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     () => (ccActive ? ccPlan.find((x) => ccTime >= x.t0 && ccTime < x.t1) || null : null),
     [ccActive, ccPlan, ccTime]
   );
+
+  // ------------------------------------------------------------------
+  // SPOKEN captions (ASR): cues timed to the ACTUALLY SPOKEN narration.
+  // The server runs speech recognition over the publisher's own video and
+  // returns utterance-level German cues; the client polls for them while CC
+  // is active, shows the proportional fallback meanwhile, and switches to
+  // speech-synced captions the moment they are ready.
+  // ------------------------------------------------------------------
+  type SpokenState = 'idle' | 'polling' | 'ready' | 'unavailable';
+  const [spokenState, setSpokenState] = useState<SpokenState>('idle');
+  const [spokenReason, setSpokenReason] = useState('');
+  const [spokenCues, setSpokenCues] = useState<Array<{ t0: number; t1: number; de: string }>>([]);
+  const [cueTranslations, setCueTranslations] = useState<Record<string, string>>({});
+  const cueFailRef = React.useRef(0);
+  // The PUBLISHER stream URL (never our playback proxy) is what the server's
+  // ASR pipeline is allowed to download and transcribe.
+  const spokenSourceUrl = zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || '';
+
+  React.useEffect(() => {
+    setSpokenCues([]);
+    setCueTranslations({});
+    setSpokenReason('');
+    cueFailRef.current = 0;
+    if (!ccActive || !spokenSourceUrl || !/^https:\/\//.test(spokenSourceUrl)) {
+      setSpokenState('idle');
+      return;
+    }
+    setSpokenState('polling');
+    let cancelled = false;
+    const startedAt = Date.now();
+    const poll = async (): Promise<void> => {
+      if (cancelled) return;
+      try {
+        const r = await fetch(`/api/news/spoken-cues?u=${encodeURIComponent(spokenSourceUrl)}`);
+        const j = (await r.json()) as {
+          status: string;
+          cues?: Array<{ t0: number; t1: number; de: string }>;
+          reason?: string;
+        };
+        if (cancelled) return;
+        if (j.status === 'ready' && j.cues?.length) {
+          setSpokenCues(j.cues);
+          setSpokenState('ready');
+          return;
+        }
+        if (j.status === 'unavailable') {
+          setSpokenReason(String(j.reason || ''));
+          setSpokenState('unavailable');
+          return;
+        }
+      } catch {
+        // network hiccup — keep polling
+      }
+      if (Date.now() - startedAt < 180_000) {
+        window.setTimeout(poll, 4000);
+      } else {
+        setSpokenState('unavailable');
+        setSpokenReason('انتهت مهلة إعداد التفريغ الصوتي لهذا الفيديو.');
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+    };
+  }, [ccActive, spokenSourceUrl]);
+
+  // The active SPOKEN cue at the current playback position.
+  const spokenItem = useMemo(
+    () => (ccActive ? spokenCues.find((c) => ccTime >= c.t0 && ccTime < c.t1) || null : null),
+    [ccActive, spokenCues, ccTime]
+  );
+
+  // Translate ONLY the cue currently being spoken — live, on demand, cached
+  // by its German text (each cue stays on screen for several seconds).
+  React.useEffect(() => {
+    if (!spokenItem || ccMode === 'de') return;
+    const de = spokenItem.de;
+    if (cueTranslations[de]) return;
+    let cancelled = false;
+    translateSentenceBrowser(de)
+      .then((v) => {
+        if (cancelled) return;
+        if (v) {
+          cueFailRef.current = 0;
+          setCueTranslations((p) => ({ ...p, [de]: v }));
+        } else {
+          cueFailRef.current += 1;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) cueFailRef.current += 1;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [spokenItem, ccMode]);
+
+  // Effective caption content: once spoken cues are READY they are
+  // authoritative (real narration timing — silences stay silent); the
+  // proportional plan only fills in until ASR completes or when unavailable.
+  const spokenReady = spokenState === 'ready';
+  const captionDe = spokenReady ? spokenItem?.de ?? null : ccItem?.de ?? null;
+  const captionAr = spokenReady
+    ? spokenItem
+      ? cueTranslations[spokenItem.de] ||
+        (cueFailRef.current >= 4
+          ? 'الترجمة الحية غير متاحة من هذه الشبكة حاليًا — جرّب لاحقًا'
+          : '… يُترجم الآن')
+      : null
+    : ccItem
+      ? ccTranslations[ccPlan.indexOf(ccItem)] ||
+        (ccFailed >= 3
+          ? 'الترجمة الحية غير متاحة من هذه الشبكة حاليًا — جرّب لاحقًا'
+          : '… يُترجم الآن')
+      : null;
+  const captionVisible = ccActive && (captionDe || captionAr);
   const ccIdx = ccItem ? ccPlan.indexOf(ccItem) : -1;
   const videoSrcEarly = nativeHls
     ? (proxyFallback ? zdfProxySrc : null) || zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || zdfProxySrc
@@ -775,19 +891,16 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                       </div>
                     )}
                   </div>
-                  {ccMode !== 'off' && ccItem && (
+                  {captionVisible && (
                     <div className="absolute bottom-2.5 inset-x-2.5 z-10 rounded-xl bg-black/75 px-3.5 py-2 text-center pointer-events-none shadow-lg">
-                      {(ccMode === 'de' || ccMode === 'both') && (
+                      {(ccMode === 'de' || ccMode === 'both') && captionDe && (
                         <p dir="ltr" lang="de" className="text-[13px] leading-snug text-white font-medium">
-                          {ccItem.de}
+                          {captionDe}
                         </p>
                       )}
-                      {ccMode !== 'de' && (
+                      {ccMode !== 'de' && captionAr && (
                         <p dir="rtl" lang="ar" className="text-[13px] leading-snug text-[#F7DF8A] font-semibold">
-                          {ccTranslations[ccIdx] ||
-                            (ccFailed >= 3
-                              ? 'الترجمة الحية غير متاحة من هذه الشبكة حاليًا — جرّب لاحقًا'
-                              : '… يُترجم الآن')}
+                          {captionAr}
                         </p>
                       )}
                     </div>
@@ -826,6 +939,18 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                   </figcaption>
                 )}
               </figure>
+            )}
+            {ccActive && videoSrc && (
+              <p className="text-[11px] text-[#52615D] dark:text-[#9EC5BE] text-center" dir="rtl">
+                {spokenState === 'ready' &&
+                  '✓ الترجمة متزامنة مع الكلام المنطوق في الفيديو'}
+                {spokenState === 'polling' &&
+                  '… يتم تجهيز الترجمة المتزامنة مع الكلام المنطوق (تفريغ صوتي آلي) — تُعرض حاليًا ترجمة تقديرية'}
+                {spokenState === 'unavailable' &&
+                  (spokenReason
+                    ? `الترجمة المتزامنة غير متاحة (${spokenReason}) — تُعرض ترجمة تقديرية للنص`
+                    : 'الترجمة المتزامنة غير متاحة لهذا الفيديو — تُعرض ترجمة تقديرية')}
+              </p>
             )}
 
             {article.imageUrl && !focusMode && !videoSrc && (
