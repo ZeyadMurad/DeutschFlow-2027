@@ -146,7 +146,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     return raw
       .split(/(?<=[\.\!\?\»\“])\s+(?=[A-ZÄÖÜ„»0-9])/)
       .map((s) => s.trim())
-      .filter((s) => s.length >= 25)
+      .filter((s) => s.length >= 25 && !/[\u0600-\u06FF]/.test(s))
       .slice(0, 36);
   }, [tsDetail, article]);
 
