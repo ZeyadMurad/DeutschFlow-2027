@@ -596,7 +596,14 @@ async function fetchSingleNewsFeed(
   }
 
   try {
-    const res = await fetchWithTimeout(source.rssUrl, 7500);
+    // Big official feeds (ZDF: 183 KB / 217 items) intermittently miss a
+    // short 7.5 s window from datacenter IPs → longer timeout + one retry.
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(source.rssUrl, 12_000);
+    } catch {
+      res = await fetchWithTimeout(source.rssUrl, 12_000);
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const xml = await res.text();
     const parsed = xmlParser.parse(xml) as Record<string, unknown>;
