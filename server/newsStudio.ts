@@ -13,7 +13,7 @@ import {
   type TsArticleDetail,
 } from './tagesschau.js';
 import type { NewsArticle } from '../src/types/media.js';
-import { getSpokenCaptions } from './spokenCaptions.js';
+import { getSpokenCaptions, stageFromClient } from './spokenCaptions.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -301,6 +301,23 @@ export function createNewsStudioRouter(): express.Router {
     }
     res.json(getSpokenCaptions(video));
   });
+
+  // Client-staged media: ARD/tagesschau CDNs block datacenter IPs, but the
+  // reader's device downloads the clip fine (CORS is open there) and hands
+  // the bytes over for the same server-side ASR pipeline.
+  router.post(
+    '/api/news/spoken-cues/stage',
+    express.raw({ type: '*/*', limit: '48mb' }),
+    (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const video = String(req.query.u || '').trim();
+      if (!video || !Buffer.isBuffer(req.body)) {
+        res.status(400).json({ status: 'unavailable', reason: 'بيانات المقطع مطلوبة.' });
+        return;
+      }
+      res.json(stageFromClient(video, req.body as Buffer));
+    }
+  );
 
   router.get('/api/news/article-detail', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=600');

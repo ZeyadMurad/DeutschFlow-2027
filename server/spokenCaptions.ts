@@ -51,7 +51,7 @@ const HLS_PARALLEL = 6;
 
 const cache = new Map<string, { state: SpokenCaptionsState; at: number }>();
 const inflight = new Set<string>();
-const jobQueue: string[] = [];
+const jobQueue: Array<{ url: string; buf?: Buffer }> = [];
 let jobActive = false;
 
 /** Only publisher video hosts — the endpoint must never become a proxy. */
@@ -315,6 +315,46 @@ async function extractAudio(videoUrl: string, dir: string): Promise<string> {
   return mp3Path;
 }
 
+/** Decode a client-staged container (dir/source.mp4) the same local way. */
+async function decodeClientMedia(dir: string): Promise<string> {
+  const bin = ffmpegBinary();
+  if (!bin) throw new Error('ffmpeg binary unavailable');
+  const mp3Path = path.join(dir, 'audio.mp3');
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-nostdin',
+    '-i',
+    path.join(dir, 'source.mp4'),
+    '-vn',
+    '-ac',
+    '1',
+    '-ar',
+    '16000',
+    '-b:a',
+    `${Math.round(AUDIO_BITRATE_BPS / 1000)}k`,
+    '-f',
+    'mp3',
+    '-y',
+    mp3Path,
+  ];
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      bin,
+      args,
+      { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+      (err, _stdout, stderr) => {
+        if (err) {
+          const msg = String(stderr || err.message).slice(-300).trim();
+          reject(new Error(`ffmpeg: ${msg || err.message}`));
+        } else resolve();
+      }
+    );
+  });
+  return mp3Path;
+}
+
 interface SegmentLike {
   tSec: number;
   endSec?: number;
@@ -344,8 +384,10 @@ function toCues(segments: SegmentLike[]): SpokenCue[] {
 
 const TRANSIENT_RE = /HTTP \d{3}|ffmpeg|ECONN|ETIMEDOUT|fetch failed|network|فارغ تقريبًا|أثناء تنزيل/;
 
-async function runOnce(videoUrl: string, dir: string): Promise<SpokenCaptionsState> {
-  const outFile = await extractAudio(videoUrl, dir);
+async function runOnce(videoUrl: string, dir: string, hasClientBuffer = false): Promise<SpokenCaptionsState> {
+  const outFile = hasClientBuffer
+    ? await decodeClientMedia(dir)
+    : await extractAudio(videoUrl, dir);
   const stat = await fs.stat(outFile);
   if (stat.size < 20_000) {
     return { status: 'unavailable', reason: 'لا يوجد مسار صوتي منطوق داخل هذا الفيديو.' };
@@ -384,17 +426,22 @@ async function runOnce(videoUrl: string, dir: string): Promise<SpokenCaptionsSta
   return { status: 'ready', cues, provider };
 }
 
-async function processJob(videoUrl: string): Promise<SpokenCaptionsState> {
+async function processJob(videoUrl: string, clientBuffer?: Buffer): Promise<SpokenCaptionsState> {
   const key = cacheKey(videoUrl);
   const dir = path.join(os.tmpdir(), `df-cc-${key.replace(/[^a-z0-9]/gi, '').slice(-40) || 'v'}`);
   try {
     await fs.mkdir(dir, { recursive: true });
+    if (clientBuffer) {
+      // Client-staged media: the device (residential IP) downloaded the
+      // publisher clip because some publisher CDNs block datacenter IPs.
+      await fs.writeFile(path.join(dir, 'source.mp4'), clientBuffer);
+    }
     let last: SpokenCaptionsState | null = null;
     // Two attempts: publisher CDNs occasionally 404/drop one request.
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 3500));
       try {
-        last = await runOnce(videoUrl, dir);
+        last = await runOnce(videoUrl, dir, Boolean(clientBuffer));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (/GEMINI_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|DEEPGRAM_API_KEY|unconfigured/i.test(msg)) {
@@ -414,21 +461,21 @@ async function processJob(videoUrl: string): Promise<SpokenCaptionsState> {
 
 function pumpQueue(): void {
   if (jobActive || jobQueue.length === 0) return;
-  const url = jobQueue.shift() as string;
+  const job = jobQueue.shift() as { url: string; buf?: Buffer };
   jobActive = true;
-  processJob(url)
+  processJob(job.url, job.buf)
     .then((state) => {
-      cache.set(cacheKey(url), { state, at: Date.now() });
+      cache.set(cacheKey(job.url), { state, at: Date.now() });
     })
     .catch((e) => {
-      cache.set(cacheKey(url), {
+      cache.set(cacheKey(job.url), {
         state: { status: 'unavailable', reason: e instanceof Error ? e.message.slice(0, 120) : 'خطأ' },
         at: Date.now(),
       });
     })
     .finally(() => {
       jobActive = false;
-      inflight.delete(cacheKey(url));
+      inflight.delete(cacheKey(job.url));
       pumpQueue();
     });
 }
@@ -445,12 +492,49 @@ export function getSpokenCaptions(videoUrl: string): SpokenCaptionsState {
     return { status: 'unavailable', reason: 'محرك استخراج الصوت غير متاح على هذا الخادم.' };
   }
   if (inflight.has(key)) {
-    const pos = jobQueue.indexOf(key);
+    const pos = jobQueue.findIndex((j) => cacheKey(j.url) === key);
     return pos >= 0 ? { status: 'queued', position: pos + 1 } : { status: 'processing' };
   }
   inflight.add(key);
   cache.set(key, { state: { status: 'processing' }, at: Date.now() });
-  jobQueue.push(key);
+  jobQueue.push({ url: videoUrl });
+  pumpQueue();
+  return { status: 'processing' };
+}
+
+const CLIENT_STAGE_MAX_BYTES = 48 * 1024 * 1024;
+
+/**
+ * Client-staged pipeline: some publisher CDNs (ARD/tagesschau) block
+ * datacenter IPs outright, while the user's own device downloads and plays
+ * the very same clip. The reader fetches the smallest rendition in the
+ * browser (CORS is open on these CDNs) and hands the bytes here; the server
+ * decodes and transcribes them through the normal pipeline and caches the
+ * cues under the original video URL.
+ */
+export function stageFromClient(videoUrl: string, buf: Buffer): SpokenCaptionsState {
+  if (!isAllowedCaptionSource(videoUrl)) {
+    return { status: 'unavailable', reason: 'مصدر الفيديو غير مسموح للتفريغ الصوتي.' };
+  }
+  if (!ffmpegBinary()) {
+    return { status: 'unavailable', reason: 'محرك استخراج الصوت غير متاح على هذا الخادم.' };
+  }
+  if (buf.length < 20_000) {
+    return { status: 'unavailable', reason: 'المقطع المرفوع من الجهاز فارغ.' };
+  }
+  if (buf.length > CLIENT_STAGE_MAX_BYTES) {
+    return {
+      status: 'unavailable',
+      reason: 'المقطع أطول من حد التفريغ الصوتي الآلي (يحتاج أكثر من 48 ميجابايت).',
+    };
+  }
+  const key = cacheKey(videoUrl);
+  const cached = cacheGet(key);
+  if (cached && cached.status === 'ready') return cached;
+  if (inflight.has(key)) return { status: 'processing' };
+  inflight.add(key);
+  cache.set(key, { state: { status: 'processing' }, at: Date.now() });
+  jobQueue.push({ url: videoUrl, buf });
   pumpQueue();
   return { status: 'processing' };
 }

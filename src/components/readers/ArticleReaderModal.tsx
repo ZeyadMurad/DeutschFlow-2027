@@ -254,9 +254,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
   type SpokenState = 'idle' | 'polling' | 'ready' | 'unavailable';
   const [spokenState, setSpokenState] = useState<SpokenState>('idle');
   const [spokenReason, setSpokenReason] = useState('');
+  const [spokenStageMsg, setSpokenStageMsg] = useState('');
   const [spokenCues, setSpokenCues] = useState<Array<{ t0: number; t1: number; de: string }>>([]);
   const [cueTranslations, setCueTranslations] = useState<Record<string, string>>({});
   const cueFailRef = React.useRef(0);
+  const stagedRef = React.useRef(false);
   // The PUBLISHER stream URL (never our playback proxy) is what the server's
   // ASR pipeline is allowed to download and transcribe.
   const spokenSourceUrl = zdfDirectSrc || tsDetail?.videoUrl || article?.videoUrl || '';
@@ -265,7 +267,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     setSpokenCues([]);
     setCueTranslations({});
     setSpokenReason('');
+    setSpokenStageMsg('');
     cueFailRef.current = 0;
+    stagedRef.current = false;
     if (!ccActive || !spokenSourceUrl || !/^https:\/\//.test(spokenSourceUrl)) {
       setSpokenState('idle');
       return;
@@ -273,6 +277,31 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
     setSpokenState('polling');
     let cancelled = false;
     const startedAt = Date.now();
+    // Publisher CDNs that block datacenter IPs (ARD/tagesschau): the device
+    // downloads the smallest rendition itself (CORS is open there) and hands
+    // the bytes to the server for the same ASR pipeline — once per video.
+    const stageFromDevice = async (url: string): Promise<boolean> => {
+      try {
+        const small = url.replace(/\.(webxxl|webxl|webl|webm)\.h264\.mp4(?=\?|$)/i, '.webs.h264.mp4');
+        const target = /\.webs\.h264\.mp4/i.test(small) ? small : url;
+        setSpokenStageMsg('يتم تنزيل المقطع من الناشر عبر جهازك للتفريغ الصوتي…');
+        const r = await fetch(target, { signal: AbortSignal.timeout(150_000) });
+        if (!r.ok) return false;
+        const buf = await r.arrayBuffer();
+        if (buf.byteLength < 20_000 || buf.byteLength > 46 * 1024 * 1024) return false;
+        setSpokenStageMsg('يتم تحليل الكلام المنطوق على الخادم…');
+        const up = await fetch(`/api/news/spoken-cues/stage?u=${encodeURIComponent(url)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: buf,
+          signal: AbortSignal.timeout(240_000),
+        });
+        const j = (await up.json()) as { status?: string };
+        return j.status === 'processing' || j.status === 'ready';
+      } catch {
+        return false;
+      }
+    };
     const poll = async (): Promise<void> => {
       if (cancelled) return;
       try {
@@ -286,21 +315,38 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
         if (j.status === 'ready' && j.cues?.length) {
           setSpokenCues(j.cues);
           setSpokenState('ready');
+          setSpokenStageMsg('');
           return;
         }
         if (j.status === 'unavailable') {
+          const canStage = /\.(mp4|m3u8)(\?|$)/i.test(spokenSourceUrl) && !stagedRef.current;
+          if (canStage) {
+            stagedRef.current = true;
+            const ok = await stageFromDevice(spokenSourceUrl);
+            if (cancelled) return;
+            if (ok && Date.now() - startedAt < 300_000) {
+              window.setTimeout(poll, 4000);
+              return;
+            }
+            setSpokenReason('تعذر تجهيز المقطع للتفريغ الصوتي من جهازك.');
+            setSpokenState('unavailable');
+            setSpokenStageMsg('');
+            return;
+          }
           setSpokenReason(String(j.reason || ''));
           setSpokenState('unavailable');
+          setSpokenStageMsg('');
           return;
         }
       } catch {
         // network hiccup — keep polling
       }
-      if (Date.now() - startedAt < 180_000) {
+      if (Date.now() - startedAt < 300_000) {
         window.setTimeout(poll, 4000);
       } else {
         setSpokenState('unavailable');
         setSpokenReason('انتهت مهلة إعداد التفريغ الصوتي لهذا الفيديو.');
+        setSpokenStageMsg('');
       }
     };
     void poll();
@@ -945,7 +991,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({ article,
                 {spokenState === 'ready' &&
                   '✓ الترجمة متزامنة مع الكلام المنطوق في الفيديو'}
                 {spokenState === 'polling' &&
-                  '… يتم تجهيز الترجمة المتزامنة مع الكلام المنطوق (تفريغ صوتي آلي) — تُعرض حاليًا ترجمة تقديرية'}
+                  (spokenStageMsg ||
+                    '… يتم تجهيز الترجمة المتزامنة مع الكلام المنطوق (تفريغ صوتي آلي) — تُعرض حاليًا ترجمة تقديرية')}
                 {spokenState === 'unavailable' &&
                   (spokenReason
                     ? `الترجمة المتزامنة غير متاحة (${spokenReason}) — تُعرض ترجمة تقديرية للنص`
