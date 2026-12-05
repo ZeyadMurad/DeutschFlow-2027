@@ -217,6 +217,22 @@ function extractDurationFromHtml(html: string): number | null {
   return total > 0 ? total : null;
 }
 
+/**
+ * Playable video pick for German broadcaster pages. ZDF's own CDN
+ * (zdfheute.de/api/video/*.m3u8) serves cross-origin; the zdfvod.akamaized.net
+ * masters answer 403 without the broadcaster's Referer — a player on such a
+ * master always errors, so honest text-only beats a broken player.
+ */
+function pickPlayableVideo(html: string): string | null {
+  const own = html.match(
+    /https:\/\/(?:www\.)?zdfheute\.de\/api\/video\/[^\s"'\\<>]+\.m3u8[^\s"'\\<>]*/i
+  );
+  if (own) return own[0];
+  const generic = extractVideoFromHtml(html);
+  if (generic && /akamaized\.net/i.test(generic)) return null;
+  return generic;
+}
+
 async function genericArticleDetail(
   link: string,
   expectTitle?: string
@@ -236,7 +252,7 @@ async function genericArticleDetail(
     const hit = b.filter((t) => a.has(t)).length;
     titleOk = b.length > 0 && hit / Math.max(1, a.size) >= 0.45;
   }
-  const videoUrl = titleOk ? extractVideoFromHtml(html) : null;
+  const videoUrl = titleOk ? pickPlayableVideo(html) : null;
   const paragraphs = extractParagraphsFromHtml(html);
   if (!videoUrl && paragraphs.length === 0) return null;
   const caption = extractCaptionFromHtml(html);
@@ -406,7 +422,7 @@ async function resolveZdfPageVideo(link: string, expectTitle: string): Promise<Z
   const b = toks(title);
   const hit = b.filter((t) => a.has(t)).length;
   if (a.size === 0 || b.length === 0 || hit / Math.max(1, a.size) < 0.45) return null;
-  const videoUrl = extractVideoFromHtml(html);
+  const videoUrl = pickPlayableVideo(html);
   if (!videoUrl) return null;
   let durationSec = extractDurationFromHtml(html);
   if (!durationSec && /\.m3u8(\?|$)/i.test(videoUrl)) {
