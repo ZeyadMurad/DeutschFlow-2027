@@ -15,6 +15,7 @@ import {
 import { isDatabaseConfigured } from './db/pool.js';
 import { COUNTRIES, GERMAN_LEVELS } from './profileValidation.js';
 import { signUserSession } from './webauthn.js';
+import { isAccountDeleted } from './supportAdmin.js';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // matches WebAuthn sessions
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
@@ -135,6 +136,14 @@ async function handlePasswordRegister(req: express.Request, res: express.Respons
     return;
   }
   try {
+    // A username the administration deleted can never come back.
+    if (isAccountDeleted(username)) {
+      res.status(403).json({
+        error: 'لا يمكن إعادة استخدام اسم المستخدم هذا — تم حذف الحساب السابق نهائياً من المنصة.',
+        code: 'ACCOUNT_DELETED',
+      });
+      return;
+    }
     if (!(await usernameAvailable(username))) {
       res.status(409).json({ error: 'اسم المستخدم محجوز بالفعل. اختر اسماً آخر.', code: 'USERNAME_TAKEN' });
       return;
@@ -171,6 +180,15 @@ async function handlePasswordLogin(req: express.Request, res: express.Response):
   try {
     const cred = await getCredentialsByUsername(username);
     if (!cred) {
+      // Deleted accounts answer with their own explicit code — a former
+      // member must never wonder whether their old account still exists.
+      if (isAccountDeleted(username)) {
+        res.status(403).json({
+          error: 'تم حذف هذا الحساب نهائياً من المنصة من قبل الإدارة.',
+          code: 'ACCOUNT_DELETED',
+        });
+        return;
+      }
       // Same shape of answer for "never existed" and "deleted for good".
       res.status(404).json({
         error: 'اسم المستخدم خطأ. يرجى التأكد من اسم المستخدم، أو أنشئ حساباً جديداً.',

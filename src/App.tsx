@@ -8,9 +8,9 @@ import {
   Flame,
   Home,
   Layers,
+  Menu,
   Moon,
   Search,
-  Settings,
   Sparkles,
   Star,
   Sun,
@@ -53,6 +53,10 @@ import { SentenceMiningWorkspace } from './components/mining/SentenceMiningWorks
 import { LearningIntelligenceDashboard } from './components/intelligence/LearningIntelligenceDashboard';
 import { SectionShell } from './components/sections/SectionShell';
 import { TopicHubSection } from './components/sections/TopicHubSection';
+import { SideDrawer } from './components/drawer/SideDrawer';
+import { SuperAdminPanel } from './components/admin/SuperAdminPanel';
+import { LegalDocs } from './components/support/LegalDocs';
+import { supportApi } from './services/supportApi';
 import { FavoritesSection } from './components/sections/FavoritesSection';
 import { LibrarySection, type LibraryTab } from './components/sections/LibrarySection';
 import { SettingsSection } from './components/sections/SettingsSection';
@@ -91,6 +95,7 @@ const VALID_SECTIONS = new Set<AppSectionId>([
   'favorites',
   'library',
   'settings',
+  'superadmin',
 ]);
 
 function readSectionFromHash(): AppSectionId {
@@ -196,6 +201,67 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [accountOpen, setAccountOpen] = useState(false);
   const [avatarBust, setAvatarBust] = useState<number>(() => Date.now());
 
+  // Side drawer (☰) + super-admin identity + platform notices badge +
+  // legal document viewer. The super-admin identity comes from the SERVER
+  // (whoami) so no client flag can ever forge owner authority.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [hasUnreadNotices, setHasUnreadNotices] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<'terms' | 'privacy' | 'declarations' | null>(null);
+
+  useEffect(() => {
+    if (!session) {
+      setIsSuperAdmin(false);
+      setHasUnreadNotices(false);
+      return;
+    }
+    let cancelled = false;
+    void supportApi
+      .whoami()
+      .then((r) => {
+        if (!cancelled) setIsSuperAdmin(Boolean(r.isSuperAdmin));
+      })
+      .catch(() => undefined);
+    void supportApi
+      .listNotices()
+      .then((r) => {
+        if (cancelled) return;
+        let seen = 0;
+        try {
+          seen = Number(localStorage.getItem('df_seen_notices_at_v1') || 0);
+        } catch {
+          seen = 0;
+        }
+        setHasUnreadNotices(r.notices.some((n) => new Date(n.createdAt).getTime() > seen));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
+
+  // Legal document rows inside the drawer dispatch this global event.
+  useEffect(() => {
+    const openLegal = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail === 'terms' || detail === 'privacy' || detail === 'declarations') {
+        setLegalDoc(detail);
+      }
+    };
+    window.addEventListener('df-open-legal', openLegal);
+    return () => window.removeEventListener('df-open-legal', openLegal);
+  }, []);
+
+  const openDrawer = useCallback(() => {
+    try {
+      localStorage.setItem('df_seen_notices_at_v1', String(Date.now()));
+    } catch {
+      // private mode — badge simply reappears
+    }
+    setHasUnreadNotices(false);
+    setDrawerOpen(true);
+  }, []);
+
   // Fingerprint-only entry: the app always starts locked on the landing page.
   // The ONLY code that leaves it is handleContinueFromLanding, which runs
   // after a successful biometric scan — never the URL hash, never a
@@ -285,9 +351,18 @@ const DeutschFlowWorkspace: React.FC = () => {
     // The dictionary lives on its always-visible floating button, and the
     // leaderboard & friends panel moved into the avatar modal — home-grid
     // cards for them are redundant, so they render there only.
+    // مكتبتي التعليمية و«المفضلة وقوائمي» انتقلتا إلى القائمة الجانبية ☰
+    // (طلب المالك) — تبقيان قسماً كاملين يفتحان من الدرج.
     .filter(
       (s): s is (typeof MAIN_SECTIONS)[number] =>
-        Boolean(s && !hiddenSet.has(s.id) && s.id !== 'dictionary' && s.id !== 'social')
+        Boolean(
+          s &&
+          !hiddenSet.has(s.id) &&
+          s.id !== 'dictionary' &&
+          s.id !== 'social' &&
+          s.id !== 'favorites' &&
+          s.id !== 'library'
+        )
     );
 
   const heroTitle =
@@ -339,6 +414,21 @@ const DeutschFlowWorkspace: React.FC = () => {
       {/* Official Glassmorphic Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#F7F3EA]/92 dark:bg-[#041D1A]/88 backdrop-blur-md border-b border-[#0D4A42]/12 dark:border-[#3EF2DF]/22">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Side-drawer opener — the FIRST control of the whole interface,
+              placed before the app logo as the entry to the full menu. */}
+          <button
+            type="button"
+            onClick={openDrawer}
+            aria-label={lang === 'ar' ? 'القائمة الجانبية' : lang === 'de' ? 'Menü öffnen' : 'Open menu'}
+            title={lang === 'ar' ? 'القائمة الجانبية — كل الأقسام والإعدادات' : 'Side menu'}
+            className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#093D38] dark:bg-[#08332E] border border-[#3EF2DF]/30 dark:border-[#3EF2DF]/38 text-[#E8C35A] hover:border-[#C8962E] dark:hover:border-[#E8C35A] flex items-center justify-center cursor-pointer transition-colors shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+            {hasUnreadNotices && (
+              <span className="absolute top-1 end-1 w-2.5 h-2.5 rounded-full bg-red-500 border-2 border-[#F7F3EA] dark:border-[#041D1A]" />
+            )}
+          </button>
+
           {/* Brand Logo + Wordmark */}
           <button
             type="button"
@@ -748,6 +838,20 @@ const DeutschFlowWorkspace: React.FC = () => {
             onBack={() => navigateTo('home')}
             onNavigate={(sec) => navigateTo(sec)}
           />
+        ) : activeSection === 'superadmin' ? (
+          <section className="pb-28">
+            <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-4">
+              <button
+                type="button"
+                onClick={() => navigateTo('home')}
+                className="mb-3 inline-flex items-center gap-1.5 text-[12.5px] font-bold text-[#093D38] dark:text-[#E8C35A] cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+                العودة إلى الرئيسية
+              </button>
+              <SuperAdminPanel lang={lang} denied={!isSuperAdmin} />
+            </div>
+          </section>
         ) : (
           <LibrarySection
             lang={lang}
@@ -763,12 +867,13 @@ const DeutschFlowWorkspace: React.FC = () => {
         <FloatingDictionaryButton lang={lang} onClick={() => navigateTo('dictionary')} />
       )}
 
-      {/* Fixed Glassmorphic 5-Icon Bottom Navigation Bar (Matching Reference Image 1) */}
+      {/* Fixed Glassmorphic Bottom Navigation Bar — settings moved into the
+          side drawer (☰) per the owner's redesign, so four icons remain. */}
       <nav
         aria-label="Primary bottom navigation"
-        className="df-bottom-nav fixed bottom-2.5 inset-x-2.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[min(640px,calc(100%-2rem))] z-40 rounded-3xl px-2 sm:px-4 py-1.5"
+        className="df-bottom-nav fixed bottom-2.5 inset-x-2.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[min(560px,calc(100%-2rem))] z-40 rounded-3xl px-2 sm:px-4 py-1.5"
       >
-        <div className="grid grid-cols-5 items-center gap-1">
+        <div className="grid grid-cols-4 items-center gap-1">
           {/* 1. Flashcards (Right in RTL) */}
           <button
             type="button"
@@ -842,22 +947,6 @@ const DeutschFlowWorkspace: React.FC = () => {
               {bottomNavLabels.stats}
             </span>
           </button>
-
-          {/* 5. Settings (Left in RTL) */}
-          <button
-            type="button"
-            onClick={() => navigateTo('settings')}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
-              activeSection === 'settings'
-                ? 'text-[#C8962E] dark:text-[#E8C35A]'
-                : 'text-[#52615D] dark:text-[#B9D7D1] hover:text-[#093D38] dark:hover:text-white'
-            }`}
-          >
-            <Settings className="w-5 h-5" />
-            <span className="text-[10px] sm:text-[11px] font-semibold truncate max-w-full px-0.5">
-              {bottomNavLabels.settings}
-            </span>
-          </button>
         </div>
       </nav>
 
@@ -924,6 +1013,24 @@ const DeutschFlowWorkspace: React.FC = () => {
       {/* Account panel from the top-bar avatar: profile, level, avatar change,
           logout and permanent deletion. */}
       <AccountModal open={accountOpen} lang={lang} onClose={() => setAccountOpen(false)} />
+
+      {/* Side drawer (☰): profile, my library, favorites & lists, the full
+          settings tree, language, legal documents, super-admin entry. */}
+      <SideDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onNavigate={(sec, opts) => navigateTo(sec as AppSectionId, opts)}
+        onOpenAccount={() => {
+          setAvatarBust(Date.now());
+          setAccountOpen(true);
+        }}
+        isSuperAdmin={isSuperAdmin}
+        hasUnreadNotices={hasUnreadNotices}
+        onOpenNoticesPanel={() => undefined}
+      />
+
+      {/* Legal documents viewer (terms / privacy / user declarations) */}
+      {legalDoc && <LegalDocs initial={legalDoc} onClose={() => setLegalDoc(null)} />}
     </div>
   );
 };

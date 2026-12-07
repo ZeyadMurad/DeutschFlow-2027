@@ -919,6 +919,17 @@ export async function handleAuthenticationFinish(
   res.status(401).json({ error: 'فشل التحقق من البصمة. أعد المحاولة.' });
 }
 
+// Super-admin identity lives ONLY in the environment (Render env vars):
+// SUPER_ADMIN_USERNAMES is a comma-separated list of platform usernames that
+// carry full platform authority. Nothing sensitive is hardcoded here.
+function isSuperAdminUsername(username: string | undefined | null): boolean {
+  const list = (process.env.SUPER_ADMIN_USERNAMES || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return Boolean(username) && list.includes(String(username).toLowerCase());
+}
+
 export function handleSessionCheck(req: express.Request, res: express.Response): void {
   const session = verifyUserSession(extractSessionToken(req));
   res.setHeader('Cache-Control', 'no-store');
@@ -934,12 +945,14 @@ export function handleSessionCheck(req: express.Request, res: express.Response):
     )
       .then((res2) => {
         const p = res2?.rows[0];
+        const username = (p?.username as string | undefined) || undefined;
         res.json({
           authenticated: true,
           userId: session.sub,
           displayName: String(p?.display_name || session.displayName),
-          username: p?.username || undefined,
+          username,
           profileComplete: Boolean(p?.profile_complete),
+          isSuperAdmin: isSuperAdminUsername(username),
           expiresAt: new Date(session.exp).toISOString(),
         });
       })

@@ -30,6 +30,7 @@ const isSentenceLikeText = (t: string): boolean => {
 import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js';
 import { createAccountRouter } from './server/accountRoutes.js';
 import { createRoleplayRouter } from './server/roleplayRoutes.js';
+import { createSupportRouter } from './server/supportAdmin.js';
 import { createSocialRouter } from './server/socialRoutes.js';
 import { createRadioKaraokeRouter } from './server/radioKaraokeRoutes.js';
 import { createPushRouter } from './server/pushRoutes.js';
@@ -1068,6 +1069,10 @@ async function startServer() {
   // logout, account deletion and Google OAuth. Mounted before the SPA
   // fallback so /api/* always resolves on the server.
   app.use(createAccountRouter());
+
+  // Support & Super Admin: private user↔owner threads, general notices and
+  // full account administration — authority bound to the environment.
+  app.use(createSupportRouter());
 
   // DeutschFlow Phase 3 — immersive & social experiences. Mounted before the
   // SPA fallback so /api/* always resolves on the server.

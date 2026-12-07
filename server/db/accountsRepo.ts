@@ -379,6 +379,42 @@ export async function deleteAccount(userId: string): Promise<void> {
   await query(`DELETE FROM user_profiles WHERE user_id = $1`, [userId]);
 }
 
+/** Super-admin directory view: newest accounts first with the fields the
+ *  administration panel shows (never secrets, never password hashes). */
+export interface AdminProfileRow {
+  user_id: string;
+  username: string;
+  display_name: string | null;
+  country: string | null;
+  german_level: string | null;
+  total_xp: number;
+  streak_current: number;
+  profile_complete: boolean;
+  created_at: string;
+  last_active_date: string | null;
+}
+
+export async function listProfilesAdmin(limit = 1000): Promise<AdminProfileRow[]> {
+  const res = await query<Record<string, unknown>>(
+    `SELECT user_id, username, display_name, country, german_level,
+            total_xp, streak_current, profile_complete, created_at, last_active_date
+     FROM user_profiles ORDER BY created_at DESC LIMIT $1`,
+    [Math.max(1, Math.min(1000, limit))]
+  );
+  return res.rows.map((row) => ({
+    user_id: String(row.user_id),
+    username: String(row.username),
+    display_name: (row.display_name as string | null) ?? null,
+    country: (row.country as string | null) ?? null,
+    german_level: (row.german_level as string | null) ?? null,
+    total_xp: Number(row.total_xp || 0),
+    streak_current: Number(row.streak_current || 0),
+    profile_complete: Boolean(row.profile_complete),
+    created_at: String(row.created_at || ''),
+    last_active_date: (row.last_active_date as string | null) ?? null,
+  }));
+}
+
 function rowToProfile(row: Record<string, unknown>): Record<string, unknown> {
   return {
     ...row,
