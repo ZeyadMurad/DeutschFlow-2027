@@ -146,6 +146,9 @@ interface AuthPopupModalProps {
   initialView: PopupView;
   onClose: () => void;
   onAuthenticated: () => void;
+  /** Embed the card directly in the page flow (landing hero) instead of a
+   *  fixed overlay: no backdrop, no ESC handling, no close button. */
+  inline?: boolean;
 }
 
 export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
@@ -154,6 +157,7 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   initialView,
   onClose,
   onAuthenticated,
+  inline = false,
 }) => {
   const t = TEXT[lang];
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -182,9 +186,9 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   const [regBusy, setRegBusy] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // ESC closes the popup
+  // ESC closes the popup (overlay mode only — the inline card has no "close")
   useEffect(() => {
-    if (!open) return;
+    if (!open || inline) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -346,17 +350,33 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   const field =
     'mt-1.5 w-full rounded-xl border-2 border-[#0D4A42]/15 dark:border-white/15 bg-white dark:bg-[#03201D] px-3.5 py-2.5 text-sm font-semibold text-[#093D38] dark:text-white focus:border-[#E8C35A] focus:outline-none';
 
+  // Overlay mode: fixed fullscreen backdrop centring the card. Inline mode:
+  // the card sits directly in the page flow — a relative wrapper so the
+  // floating fingerprint toast still anchors to the card.
+  const wrapperClasses = inline
+    ? 'relative w-full max-w-md mx-auto'
+    : 'fixed inset-0 z-[96] flex items-center justify-center bg-black/55 backdrop-blur-sm p-3 sm:p-6';
+
   return (
     <div
-      className="fixed inset-0 z-[96] flex items-center justify-center bg-black/55 backdrop-blur-sm p-3 sm:p-6"
+      className={wrapperClasses}
       dir={dir}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose();
-      }}
-      role="dialog"
-      aria-modal="true"
+      onClick={
+        inline
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) handleClose();
+            }
+      }
+      role={inline ? undefined : 'dialog'}
+      aria-modal={inline ? undefined : true}
     >
-      <div className="df-card w-full max-w-md rounded-3xl border border-[#0D4A42]/20 dark:border-[#3EF2DF]/30 bg-white dark:bg-[#05201D] shadow-2xl max-h-[92vh] overflow-y-auto">
+      <div
+        className={
+          'df-card w-full max-w-md rounded-3xl border border-[#0D4A42]/20 dark:border-[#3EF2DF]/30 bg-white dark:bg-[#05201D] shadow-2xl' +
+          (inline ? '' : ' max-h-[92vh] overflow-y-auto')
+        }
+      >
         <div className="flex items-center justify-between px-5 pt-4 pb-1">
           <div className="min-w-0">
             <h3 className="text-base font-extrabold text-[#093D38] dark:text-white">
@@ -366,14 +386,16 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
               {view === 'login' ? t.loginSub : t.regSub}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="close"
-            className="w-8 h-8 rounded-lg border border-[#0D4A42]/15 dark:border-white/15 text-[#52615D] dark:text-[#A4C8C1] hover:text-[#B3261E] flex items-center justify-center cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!inline && (
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="close"
+              className="w-8 h-8 rounded-lg border border-[#0D4A42]/15 dark:border-white/15 text-[#52615D] dark:text-[#A4C8C1] hover:text-[#B3261E] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <div className="px-5 py-4 space-y-3.5">

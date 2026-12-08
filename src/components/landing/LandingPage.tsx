@@ -205,9 +205,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
               </div>
 
-              {/* Unified account gateway: sign-in / create-account tabs +
-                  Google — the ONLY way into the workspace. No plain
-                  "continue" button exists on purpose. */}
+              {/* Embedded sign-in card (login ↔ register ↔ fingerprint) —
+                  the ONLY way into the workspace. No plain "continue" button
+                  exists on purpose. */}
               <div className="max-w-xl mx-auto lg:mx-0 pt-2">
                 <AuthPanel lang={lang} onAuthenticated={() => onContinue()} />
               </div>
