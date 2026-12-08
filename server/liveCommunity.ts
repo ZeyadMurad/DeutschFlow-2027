@@ -154,6 +154,19 @@ async function ensureLiveTables(): Promise<boolean> {
     await query(`ALTER TABLE live_shared_vocab ENABLE ROW LEVEL SECURITY`);
     await query(`ALTER TABLE live_teacher_feedback ENABLE ROW LEVEL SECURITY`);
     await query(`ALTER TABLE live_topics ENABLE ROW LEVEL SECURITY`);
+    await query(`CREATE TABLE IF NOT EXISTS app_notifications (
+      id         bigserial PRIMARY KEY,
+      user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+      kind       text NOT NULL CHECK (kind IN ('live-invite','live-invite-result','live-class','live-reminder','live-room')),
+      title      text NOT NULL,
+      body       text NOT NULL DEFAULT '',
+      data       jsonb NOT NULL DEFAULT '{}'::jsonb,
+      read_at    timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_app_notif_user ON app_notifications(user_id, created_at DESC)`);
+    await query(`ALTER TABLE app_notifications ENABLE ROW LEVEL SECURITY`);
+    await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS reminder_30_sent boolean NOT NULL DEFAULT false`);
     await seedTopics();
     liveTablesReady = true;
     return true;
@@ -199,6 +212,23 @@ function sanitize(raw: unknown, max: number): string {
 }
 
 const CEFR_LEVELS = new Set(['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'mixed']);
+
+/** Write ONE inbox row (the 🔔 notification center) + device push + a live
+ *  WebSocket nudge. This is how invitations, results, class sessions and
+ *  scheduled reminders actually reach the user (owner request: the request
+ *  must arrive AT the bell with accept/decline available in place). */
+export async function pushInbox(userId: string, kind: string, title: string, body: string, data: Record<string, unknown> = {}): Promise<void> {
+  try {
+    await query(
+      `INSERT INTO app_notifications (user_id, kind, title, body, data) VALUES ($1,$2,$3,$4,$5::jsonb)`,
+      [userId, kind, title, body, JSON.stringify(data)]
+    );
+  } catch {
+    // inbox write failure must never break the action itself
+  }
+  pushToUser(userId, { title, message: body, tag: `df-live-${kind}`, kind: 'live', deepLink: '/#notifications' });
+  notifyUser(userId, { type: 'inbox_new', kind, title, body, data });
+}
 
 interface RoomRow {
   id: string;
@@ -823,14 +853,12 @@ export function createLiveCommunityRouter(): express.Router {
       [id, session.sub, recipientId]
     );
     const senderName = sender.rows[0]?.display_name || sender.rows[0]?.username || 'مستخدم';
-    pushToUser(recipientId, {
-      title: 'دعوة تحدث صوتي 🎙️',
-      message: `${senderName} يدعوك إلى جلسة تحدث ألمانية خاصة — افتح المجتمع الحي للرد.`,
-      tag: `df-live-invite-${id}`,
-      kind: 'live-invite',
-      deepLink: '/#community',
-    });
-    notifyUser(recipientId, { type: 'live_invitation', invitationId: id, from: senderName, senderId: session.sub });
+    // The request lands in the 🔔 inbox (badge + list) with accept/decline
+    // available in place, plus device push and a live WS nudge.
+    await pushInbox(recipientId, 'live-invite',
+      'دعوة تحدث صوتي 🎙️',
+      `${senderName} يدعوك إلى جلسة تحدث ألمانية خاصة — الموافقة تفتحان غرفة فورية.`,
+      { invitationId: id, senderName, status: 'pending' });
     res.status(201).json({ ok: true, invitationId: id, expiresInSeconds: 300 });
   });
 
@@ -885,7 +913,10 @@ export function createLiveCommunityRouter(): express.Router {
     }
     if (decision === 'declined') {
       await query(`UPDATE live_partner_invitations SET status = 'declined', handled_at = now() WHERE id = $1`, [req.params.id]);
-      notifyUser(inv.rows[0].sender_id, { type: 'live_invitation_result', invitationId: req.params.id, result: 'declined' });
+      const me2 = await query<{ display_name: string | null; username: string }>(`SELECT display_name, username FROM user_profiles WHERE user_id = $1`, [session.sub]);
+      await pushInbox(inv.rows[0].sender_id, 'live-invite-result', 'تم رفض دعوتك',
+        `${me2.rows[0]?.display_name || me2.rows[0]?.username || 'المستخدم'} رفض دعوة التحدث — يمكنك دعوته لاحقاً.`,
+        { invitationId: req.params.id, result: 'declined' });
       res.json({ ok: true });
       return;
     }
@@ -901,7 +932,10 @@ export function createLiveCommunityRouter(): express.Router {
     );
     await query(`INSERT INTO live_room_participants (room_id, user_id, role) VALUES ($1,$2,'host'), ($1,$3,'speaker')`, [roomId, inv.rows[0].sender_id, session.sub]);
     await query(`UPDATE live_partner_invitations SET status = 'accepted', room_id = $2, handled_at = now() WHERE id = $1`, [req.params.id, roomId]);
-    notifyUser(inv.rows[0].sender_id, { type: 'live_invitation_result', invitationId: req.params.id, result: 'accepted', roomId });
+    const me3 = await query<{ display_name: string | null; username: string }>(`SELECT display_name, username FROM user_profiles WHERE user_id = $1`, [session.sub]);
+    await pushInbox(inv.rows[0].sender_id, 'live-invite-result', 'اقبلوا دعوتك ✓',
+      `${me3.rows[0]?.display_name || me3.rows[0]?.username || 'المستخدم'} قبل دعوتك — الغرفة الخاصة جاهزة الآن.`,
+      { invitationId: req.params.id, result: 'accepted', roomId });
     broadcastRoom(roomId, { type: 'presence', participants: [] });
     res.json({ ok: true, roomId });
   });
@@ -914,6 +948,71 @@ export function createLiveCommunityRouter(): express.Router {
       [req.params.id, session.sub]
     );
     res.json({ ok: (upd.rowCount || 0) > 0 });
+  });
+
+  // ----- 🔔 Inbox: the notification-center surface for Live Community -----
+  // Every invitation, result, class session and scheduled reminder lands here
+  // with server-side read state; pending invitations carry accept/decline in
+  // the payload so the bell can act in place (owner request).
+  router.get('/api/live/inbox', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.json({ items: [], unread: 0 });
+      return;
+    }
+    await expireInvitations();
+    const session = req.userSession!;
+    const rows = await query<Record<string, unknown>>(
+      `SELECT id, kind, title, body, data, read_at, created_at FROM app_notifications
+       WHERE user_id = $1 ORDER BY created_at DESC LIMIT 60`,
+      [session.sub]
+    );
+    const unread = await query<{ c: string }>(
+      `SELECT count(*)::text AS c FROM app_notifications WHERE user_id = $1 AND read_at IS NULL`,
+      [session.sub]
+    );
+    // Enrich pending invitations with the LIVE status (may have been handled
+    // through the community tab already).
+    const items = [];
+    for (const r of rows.rows) {
+      const data = (r.data && typeof r.data === 'object') ? r.data as Record<string, unknown> : {};
+      if (r.kind === 'live-invite' && data.invitationId) {
+        const inv = await query<{ status: string }>(
+          `SELECT status FROM live_partner_invitations WHERE id = $1`,
+          [String(data.invitationId)]
+        );
+        data.status = inv.rows[0]?.status || 'expired';
+      }
+      items.push({
+        id: Number(r.id),
+        kind: String(r.kind),
+        title: String(r.title),
+        body: String(r.body || ''),
+        data,
+        readAt: r.read_at || null,
+        createdAt: String(r.created_at),
+      });
+    }
+    res.json({ items, unread: Number(unread.rows[0]?.c) || 0 });
+  });
+
+  router.post('/api/live/inbox/read', requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const body = (req.body || {}) as { ids?: unknown };
+    if (body.ids === 'all' || !body.ids) {
+      await query(`UPDATE app_notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL`, [session.sub]);
+      res.json({ ok: true });
+      return;
+    }
+    const ids = Array.isArray(body.ids) ? body.ids.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0) : [];
+    if (ids.length === 0) {
+      res.json({ ok: true });
+      return;
+    }
+    await query(
+      `UPDATE app_notifications SET read_at = now() WHERE user_id = $1 AND id = ANY($2::bigint[]) AND read_at IS NULL`,
+      [session.sub, ids]
+    );
+    res.json({ ok: true });
   });
 
   // ----- Teacher classes (§6 — smallest additive capability) -----
@@ -1028,15 +1127,11 @@ export function createLiveCommunityRouter(): express.Router {
       `SELECT student_id FROM live_class_students WHERE class_id = $1 AND status = 'active'`,
       [cls.rows[0].id]
     );
-    for (const s of students.rows) {
-      pushToUser(s.student_id, {
-        title: status === 'scheduled' ? '📅 جلسة تحدث مجدولة' : '🎙️ جلسة تحدث تبدأ الآن',
-        message: `${title} — المعلم فتح غرفة صفية. افتح «فصولي» في المجتمع الحي.`,
-        tag: `df-live-class-${id}`,
-        kind: 'live-class',
-        deepLink: '/#community',
-      });
-      notifyUser(s.student_id, { type: 'live_class_session', roomId: id, title, scheduled: status === 'scheduled' });
+    for (const st of students.rows) {
+      await pushInbox(st.student_id, 'live-class',
+        status === 'scheduled' ? '📅 جلسة تحدث مجدولة' : '🎙️ جلسة تحدث تبدأ الآن',
+        `${title} — المعلم فتح غرفة صفية. افتح «فصولي» في المجتمع الحي.`,
+        { roomId: id, title, scheduled: status === 'scheduled' });
     }
     const room = await loadRoom(id);
     res.status(201).json({ ok: true, room: room ? publicRoom(room) : null, notified: students.rows.length });

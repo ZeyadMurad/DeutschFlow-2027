@@ -13,13 +13,16 @@ import {
   Check,
   ChevronDown,
   Flame,
+  GraduationCap,
   Loader2,
   Megaphone,
+  Mic,
   Send,
   ShieldCheck,
   Sparkles,
   Zap,
 } from 'lucide-react';
+import { respondToInvitation } from '../../services/liveCommunityApi';
 import {
   buildNotificationItems,
   markAllNotificationsRead,
@@ -39,12 +42,15 @@ interface NotificationCenterProps {
   onOpenNotificationSettings: () => void;
   /** Tells App the badge changed (after open-marking or replies). */
   onUnreadChange: (count: number) => void;
+  /** Opens a Live Community room directly from an invitation/reminder. */
+  onOpenLiveRoom?: (roomId: string) => void;
 }
 
 const T = {
   ar: {
     title: 'الإشعارات',
     subtitle: 'ردودك الخاصة، إشعارات الإدارة، وتذكيرك اليومي — في صندوق واحد',
+    liveAccept: 'موافقة وانضمام', liveDecline: 'رفض', liveJoin: 'انضم الآن', liveWasDeclined: 'تم رفض الدعوة', liveHandled: 'تمت معالجة هذه الدعوة',
     back: 'العودة',
     markAll: 'تحديد الكل كمقروء',
     marked: 'تم ✓',
@@ -76,6 +82,7 @@ const T = {
   en: {
     title: 'Notifications',
     subtitle: 'Private answers, platform notices and your daily nudge — one inbox',
+    liveAccept: 'Accept & join', liveDecline: 'Decline', liveJoin: 'Join now', liveWasDeclined: 'Invitation declined', liveHandled: 'Invitation already handled',
     back: 'Back',
     markAll: 'Mark all read',
     marked: 'Done ✓',
@@ -107,6 +114,7 @@ const T = {
   de: {
     title: 'Benachrichtigungen',
     subtitle: 'Private Antworten, Plattform-Hinweise und dein Tages-Nudge — ein Posteingang',
+    liveAccept: 'Annehmen & beitreten', liveDecline: 'Ablehnen', liveJoin: 'Jetzt beitreten', liveWasDeclined: 'Einladung abgelehnt', liveHandled: 'Einladung bereits bearbeitet',
     back: 'Zurück',
     markAll: 'Alle als gelesen',
     marked: 'Erledigt ✓',
@@ -140,6 +148,9 @@ const T = {
 function kindIcon(item: NotificationItem): typeof Megaphone {
   if (item.kind === 'notice') return Megaphone;
   if (item.kind === 'reminder') return Sparkles;
+  if (item.kind === 'live-class') return GraduationCap;
+  if (item.kind === 'live-reminder') return BellRing;
+  if (item.kind.startsWith('live')) return Mic;
   return ShieldCheck;
 }
 
@@ -157,6 +168,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   onNavigate,
   onOpenNotificationSettings,
   onUnreadChange,
+  onOpenLiveRoom,
 }) => {
   const t = T[lang];
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -165,6 +177,26 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const [data, setData] = useState<NotificationCenterData | null>(null);
   const [flash, setFlash] = useState('');
   const [openThread, setOpenThread] = useState<string | null>(null);
+  const [liveBusyId, setLiveBusyId] = useState<string | null>(null);
+
+  /** Respond to a Live speaking invitation right from the bell. */
+  const handleLiveRespond = useCallback(async (item: NotificationItem, decision: 'accepted' | 'declined') => {
+    const invitationId = item.live?.invitationId;
+    if (!invitationId) return;
+    setLiveBusyId(item.id);
+    try {
+      const res = await respondToInvitation(invitationId, decision);
+      if (decision === 'accepted' && res.roomId && onOpenLiveRoom) {
+        onOpenLiveRoom(res.roomId);
+        return;
+      }
+      void load(); // refresh statuses in place
+    } catch {
+      void load();
+    } finally {
+      setLiveBusyId(null);
+    }
+  }, [onOpenLiveRoom]);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const markedRef = useRef(false);
@@ -363,6 +395,46 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                       </span>
                       {isReply && <ChevronDown className={`w-4 h-4 text-[#52615D] shrink-0 transition-transform ${threadOpen ? 'rotate-180' : ''}`} />}
                     </button>
+
+                    {/* Live Community actions — accept/decline/join in place */}
+                    {item.live && (item.kind === 'live-invite' || item.kind === 'live-invite-result' || item.kind === 'live-class' || item.kind === 'live-room' || item.kind === 'live-reminder') && (
+                      <div className="px-3.5 pb-3 flex items-center gap-2 flex-wrap">
+                        {item.kind === 'live-invite' && item.live.status === 'pending' ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={liveBusyId === item.id}
+                              onClick={() => void handleLiveRespond(item, 'accepted')}
+                              className="rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] px-4 py-2 text-[11.5px] font-extrabold disabled:opacity-50"
+                            >
+                              {liveBusyId === item.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : t.liveAccept}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={liveBusyId === item.id}
+                              onClick={() => void handleLiveRespond(item, 'declined')}
+                              className="rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/25 dark:border-[#3EF2DF]/25 text-[#52615D] dark:text-[#A9C9C3] px-4 py-2 text-[11.5px] font-bold disabled:opacity-50"
+                            >
+                              {t.liveDecline}
+                            </button>
+                          </>
+                        ) : item.live.roomId && item.kind !== 'live-invite-result' && (item.live.status || 'accepted') !== 'declined' ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenLiveRoom?.(item.live!.roomId!)}
+                            className="rounded-xl bg-[#0D4A42] text-white px-4 py-2 text-[11.5px] font-extrabold"
+                          >
+                            {t.liveJoin}
+                          </button>
+                        ) : null}
+                        {item.kind === 'live-invite-result' && item.live.result === 'declined' ? (
+                          <span className="text-[10.5px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.liveWasDeclined}</span>
+                        ) : null}
+                        {item.kind === 'live-invite' && item.live.status && item.live.status !== 'pending' ? (
+                          <span className="text-[10.5px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.liveHandled}</span>
+                        ) : null}
+                      </div>
+                    )}
 
                     {/* Private thread expansion — continue the conversation in place */}
                     {isReply && threadOpen && item.thread && (

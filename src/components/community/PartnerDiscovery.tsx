@@ -16,13 +16,14 @@ import {
   type PartnerInvitation,
 } from '../../services/liveCommunityApi';
 import { fetchFriends } from '../../services/phase3Api';
+import { avatarUrl } from '../../services/accountApi';
 import type { UILanguage } from '../../types/media';
 
 const T = {
   ar: {
     title: 'ابحث عن شريك تحدث', subtitle: 'اختر مستخدماً وأرسل دعوة تحدث ثنائية — الرد يفتح غرفة خاصة',
     search: 'ابحث بالاسم…', level: 'المستوى', friendsOnly: 'أصدقائي فقط', all: 'الكل',
-    invite: 'دعوة للتحدث ✓', invited: 'أُرسلت الدعوة ✓', liveNow: 'في غرفة الآن',
+    invite: 'دعوة للتحدث', invited: 'أُرسلت الدعوة ✓', liveNow: 'في غرفة الآن',
     friend: 'صديق', empty: 'لا نتائج — جرب فلتراً آخر.', cancel: 'إلغاء',
     incoming: 'دعوات واردة', outgoing: 'دعوات صادرة', accept: 'قبول', decline: 'رفض',
     none: 'لا دعوات قائمة.', myFriends: 'أصدقائي', inviteFriend: 'دعوة للتحدث',
@@ -33,7 +34,7 @@ const T = {
   en: {
     title: 'Find a speaking partner', subtitle: 'Pick a user and send a 1-to-1 invitation — acceptance opens a private room',
     search: 'Search by name…', level: 'Level', friendsOnly: 'Friends only', all: 'All',
-    invite: 'Invite to speak ✓', invited: 'Invitation sent ✓', liveNow: 'In a room now',
+    invite: 'Invite to speak', invited: 'Invitation sent ✓', liveNow: 'In a room now',
     friend: 'Friend', empty: 'No results — try another filter.', cancel: 'Cancel',
     incoming: 'Incoming invitations', outgoing: 'Sent invitations', accept: 'Accept', decline: 'Decline',
     none: 'No pending invitations.', myFriends: 'My friends', inviteFriend: 'Invite to speak',
@@ -44,7 +45,7 @@ const T = {
   de: {
     title: 'Sprechpartner finden', subtitle: 'Nutzer wählen und 1-zu-1-Einladung senden — die Annahme öffnet einen privaten Raum',
     search: 'Nach Name suchen…', level: 'Niveau', friendsOnly: 'Nur Freunde', all: 'Alle',
-    invite: 'Zum Sprechen einladen ✓', invited: 'Einladung gesendet ✓', liveNow: 'Jetzt in einem Raum',
+    invite: 'Zum Sprechen einladen', invited: 'Einladung gesendet ✓', liveNow: 'Jetzt in einem Raum',
     friend: 'Freund', empty: 'Keine Treffer — anderen Filter versuchen.', cancel: 'Abbrechen',
     incoming: 'Eingegangene Einladungen', outgoing: 'Gesendete Einladungen', accept: 'Annehmen', decline: 'Ablehnen',
     none: 'Keine offenen Einladungen.', myFriends: 'Meine Freunde', inviteFriend: 'Zum Sprechen einladen',
@@ -184,24 +185,34 @@ export const PartnerDiscovery: React.FC<{
           <p className="text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.empty}</p>
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {partners.map((p) => (
-            <div key={p.userId} className="df-module-card rounded-2xl p-4">
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <h3 className="text-sm font-bold text-[#093D38] dark:text-white truncate">{p.displayName}</h3>
+            <div key={p.userId} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
+              {/* Circular avatar portrait — real account artwork (owner request) */}
+              <div className="relative">
+                <img
+                  src={avatarUrl(p.username)}
+                  alt={p.displayName}
+                  loading="lazy"
+                  className="w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70 bg-[#0D4A42]/10"
+                />
                 {p.liveNow ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#0D4A42] text-white text-[10px] font-bold px-2 py-0.5">
-                    <Zap className="w-3 h-3" /> {t.liveNow}
+                  <span className="absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#0D4A42] border-2 border-[#F7F3EA] dark:border-[#041B18] flex items-center justify-center">
+                    <Zap className="w-3 h-3 text-[#F3CF68]" />
                   </span>
-                ) : p.isFriend ? (
-                  <span className="rounded-full bg-[#C8962E]/15 text-[#8A6A14] dark:text-[#F3CF68] text-[10px] font-bold px-2 py-0.5">{t.friend}</span>
                 ) : null}
               </div>
-              <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">
-                {p.germanLevel || '—'} · {p.totalXp} {t.xp} · 🔥 {p.streak} {t.streak}
+              <h3 className="mt-2.5 text-sm font-bold text-[#093D38] dark:text-white truncate max-w-full">{p.displayName}</h3>
+              <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">
+                {p.germanLevel || '—'} · {p.totalXp} {t.xp} · 🔥 {p.streak}
               </p>
+              {p.isFriend ? (
+                <span className="mt-1 rounded-full bg-[#C8962E]/15 text-[#8A6A14] dark:text-[#F3CF68] text-[10px] font-bold px-2 py-0.5">{t.friend}</span>
+              ) : (
+                <span className="mt-1 h-[18px]" />
+              )}
               <button type="button" onClick={() => void invite(p.userId)} disabled={invited[p.userId]}
-                className={`mt-3 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
+                className={`mt-2.5 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
                   invited[p.userId] ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : 'bg-[#0D4A42] text-white'
                 }`}>
                 <Mic className="w-3.5 h-3.5" /> {invited[p.userId] ? t.invited : t.invite}
@@ -291,16 +302,22 @@ export const FriendsTab: React.FC<{
           <p className="text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.noFriends}</p>
         </div>
       ) : (
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {friends.map((f) => (
-            <div key={f.username} className="df-module-card rounded-2xl p-4">
-              <h3 className="text-sm font-bold text-[#093D38] dark:text-white truncate">{f.displayName}</h3>
-              <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{f.level || '—'} · 🔥 {f.streak} · {f.weekXp} {t.xp}</p>
+            <div key={f.username} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
+              <img
+                src={avatarUrl(f.username)}
+                alt={f.displayName}
+                loading="lazy"
+                className="w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70 bg-[#0D4A42]/10"
+              />
+              <h3 className="mt-2.5 text-sm font-bold text-[#093D38] dark:text-white truncate max-w-full">{f.displayName}</h3>
+              <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">{f.level || '—'} · 🔥 {f.streak} · {f.weekXp} {t.xp}</p>
               <button type="button" onClick={() => f.userId && void invite(f.userId)} disabled={invited[f.username] || !f.userId}
-                className={`mt-3 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
+                className={`mt-2.5 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
                   invited[f.username] ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : f.userId ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/10 text-[#0D4A42]/40 dark:text-[#3EF2DF]/30'
                 }`}>
-                <Send className="w-3.5 h-3.5" /> {t.inviteFriend}
+                <Send className="w-3.5 h-3.5" /> {invited[f.username] ? t.invited : t.inviteFriend}
               </button>
             </div>
           ))}

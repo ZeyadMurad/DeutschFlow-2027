@@ -34,6 +34,7 @@ import { createRoleplayRouter } from './server/roleplayRoutes.js';
 import { createSupportRouter } from './server/supportAdmin.js';
 import { createLiveCommunityRouter } from './server/liveCommunity.js';
 import { attachLiveSignaling } from './server/liveSignaling.js';
+import { startLiveScheduler } from './server/liveScheduler.js';
 import { createSocialRouter } from './server/socialRoutes.js';
 import { createRadioKaraokeRouter } from './server/radioKaraokeRoutes.js';
 import { createPushRouter } from './server/pushRoutes.js';
@@ -2267,6 +2268,7 @@ async function startServer() {
   // WebRTC SDP/ICE inside each room, tracks real presence with heartbeats.
   const httpServer = http.createServer(app);
   attachLiveSignaling(httpServer);
+  startLiveScheduler();
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`DeutschFlow server running at http://localhost:${PORT}`);
     // Warm the tagesschau24 Mediathek cache in the quiet moment after boot —

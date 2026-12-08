@@ -322,6 +322,7 @@ const DeutschFlowWorkspace: React.FC = () => {
   // Journey sub-rows pick their destination tab.
   const [libraryMode, setLibraryMode] = useState<'hub' | 'full'>('full');
   const [journeyTab, setJourneyTab] = useState<'overview' | 'cefr' | 'reports'>('overview');
+  const [communityRoomId, setCommunityRoomId] = useState<string | undefined>(undefined);
   const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
@@ -356,7 +357,7 @@ const DeutschFlowWorkspace: React.FC = () => {
   const navigateTo = useCallback(
     (
       sec: AppSectionId,
-      opts?: { libTab?: LibraryTab; journeyTab?: 'overview' | 'cefr' | 'reports'; libraryMode?: 'hub' | 'full' }
+      opts?: { libTab?: LibraryTab; journeyTab?: 'overview' | 'cefr' | 'reports'; libraryMode?: 'hub' | 'full'; communityRoomId?: string }
     ) => {
       if (opts?.libTab) {
         setLibraryTab(opts.libTab);
@@ -365,6 +366,7 @@ const DeutschFlowWorkspace: React.FC = () => {
       }
       if (opts?.libraryMode) setLibraryMode(opts.libraryMode);
       if (opts?.journeyTab) setJourneyTab(opts.journeyTab);
+      if (opts?.communityRoomId !== undefined) setCommunityRoomId(opts.communityRoomId);
       setActiveSection(sec);
       if (typeof window !== 'undefined') {
         const nextHash = sec === 'home' ? '#home' : `#${sec}`;
@@ -824,7 +826,12 @@ const DeutschFlowWorkspace: React.FC = () => {
           />
         ) : activeSection === 'community' ? (
           <SectionShell sectionId="community" lang={lang} onBack={() => navigateTo('home')}>
-            <LiveCommunitySection lang={lang} onBack={() => navigateTo('home')} />
+            <LiveCommunitySection
+              lang={lang}
+              onBack={() => navigateTo('home')}
+              deepLinkRoomId={communityRoomId}
+              onRoomConsumed={() => setCommunityRoomId(undefined)}
+            />
           </SectionShell>
         ) : activeSection === 'social' ? (
           <SocialSection lang={lang} onBack={() => navigateTo('home')} />
@@ -840,6 +847,7 @@ const DeutschFlowWorkspace: React.FC = () => {
             }
             onOpenNotificationSettings={() => navigateTo('notification-settings')}
             onUnreadChange={setNotifUnread}
+            onOpenLiveRoom={(roomId) => navigateTo('community', { communityRoomId: roomId })}
           />
         ) : activeSection === 'notification-settings' ? (
           <SectionShell sectionId="notifications" lang={lang} onBack={() => navigateTo('home')}>

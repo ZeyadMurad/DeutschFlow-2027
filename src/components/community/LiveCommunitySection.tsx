@@ -80,7 +80,10 @@ export const LiveCommunitySection: React.FC<{
   onBack: () => void;
   initialTab?: CommunityTab;
   deepLinkRoomId?: string;
-}> = ({ lang, onBack, initialTab = 'landing', deepLinkRoomId }) => {
+  /** Fired once the deep-linked room was consumed (so reopening the tab
+   *  later does NOT auto-join a stale room). */
+  onRoomConsumed?: () => void;
+}> = ({ lang, onBack, initialTab = 'landing', deepLinkRoomId, onRoomConsumed }) => {
   const t = T[lang];
   const [tab, setTab] = useState<CommunityTab>(initialTab);
   const [capabilitiesOk, setCapabilitiesOk] = useState(true);
@@ -125,6 +128,7 @@ export const LiveCommunitySection: React.FC<{
 
   const enterById = async (roomId: string) => {
     setEntering(true);
+    onRoomConsumed?.();
     try {
       const res = await joinLiveRoom(roomId);
       setActiveRoom({ room: res.room, joinToken: res.joinToken, wsPath: res.wsPath, role: res.role });

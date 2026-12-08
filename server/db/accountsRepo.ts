@@ -119,7 +119,9 @@ export async function createProfile(fields: {
     [
       fields.username,
       fields.email ? fields.email.trim().toLowerCase() : null,
-      fields.display_name || 'DeutschFlow Learner',
+      // Owner request: the registration username is the DEFAULT display
+      // name (identifiable in Live Community), changeable later in settings.
+      fields.display_name || fields.username,
       fields.country || null,
       fields.german_level || null,
       fields.profile_complete ?? false,

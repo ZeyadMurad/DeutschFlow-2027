@@ -15,7 +15,15 @@
 
 import { supportApi, type SupportThread } from './supportApi';
 
-export type NotificationItemKind = 'owner-reply' | 'notice' | 'reminder';
+export type NotificationItemKind =
+  | 'owner-reply'
+  | 'notice'
+  | 'reminder'
+  | 'live-invite'
+  | 'live-invite-result'
+  | 'live-class'
+  | 'live-reminder'
+  | 'live-room';
 
 export interface NotificationItem {
   id: string;
@@ -29,6 +37,8 @@ export interface NotificationItem {
   thread?: SupportThread;
   /** notice only */
   notice?: { id: string; text: string; replied?: boolean; adminReplied?: boolean };
+  /** Live Community items: invitation id / room id / live status for actions */
+  live?: { invitationId?: string; roomId?: string; status?: string; result?: string; kind: string };
 }
 
 export interface ReminderState {
@@ -147,14 +157,54 @@ function lastAdminAt(t: SupportThread): string | null {
   return null;
 }
 
+interface LiveInboxItem {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+/** Live Community inbox rows (invitations, results, class sessions,
+ *  scheduled reminders) — server-side read state, so every device agrees. */
+export async function fetchLiveInbox(): Promise<LiveInboxItem[]> {
+  if (!bearer()) return [];
+  try {
+    const res = await fetch('/api/live/inbox', {
+      headers: { Accept: 'application/json', ...(bearer() ? { Authorization: bearer() } : {}) },
+    });
+    if (!res.ok) return [];
+    const d = (await res.json()) as { items?: LiveInboxItem[] };
+    return d.items || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function markLiveInboxRead(): Promise<void> {
+  if (!bearer()) return;
+  try {
+    await fetch('/api/live/inbox/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(bearer() ? { Authorization: bearer() } : {}) },
+      body: JSON.stringify({ ids: 'all' }),
+    });
+  } catch {
+    // offline — badge stays honest until the next open
+  }
+}
+
 /** Build the concrete item list against a seen-store for one user. */
 export async function buildNotificationItems(userId: string): Promise<{ data: NotificationCenterData; seen: SeenState }> {
-  const [threadsRes, noticesRes, reminder] = await Promise.all([
+  const [threadsRes, noticesRes, reminder, liveItems] = await Promise.all([
     supportApi.listMyThreads().catch(() => ({ threads: [] as SupportThread[] })),
     supportApi
       .listNotices()
       .catch(() => ({ notices: [] as Array<{ id: string; text: string; createdAt: string; replied?: boolean; adminReplied?: boolean }> })),
     fetchReminderState(),
+    fetchLiveInbox(),
   ]);
 
   const seen = loadSeen(userId);
@@ -217,6 +267,27 @@ export async function buildNotificationItems(userId: string): Promise<{ data: No
     });
   }
 
+  // 4) Live Community: speaking invitations (with in-place accept/decline),
+  //    their results, class sessions and scheduled reminders.
+  for (const li of liveItems) {
+    const data = li.data || {};
+    items.push({
+      id: `live:${li.id}`,
+      kind: (li.kind as NotificationItemKind) || 'live-room',
+      title: li.title,
+      preview: li.body,
+      at: li.createdAt,
+      unread: !li.readAt,
+      live: {
+        invitationId: data.invitationId ? String(data.invitationId) : undefined,
+        roomId: data.roomId ? String(data.roomId) : undefined,
+        status: data.status ? String(data.status) : undefined,
+        result: data.result ? String(data.result) : undefined,
+        kind: li.kind,
+      },
+    });
+  }
+
   items.sort((a, b) => b.at.localeCompare(a.at));
   return { data: { items, reminder }, seen };
 }
@@ -227,8 +298,10 @@ export async function computeUnreadCount(userId: string): Promise<number> {
   return data.items.filter((i) => i.unread).length;
 }
 
-/** Opening the center = reading everything: stamp the moment. */
+/** Opening the center = reading everything: stamp the moment + clear the
+ *  server-side Live Community inbox. */
 export async function markAllNotificationsRead(userId: string, data: NotificationCenterData): Promise<void> {
+  void markLiveInboxRead();
   const seen = loadSeen(userId);
   const nowIso = new Date().toISOString();
   seen.lastClearedAt = nowIso;

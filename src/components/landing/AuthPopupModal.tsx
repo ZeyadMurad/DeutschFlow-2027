@@ -510,6 +510,7 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                   onChange={(e) => setRegUsername(e.target.value.trim().toLowerCase())}
                   autoComplete="username"
                   spellCheck={false}
+                  required
                   dir="ltr"
                   className={field}
                 />
@@ -555,6 +556,7 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 <select
                   value={regCountry}
                   onChange={(e) => setRegCountry(e.target.value)}
+                  required
                   className={`${field} cursor-pointer ${regCountry ? '' : 'text-[#52615D] dark:text-[#A4C8C1]'}`}
                 >
                   <option value="" disabled>
@@ -575,6 +577,7 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 <select
                   value={regLevel}
                   onChange={(e) => setRegLevel(e.target.value as CEFRLevel | '')}
+                  required
                   className={`${field} cursor-pointer ${regLevel ? '' : 'text-[#52615D] dark:text-[#A4C8C1]'}`}
                 >
                   <option value="" disabled>
@@ -598,6 +601,8 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                   value={regPassword}
                   onChange={(e) => setRegPassword(e.target.value)}
                   autoComplete="new-password"
+                  required
+                  minLength={8}
                   dir="ltr"
                   className={field}
                 />

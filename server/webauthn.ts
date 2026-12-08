@@ -516,7 +516,10 @@ async function resolveOrCreateCanonicalUser(params: {
        RETURNING user_id, username, display_name, profile_complete`,
       [
         username,
-        'DeutschFlow Learner',
+        // Owner request: the chosen username is the DEFAULT display name
+        // (identifiable in the Live Community partner lists); the user can
+        // change it later from profile settings.
+        username,
         params.profile?.country || null,
         params.profile?.german_level || null,
         profileComplete,
