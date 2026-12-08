@@ -945,6 +945,14 @@ export function handleSessionCheck(req: express.Request, res: express.Response):
     )
       .then((res2) => {
         const p = res2?.rows[0];
+        if (!p) {
+          // The account no longer exists — it was permanently deleted by the
+          // super admin. The signed token must NOT keep answering as a live
+          // session, or the deleted member would never be pushed out of the
+          // app (owner requirement: deletion kicks the user out immediately).
+          res.json({ authenticated: false, reason: 'ACCOUNT_DELETED' });
+          return;
+        }
         const username = (p?.username as string | undefined) || undefined;
         res.json({
           authenticated: true,

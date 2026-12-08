@@ -191,11 +191,46 @@ async function usernameForSession(userId: string): Promise<string | null> {
   }
 }
 
+function superAdminEmails(): string[] {
+  return (process.env.SUPER_ADMIN_EMAIL || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** Owner recognition (owner requirement): the platform owner is recognised
+ *  at sign-in by the account itself — the username listed in
+ *  SUPER_ADMIN_USERNAMES OR the registered e-mail listed in
+ *  SUPER_ADMIN_EMAIL (zeadmorud2030@gmail.com provisioned in the Render
+ *  environment). Logging in with either identifier resolves to the same
+ *  canonical account, so the Super Admin entry appears for that session
+ *  only and no other member can ever obtain it. */
 export async function isSuperAdminSessionToken(token: string | null): Promise<boolean> {
   const session = verifyUserSession(token);
   if (!session) return false;
-  const username = await usernameForSession(session.sub);
-  return Boolean(username && superAdminUsernames().includes(username.toLowerCase()));
+  if (!isDatabaseConfigured()) {
+    // Without the database the session payload is the only identity source;
+    // a session whose subject matches the configured owner username still
+    // counts (the username is part of the signed session subject on legacy
+    // stores).
+    return superAdminUsernames().includes(session.sub.toLowerCase());
+  }
+  try {
+    const res = await query<{ username: string; email: string | null }>(
+      `SELECT username, email FROM user_profiles WHERE user_id = $1`,
+      [session.sub]
+    );
+    const row = res.rows[0];
+    if (!row) return false;
+    const username = String(row.username || '').toLowerCase();
+    const email = String(row.email || '').toLowerCase();
+    return (
+      superAdminUsernames().includes(username) ||
+      (Boolean(email) && superAdminEmails().includes(email))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Dual-path guard: the owner's account session OR the password-issued admin token. */
