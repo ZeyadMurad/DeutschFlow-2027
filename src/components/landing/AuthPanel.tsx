@@ -81,15 +81,23 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ lang, onAuthenticated }) =
   const [fpNotice, setFpNotice] = useState<string | null>(null);
   const [fpBusy, setFpBusy] = useState(false);
 
+  // Owner requirement: the sign-in card IS the landing experience — it opens
+  // the moment the visitor arrives (the gateway card behind stays for
+  // reopening after the visitor closes it). One exception: right after an
+  // account deletion the confirmation banner must be seen first, so the
+  // popup stays closed on that return visit.
   useEffect(() => {
+    let justDeleted = false;
     try {
       if (sessionStorage.getItem(DELETED_FLAG) === '1') {
         sessionStorage.removeItem(DELETED_FLAG);
+        justDeleted = true;
         setDeletedNotice(true);
       }
     } catch {
       // Ignore
     }
+    if (!justDeleted) setPopupOpen(true);
   }, []);
 
   // Quick fingerprint — gated on the side-menu opt-in (owner flow): a device
