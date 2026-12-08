@@ -18,7 +18,7 @@ import type {
   XPTransaction,
   LearningActivityEvent,
 } from '../../src/types/media.js';
-import { withClient, query } from './pool.js';
+import { withClient, query, tryQuery } from './pool.js';
 
 const MAX_EVENTS = 500;
 const MAX_XP_TX = 500;
@@ -435,6 +435,9 @@ export async function loadLearnerState(userId: string): Promise<{
   streakReset: boolean;
   lastActiveDate: string | null;
   appData: Record<string, unknown> | null;
+  /** Favorites persisted in user_favorites — restored on every device so a
+   *  new phone/browser rebuilds the exact same library (owner requirement). */
+  favorites: Array<{ id: string; type: string; title: string | null; payload: Record<string, unknown> }>;
 }> {
   const res = await query<{ state: LearnerProfileState; last_active_date: string | null; prefs: Record<string, unknown> | null }>(
     `SELECT lp.state,
@@ -451,7 +454,9 @@ export async function loadLearnerState(userId: string): Promise<{
      WHERE lp.user_id = $1`,
     [userId]
   );
-  if (!res.rows[0]) return { state: null, streakReset: false, lastActiveDate: null, appData: null };
+  if (!res.rows[0]) {
+    return { state: null, streakReset: false, lastActiveDate: null, appData: null, favorites: [] };
+  }
 
   const state = res.rows[0].state;
   const lastActiveDate = res.rows[0].last_active_date;
@@ -482,7 +487,20 @@ export async function loadLearnerState(userId: string): Promise<{
     }
   }
 
-  return { state, streakReset, lastActiveDate, appData };
+  // Favorites live in their own table — always returned so every device
+  // restores the same library (radio/articles/videos/podcasts/…).
+  const favRows = await tryQuery<{ item_id: string; item_type: string; title: string | null; payload: Record<string, unknown> }>(
+    `SELECT item_id, item_type, title, payload FROM user_favorites WHERE user_id = $1 ORDER BY created_at DESC`,
+    [userId]
+  );
+  const favorites = (favRows?.rows || []).map((f) => ({
+    id: f.item_id,
+    type: f.item_type,
+    title: f.title,
+    payload: (f.payload && typeof f.payload === 'object' ? f.payload : {}) as Record<string, unknown>,
+  }));
+
+  return { state, streakReset, lastActiveDate, appData, favorites };
 }
 
 // ---------------------------------------------------------------------------

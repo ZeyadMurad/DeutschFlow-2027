@@ -6,6 +6,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  MessageSquareQuote,
   BellRing,
   CalendarCheck,
   Check,
@@ -56,6 +57,7 @@ const T = {
     catProgress: 'التقدم والإنجازات',
     catSocial: 'الطلبات الاجتماعية',
     catScenarios: 'متابعة السيناريوهات',
+    catDailyPhrase: 'العبارة اليومية في الحياة الألمانية',
     times: 'أوقات التذكير المفضلة',
     addTime: 'إضافة وقت',
     studyDays: 'أيام الدراسة',
@@ -97,6 +99,7 @@ const T = {
     catProgress: 'Progress & milestones',
     catSocial: 'Social activity',
     catScenarios: 'Scenario continuations',
+    catDailyPhrase: 'Daily German-life phrase',
     times: 'Preferred reminder times',
     addTime: 'Add time',
     studyDays: 'Study days',
@@ -138,6 +141,7 @@ const T = {
     catProgress: 'Fortschritt & Meilensteine',
     catSocial: 'Soziale Aktivität',
     catScenarios: 'Szenario-Fortsetzungen',
+    catDailyPhrase: 'Tägliche Alltagsphrase',
     times: 'Bevorzugte Erinnerungszeiten',
     addTime: 'Zeit hinzufügen',
     studyDays: 'Lerntage',
@@ -341,6 +345,7 @@ export const NotificationsPanel: React.FC<{ lang: UILanguage; onClose?: () => vo
                 { key: 'progress', label: t.catProgress, icon: <Sparkles className="w-3.5 h-3.5" /> },
                 { key: 'social', label: t.catSocial, icon: <ShieldQuestion className="w-3.5 h-3.5" /> },
                 { key: 'scenarios', label: t.catScenarios, icon: <Clock3 className="w-3.5 h-3.5" /> },
+                { key: 'dailyPhrase', label: t.catDailyPhrase, icon: <MessageSquareQuote className="w-3.5 h-3.5" /> },
               ] as const
             ).map((c) => (
               <label key={c.key} className="flex items-center justify-between py-2 cursor-pointer">

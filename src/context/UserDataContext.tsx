@@ -19,6 +19,7 @@ import {
   fetchCanonicalLearningState,
   syncLearningData,
 } from '../services/accountApi';
+import { registerSyncFlusher } from '../services/syncFlush';
 import { useAuth } from './AuthContext';
 import {
   createCustomRssSource,
@@ -342,8 +343,22 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           for (const h of (a.history || []) as HistoryItem[]) {
             if (!historyById.has(h.id)) historyById.set(h.id, h);
           }
+          // Favorites restore (owner requirement): the account's saved
+          // library is merged back so a NEW DEVICE gets the exact same
+          // favorites (radio/articles/videos/podcasts/…) after sign-in.
+          const favoritesBundle = { ...prev.favorites } as unknown as Record<string, Array<Record<string, unknown>>>;
+          for (const fav of res.favorites || []) {
+            if (!fav?.id || !fav.type) continue;
+            const list = Array.isArray(favoritesBundle[fav.type]) ? favoritesBundle[fav.type] : [];
+            const payload = (fav.payload || {}) as Record<string, unknown>;
+            if (!list.some((x) => (x.id as string) === fav.id)) {
+              list.unshift(Object.keys(payload).length > 0 ? payload : ({ id: fav.id, title: fav.title || '' } as Record<string, unknown>));
+              favoritesBundle[fav.type] = list;
+            }
+          }
           const merged: UserLearningData = {
             ...prev,
+            favorites: favoritesBundle as unknown as UserLearningData['favorites'],
             exposureMinutes: Math.max(prev.exposureMinutes || 0, Number(a.exposureMinutes) || 0),
             podcastPositions: { ...prev.podcastPositions, ...(a.podcastPositions || {}) },
             recentStations: Array.from(
@@ -418,6 +433,39 @@ export const UserDataProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const timer = setTimeout(() => void pushToAccount(), 4000);
     return () => clearTimeout(timer);
   }, [sessionUserId, onboardingDone, data, learnerProfile, pushToAccount]);
+
+  // FINAL flush (owner requirement): the debounced push above can still be
+  // pending when the user logs out, closes the tab or the app reloads. A
+  // forced flush (fingerprint reset) runs at those exact moments so the
+  // very last actions always reach the account — and the logout flow calls
+  // the same flusher BEFORE the token is discarded (syncFlush.ts).
+  const flushPendingSync = useCallback(async () => {
+    if (!sessionUserId || !onboardingDone) return;
+    lastPushedRef.current = '';
+    suppressPushUntilRef.current = 0;
+    await pushToAccount();
+  }, [sessionUserId, onboardingDone, pushToAccount]);
+
+  useEffect(() => {
+    registerSyncFlusher(sessionUserId && onboardingDone ? flushPendingSync : null);
+    return () => registerSyncFlusher(null);
+  }, [sessionUserId, onboardingDone, flushPendingSync]);
+
+  useEffect(() => {
+    if (!sessionUserId || !onboardingDone) return;
+    const flush = () => {
+      void flushPendingSync().catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [sessionUserId, onboardingDone, flushPendingSync]);
 
   const loadReportForWeek = useCallback(async (weekKey: string) => {
     const res = await fetchWeeklyReport(weekKey);

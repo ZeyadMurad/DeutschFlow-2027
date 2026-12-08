@@ -1137,6 +1137,8 @@ export interface NotificationPrefs {
     progress: boolean;
     social: boolean;
     scenarios: boolean;
+    /** العبارة اليومية في الحياة الألمانية — one phrase per day to save. */
+    dailyPhrase?: boolean;
   };
   /** Preferred daily reminder times, "HH:MM" 24h in the learner timezone. */
   reminderTimes: string[];
@@ -1153,6 +1155,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
     progress: true,
     social: true,
     scenarios: false,
+    dailyPhrase: true,
   },
   reminderTimes: ['19:00'],
   studyDays: [1, 2, 3, 4, 5],

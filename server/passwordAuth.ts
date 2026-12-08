@@ -145,7 +145,7 @@ async function handlePasswordRegister(req: express.Request, res: express.Respons
   }
   try {
     // A username the administration deleted can never come back.
-    if (isAccountDeleted(username)) {
+    if (await isAccountDeleted(username)) {
       res.status(403).json({
         error: 'لا يمكن إعادة استخدام اسم المستخدم هذا — تم حذف الحساب السابق نهائياً من المنصة.',
         code: 'ACCOUNT_DELETED',
@@ -196,7 +196,7 @@ async function handlePasswordLogin(req: express.Request, res: express.Response):
     if (!cred) {
       // Deleted accounts answer with their own explicit code — a former
       // member must never wonder whether their old account still exists.
-      if (!identifier.includes('@') && isAccountDeleted(identifier)) {
+      if (!identifier.includes('@') && (await isAccountDeleted(identifier))) {
         res.status(403).json({
           error: 'تم حذف هذا الحساب نهائياً من المنصة من قبل الإدارة.',
           code: 'ACCOUNT_DELETED',

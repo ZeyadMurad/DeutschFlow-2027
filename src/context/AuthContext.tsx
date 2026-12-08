@@ -469,11 +469,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signOut = useCallback(() => {
-    // Revoke the server-side session row (database), then discard the token
-    void logoutAccount();
-    void logoutBiometric();
-    clearAuthToken();
-    setSession(null);
+    // FINAL sync flush BEFORE the token is discarded (owner requirement):
+    // any pending learning data reaches the account first, then the session
+    // is revoked server-side and the token dropped. Best-effort — offline
+    // sign-out still works and the local snapshot keeps its data.
+    void (async () => {
+      try {
+        const { flushSyncNow } = await import('../services/syncFlush');
+        await flushSyncNow();
+      } catch {
+        // never block sign-out on the flush
+      }
+      void logoutAccount();
+      void logoutBiometric();
+      clearAuthToken();
+      setSession(null);
+    })();
   }, []);
   const value = useMemo<AuthContextValue>(
     () => ({

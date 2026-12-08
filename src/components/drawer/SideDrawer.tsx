@@ -1,6 +1,6 @@
 // DeutschFlow — Side Drawer (القائمة الجانبية ☰).
 // Owner redesign (light world-app style, e.g. Duolingo): always LIGHT panel,
-// compact brand header, menu order: profile → library → My Flow Journey →
+// compact brand header, menu order: profile → library →
 // favorites → learning history → subscriptions → fingerprint opt-in → smart
 // notifications → platform notices → (language) → settings LAST, then sign
 // out, then the legal documents as clickable rows below. The settings tree
@@ -23,11 +23,9 @@ import {
   LogOut,
   Megaphone,
   Moon,
-  Route,
   Settings as SettingsIcon,
   Shield,
   ShieldCheck,
-  Sparkles,
   Star,
   Sun,
   UserRound,
@@ -86,7 +84,6 @@ export function SideDrawer({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
-  const [journeyOpen, setJourneyOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [subscriptionsOpen, setSubscriptionsOpen] = useState(false);
   const [panel, setPanel] = useState<DrawerPanel>(null);
@@ -100,7 +97,6 @@ export function SideDrawer({
       setSettingsOpen(false);
       setPrivacyOpen(false);
       setSupportOpen(false);
-      setJourneyOpen(false);
       setHistoryOpen(false);
       setSubscriptionsOpen(false);
       setPanel(null);
@@ -257,35 +253,9 @@ export function SideDrawer({
             <ChevronRight className={chevron} />
           </button>
 
-          {/* My Flow Journey — expandable quick access (owner request) */}
-          <button
-            type="button"
-            className={row}
-            onClick={() => setJourneyOpen((v) => !v)}
-            aria-expanded={journeyOpen}
-          >
-            <span className={iconChip}>
-              <Route className="w-[18px] h-[18px] text-[#C8962E]" />
-            </span>
-            <span className={rowLabel}>My Flow Journey</span>
-            {journeyOpen ? <ChevronDown className="w-4 h-4 text-[#22332E]/35" /> : <ChevronRight className={chevron} />}
-          </button>
-          {journeyOpen && (
-            <div className="ps-4 pe-1 py-1 space-y-0.5 border-s border-[#0D4A42]/15 ms-4">
-              <button type="button" className={subRow} onClick={() => go('flow-journey', { journeyTab: 'overview' })}>
-                <Sparkles className="w-4 h-4 text-[#C8962E]/85" />
-                <span className={subLabel}>رحلتي اليومية والمهام</span>
-              </button>
-              <button type="button" className={subRow} onClick={() => go('flow-journey', { journeyTab: 'cefr' })}>
-                <GraduationCap className="w-4 h-4 text-[#C8962E]/85" />
-                <span className={subLabel}>مسار المستويات CEFR</span>
-              </button>
-              <button type="button" className={subRow} onClick={() => go('flow-journey', { journeyTab: 'reports' })}>
-                <FileText className="w-4 h-4 text-[#C8962E]/85" />
-                <span className={subLabel}>التقرير الأسبوعي والإنجازات</span>
-              </button>
-            </div>
-          )}
+          {/* My Flow Journey lives ONLY in the bottom navigation bar now
+              (owner request) — removed from the side menu to avoid the
+              duplicate entry. */}
 
           <button type="button" className={row} onClick={() => go('favorites')}>
             <span className={iconChip}>

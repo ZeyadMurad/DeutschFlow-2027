@@ -303,6 +303,9 @@ export function createAccountRouter(): express.Router {
         streakReset: server.streakReset,
         lastActiveDate: server.lastActiveDate,
         appData: server.appData,
+        // Favorites come back on every device — the library is rebuilt from
+        // the account (owner requirement: nothing lost on device change).
+        favorites: server.favorites,
       });
     } catch (err) {
       console.warn('[account] state failed:', err instanceof Error ? err.message : err);

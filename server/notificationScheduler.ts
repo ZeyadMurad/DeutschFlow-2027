@@ -22,6 +22,8 @@ import { pushConfigured, pushToUser } from './pushRoutes.js';
 import { requireUserSession } from './webauthn.js';
 import type { RouterRequest } from './routerTypes.js';
 import type { NotificationPrefs } from '../src/types/media.js';
+import { phraseOfDay } from './dailyPhrases.js';
+import { runContentSweep } from './contentWatch.js';
 
 // ---------------------------------------------------------------------------
 // Schema safety: sent-log table for dedup (idempotent, also added to schema.sql)
@@ -174,11 +176,14 @@ export function pickReminder(prefs: NotificationPrefs, ctx: ReminderContext, now
   if (isQuietHours(prefs, now)) return null;
   if (Array.isArray(prefs.studyDays) && prefs.studyDays.length > 0 && !prefs.studyDays.includes(now.dayIdx)) return null;
 
-  // 2-minute fire window per configured slot (interval drift tolerant)
+  // Catch-up window per configured slot: 2 hours. The per-(user, day, kind)
+  // dedup keeps every kind to a single send, so a Render restart, a missed
+  // tick or a slow minute can no longer silently swallow the day's reminder
+  // (owner requirement: reminders must actually arrive).
   const slotDue = (Array.isArray(prefs.reminderTimes) ? prefs.reminderTimes : []).some((t) => {
     const [h, m] = String(t).split(':').map(Number);
     const slot = (h || 0) * 60 + (m || 0);
-    return now.minutesOfDay >= slot && now.minutesOfDay - slot < 2;
+    return now.minutesOfDay >= slot && now.minutesOfDay - slot < 120;
   });
   if (!slotDue) return null;
 
@@ -257,8 +262,23 @@ async function sendWithDedup(userId: string, plan: ReminderPlan): Promise<boolea
 // ---------------------------------------------------------------------------
 
 const TICK_MS = 60_000;
+const CONTENT_SWEEP_INTERVAL_MS = 45 * 60 * 1000;
 let schedulerTimer: NodeJS.Timeout | null = null;
 let schedulerRunning = false;
+let lastContentSweep = 0;
+
+/** العبارة اليومية fires within a catch-up window after the EARLIEST slot. */
+function phraseSlotDue(prefs: NotificationPrefs, now: LocalNow): boolean {
+  const times = (Array.isArray(prefs.reminderTimes) ? prefs.reminderTimes : [])
+    .map((t) => {
+      const [h, m] = String(t).split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    })
+    .sort((a, b) => a - b);
+  if (times.length === 0) return false;
+  const first = times[0];
+  return now.minutesOfDay >= first && now.minutesOfDay - first < 120;
+}
 
 export function startNotificationScheduler(): void {
   if (schedulerTimer) return;
@@ -278,13 +298,50 @@ export async function runSchedulerTick(): Promise<{ scanned: number; sent: numbe
   let scanned = 0;
   let sent = 0;
   try {
+    // Content watch (news/podcast «خبر جديد») — throttled to its own cadence
+    if (Date.now() - lastContentSweep > CONTENT_SWEEP_INTERVAL_MS) {
+      lastContentSweep = Date.now();
+      void runContentSweep().catch(() => undefined);
+    }
     const subs = await tryQuery<{ user_id: string }>(`SELECT DISTINCT user_id FROM push_subscriptions LIMIT 500`);
     const users = subs?.rows || [];
     for (const row of users) {
       try {
-        const plan = await computePlanForUser(row.user_id);
+        const computed = await computePlanForUser(row.user_id);
         scanned += 1;
-        if (plan?.plan && (await sendWithDedup(row.user_id, plan.plan))) sent += 1;
+        if (computed?.plan) {
+          // Owner requirement: at most ONE reminder push per learner per day
+          // (any kind) — the 2-hour catch-up window must never cascade into
+          // multiple reminders as the learning context changes.
+          const dayKey = new Date().toISOString().slice(0, 10);
+          const sentToday = await tryQuery<{ kind: string }>(
+            `SELECT kind FROM notification_sent_log WHERE user_id = $1 AND day_key = $2`,
+            [row.user_id, dayKey]
+          );
+          const reminderAlreadySent = (sentToday?.rows || []).some(
+            (r) => r.kind !== 'phrase' && !r.kind.startsWith('content:')
+          );
+          if (!reminderAlreadySent && (await sendWithDedup(row.user_id, computed.plan))) sent += 1;
+        }
+        // العبارة اليومية في الحياة الألمانية — independent of the reminder
+        // plan, once per day at the earliest slot, quiet hours respected.
+        const prefs = computed?.prefs;
+        const now = computed?.localNow;
+        if (prefs?.enabled && prefs.categories?.dailyPhrase && now && !isQuietHours(prefs, now) && phraseSlotDue(prefs, now)) {
+          const phrase = phraseOfDay();
+          const dayKey = new Date().toISOString().slice(0, 10);
+          if (
+            await sendWithDedup(row.user_id, {
+              kind: 'phrase',
+              category: 'learningReminders',
+              title: 'عبارة اليوم في الحياة الألمانية 💬',
+              message: `${phrase.de}\n${phrase.ar} — ${phrase.hint}`,
+              tag: `df-phrase-${dayKey}`,
+            })
+          ) {
+            sent += 1;
+          }
+        }
       } catch {
         // One broken learner must never block the rest of the sweep
       }
@@ -302,11 +359,12 @@ export async function computePlanForUser(userId: string): Promise<{
   plan: ReminderPlan | null;
   reason: string;
   localNow: LocalNow | null;
+  prefs: NotificationPrefs | null;
 } | null> {
   const { state } = await loadLearnerState(userId);
-  if (!state) return { ctx: null, plan: null, reason: 'no_state', localNow: null };
-  const prefs = (state as { notificationPrefs?: NotificationPrefs }).notificationPrefs;
-  if (!prefs || !prefs.enabled) return { ctx: null, plan: null, reason: 'prefs_disabled', localNow: null };
+  if (!state) return { ctx: null, plan: null, reason: 'no_state', localNow: null, prefs: null };
+  const prefs = (state as { notificationPrefs?: NotificationPrefs }).notificationPrefs || null;
+  if (!prefs || !prefs.enabled) return { ctx: null, plan: null, reason: 'prefs_disabled', localNow: null, prefs: null };
   const now = localNowInTz(state.timezone);
   const ctx = computeContext(state);
   const plan = pickReminder(prefs, ctx, now);
@@ -316,7 +374,7 @@ export async function computePlanForUser(userId: string): Promise<{
     else if (Array.isArray(prefs.studyDays) && prefs.studyDays.length > 0 && !prefs.studyDays.includes(now.dayIdx)) reason = 'not_a_study_day';
     else reason = 'no_slot_now';
   }
-  return { ctx, plan, reason, localNow: now };
+  return { ctx, plan, reason, localNow: now, prefs };
 }
 
 export function createNotificationSchedulerRouter(): express.Router {

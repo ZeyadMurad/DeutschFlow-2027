@@ -12,6 +12,12 @@
 //     accounts (revokes sessions, blocks re-login and re-registration with a
 //     clear "account deleted" answer).
 //
+// PERSISTENCE (owner requirement): threads, notices and deleted-account
+// tombstones live in PostgreSQL — the same database as the accounts. The
+// earlier JSON file on the local disk was EPHEMERAL on Render (every restart
+// wiped conversations, so replied-to suggestions vanished from the owner's
+// inbox). All support data now survives restarts, deploys and device changes.
+//
 // Secrets live in the environment only: SUPER_ADMIN_EMAIL and
 // SUPER_ADMIN_USERNAMES are provisioned in the Render environment; nothing is
 // hardcoded here. Access is dual-path: the owner's normal account session
@@ -35,11 +41,11 @@ import {
   revokeAllUserSessions,
 } from './db/accountsRepo.js';
 
-// --- persistent JSON store (same pattern as the other data/ stores) ---------
+// --- schema ------------------------------------------------------------------
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const SUPPORT_STORE_PATH = path.join(DATA_DIR, 'deutschflow-support.json');
-const TOMBSTONE_PATH = path.join(DATA_DIR, 'deutschflow-deleted-accounts.json');
+const LEGACY_DATA_DIR = path.resolve(process.cwd(), 'data');
+const LEGACY_STORE_PATH = path.join(LEGACY_DATA_DIR, 'deutschflow-support.json');
+const LEGACY_TOMBSTONE_PATH = path.join(LEGACY_DATA_DIR, 'deutschflow-deleted-accounts.json');
 
 export interface SupportMessage {
   id: string;
@@ -69,85 +75,130 @@ export interface GeneralNotice {
   createdAt: string;
 }
 
-interface SupportStore {
-  threads: SupportThread[];
-  notices: GeneralNotice[];
-}
-
 interface TombstoneRecord {
   userId: string;
   username: string;
   deletedAt: string;
 }
 
-let cachedStore: SupportStore | null = null;
-let cachedTombstones: TombstoneRecord[] | null = null;
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+let tablesReady = false;
+async function ensureSupportTables(): Promise<boolean> {
+  if (tablesReady) return true;
+  if (!isDatabaseConfigured()) return false;
+  try {
+    await query(`CREATE TABLE IF NOT EXISTS support_threads (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      username TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT '',
+      category TEXT,
+      notice_id TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      messages JSONB NOT NULL DEFAULT '[]'::jsonb
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS support_threads_user_idx ON support_threads (user_id)`);
+    await query(`CREATE INDEX IF NOT EXISTS support_threads_notice_idx ON support_threads (notice_id)`);
+    await query(`CREATE TABLE IF NOT EXISTS support_notices (
+      id TEXT PRIMARY KEY,
+      text TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS deleted_account_tombstones (
+      user_id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    tablesReady = true;
+    return true;
+  } catch (err) {
+    console.warn('[support] table setup failed:', err instanceof Error ? err.message : err);
+    return false;
+  }
 }
 
-function readStore(): SupportStore {
-  if (cachedStore) return cachedStore;
+// One-time import of a legacy JSON store (local dev machines that still hold
+// real conversations from before the database migration).
+let legacyImported = false;
+async function importLegacyStoreOnce(): Promise<void> {
+  if (legacyImported) return;
+  legacyImported = true;
   try {
-    if (fs.existsSync(SUPPORT_STORE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(SUPPORT_STORE_PATH, 'utf8')) as Partial<SupportStore>;
-      cachedStore = {
-        threads: Array.isArray(parsed.threads) ? parsed.threads : [],
-        notices: Array.isArray(parsed.notices) ? parsed.notices : [],
-      };
-      return cachedStore;
+    if (!fs.existsSync(LEGACY_STORE_PATH)) return;
+    const t = await query<{ c: string }>(`SELECT count(*)::text AS c FROM support_threads`);
+    const n = await query<{ c: string }>(`SELECT count(*)::text AS c FROM support_notices`);
+    if ((Number(t.rows[0]?.c) || 0) > 0 || (Number(n.rows[0]?.c) || 0) > 0) return;
+    const parsed = JSON.parse(fs.readFileSync(LEGACY_STORE_PATH, 'utf8')) as Partial<{ threads: SupportThread[]; notices: GeneralNotice[] }>;
+    for (const th of parsed.threads || []) {
+      await query(
+        `INSERT INTO support_threads (id, kind, user_id, username, display_name, subject, category, notice_id, status, created_at, updated_at, messages)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          th.id, th.kind, th.userId, th.username || '', th.displayName || '', th.subject || '',
+          th.category || null, th.noticeId || null, th.status || 'open',
+          th.createdAt || new Date().toISOString(), th.updatedAt || new Date().toISOString(),
+          JSON.stringify(th.messages || []),
+        ]
+      );
     }
-  } catch {
-    // fall through to a fresh store
-  }
-  cachedStore = { threads: [], notices: [] };
-  return cachedStore;
-}
-
-function writeStore(store: SupportStore): void {
-  cachedStore = store;
-  try {
-    ensureDataDir();
-    const tmp = `${SUPPORT_STORE_PATH}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, SUPPORT_STORE_PATH);
-  } catch {
-    // read-only FS: keep operating on the in-memory copy
-  }
-}
-
-function readTombstones(): TombstoneRecord[] {
-  if (cachedTombstones) return cachedTombstones;
-  try {
-    if (fs.existsSync(TOMBSTONE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(TOMBSTONE_PATH, 'utf8'));
-      cachedTombstones = Array.isArray(parsed) ? (parsed as TombstoneRecord[]) : [];
-      return cachedTombstones;
+    for (const no of parsed.notices || []) {
+      await query(
+        `INSERT INTO support_notices (id, text, created_at) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING`,
+        [no.id, no.text, no.createdAt || new Date().toISOString()]
+      );
     }
+    if ((parsed.threads?.length || 0) > 0) console.log(`[support] imported legacy store: ${parsed.threads!.length} threads`);
   } catch {
-    // fall through
+    // legacy file is optional — never block the router on it
   }
-  cachedTombstones = [];
-  return cachedTombstones;
 }
 
-function writeTombstones(list: TombstoneRecord[]): void {
-  cachedTombstones = list;
-  try {
-    ensureDataDir();
-    const tmp = `${TOMBSTONE_PATH}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, TOMBSTONE_PATH);
-  } catch {
-    // in-memory only
-  }
+function rowToThread(r: Record<string, unknown>): SupportThread {
+  return {
+    id: String(r.id),
+    kind: r.kind as SupportThread['kind'],
+    userId: String(r.user_id),
+    username: String(r.username || ''),
+    displayName: String(r.display_name || ''),
+    subject: String(r.subject || ''),
+    category: (r.category as string) || undefined,
+    noticeId: (r.notice_id as string) || undefined,
+    status: r.status as SupportThread['status'],
+    createdAt: new Date(r.created_at as string).toISOString(),
+    updatedAt: new Date(r.updated_at as string).toISOString(),
+    messages: Array.isArray(r.messages) ? (r.messages as SupportMessage[]) : [],
+  };
 }
 
 /** True when this username belongs to an account the super admin deleted. */
-export function isAccountDeleted(username: string): boolean {
-  const u = username.trim().toLowerCase();
-  return readTombstones().some((t) => t.username.toLowerCase() === u);
+export async function isAccountDeleted(username: string): Promise<boolean> {
+  const u = String(username || '').trim().toLowerCase();
+  if (!u) return false;
+  if (await ensureSupportTables()) {
+    try {
+      const res = await query(
+        `SELECT 1 FROM deleted_account_tombstones WHERE lower(username) = lower($1) LIMIT 1`,
+        [u]
+      );
+      return res.rows.length > 0;
+    } catch {
+      return false;
+    }
+  }
+  // No database (rare local dev): fall back to the legacy JSON tombstone file.
+  try {
+    if (fs.existsSync(LEGACY_TOMBSTONE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(LEGACY_TOMBSTONE_PATH, 'utf8')) as TombstoneRecord[];
+      return Array.isArray(parsed) && parsed.some((t) => String(t.username || '').toLowerCase() === u);
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 /** Fire-and-forget email to the owner via the Resend account already
@@ -309,6 +360,11 @@ function adminThread(t: SupportThread) {
   return { ...publicThread(t), userId: t.userId, username: t.username, displayName: t.displayName };
 }
 
+async function loadThreadById(id: string): Promise<SupportThread | null> {
+  const res = await query<Record<string, unknown>>(`SELECT * FROM support_threads WHERE id = $1`, [id]);
+  return res.rows[0] ? rowToThread(res.rows[0]) : null;
+}
+
 // --- router ------------------------------------------------------------------
 
 export function createSupportRouter(): Router {
@@ -324,7 +380,12 @@ export function createSupportRouter(): Router {
 
   // ----- user side (private) -----
 
-  router.post('/api/support/threads', requireUserSession, threadRateLimit, (req, res) => {
+  router.post('/api/support/threads', requireUserSession, threadRateLimit, async (req, res) => {
+    if (!(await ensureSupportTables()) || !isDatabaseConfigured()) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    await importLegacyStoreOnce();
     const body = (req.body || {}) as Record<string, unknown>;
     const kind = body.kind === 'notice-reply' ? 'notice-reply' : 'suggestion';
     const text = sanitizeText(body.text, 4000);
@@ -332,68 +393,80 @@ export function createSupportRouter(): Router {
       res.status(400).json({ error: 'اكتب رسالتك أولاً.' });
       return;
     }
-    const store = readStore();
     let subject = sanitizeText(body.subject, 120) || (kind === 'suggestion' ? 'اقتراح' : 'رد على إشعار عام');
     let noticeId: string | undefined;
     if (kind === 'notice-reply') {
       noticeId = sanitizeText(body.noticeId, 40);
-      const notice = store.notices.find((n) => n.id === noticeId);
-      if (!notice) {
+      const notice = await query(`SELECT 1 FROM support_notices WHERE id = $1`, [noticeId]);
+      if (notice.rows.length === 0) {
         res.status(404).json({ error: 'الإشعار المطلوب الرد عليه غير موجود.' });
         return;
       }
-      subject = `رد على إشعار: ${notice.text.slice(0, 60)}`;
+      const row = await query<{ text: string }>(`SELECT text FROM support_notices WHERE id = $1`, [noticeId]);
+      subject = `رد على إشعار: ${String(row.rows[0]?.text || '').slice(0, 60)}`;
     }
     const me = meOf(req);
     if (!me) {
       res.status(401).json({ error: 'جلسة غير صالحة.' });
       return;
     }
-    void usernameForSession(me.userId).then((username) => {
-      const now = new Date().toISOString();
-      const thread: SupportThread = {
-        id: newId(),
-        kind,
-        userId: me.userId,
-        username: username || me.username || 'unknown',
-        displayName: me.displayName || 'مستخدم',
-        subject,
-        category: kind === 'suggestion' ? sanitizeText(body.category, 40) : undefined,
-        noticeId,
-        status: 'open',
-        createdAt: now,
-        updatedAt: now,
-        messages: [{ id: newId(), from: 'user', text, at: now }],
-      };
-      store.threads.unshift(thread);
-      writeStore(store);
-      res.status(201).json({ ok: true, thread: publicThread(thread) });
-      // Notify the platform owner BY EMAIL the moment a suggestion lands —
-      // their address and sender identity live in the environment (Resend).
-      if (kind === 'suggestion') {
-        void notifyOwnerByEmail({
-          subject: `اقتراح جديد من ${thread.displayName} (@${thread.username}) — DeutschFlow`,
-          text: `${thread.subject}\n\n${text}\n\n— أرسل من حساب @${thread.username} عبر القائمة الجانبية ☰ → الإعدادات → مركز الدعم → الاقتراحات.\nافتح لوحة Super Admin للرد عليه سرّاً: https://deutschflow-304k.onrender.com/#superadmin`,
-        }).catch(() => undefined);
-      }
-    });
+    const username = await usernameForSession(me.userId);
+    const now = new Date().toISOString();
+    const thread: SupportThread = {
+      id: newId(),
+      kind,
+      userId: me.userId,
+      username: username || me.username || 'unknown',
+      displayName: me.displayName || 'مستخدم',
+      subject,
+      category: kind === 'suggestion' ? sanitizeText(body.category, 40) : undefined,
+      noticeId,
+      status: 'open',
+      createdAt: now,
+      updatedAt: now,
+      messages: [{ id: newId(), from: 'user', text, at: now }],
+    };
+    await query(
+      `INSERT INTO support_threads (id, kind, user_id, username, display_name, subject, category, notice_id, status, created_at, updated_at, messages)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
+      [
+        thread.id, thread.kind, thread.userId, thread.username, thread.displayName, thread.subject,
+        thread.category || null, thread.noticeId || null, thread.status, thread.createdAt, thread.updatedAt,
+        JSON.stringify(thread.messages),
+      ]
+    );
+    res.status(201).json({ ok: true, thread: publicThread(thread) });
+    // Notify the platform owner BY EMAIL the moment a suggestion lands —
+    // their address and sender identity live in the environment (Resend).
+    if (kind === 'suggestion') {
+      void notifyOwnerByEmail({
+        subject: `اقتراح جديد من ${thread.displayName} (@${thread.username}) — DeutschFlow`,
+        text: `${thread.subject}\n\n${text}\n\n— أرسل من حساب @${thread.username} عبر القائمة الجانبية ☰ → الإعدادات → مركز الدعم → الاقتراحات.\nافتح لوحة Super Admin للرد عليه سرّاً: https://deutschflow-304k.onrender.com/#superadmin`,
+      }).catch(() => undefined);
+    }
   });
 
-  // The user's OWN threads only — never anyone else's.
-  router.get('/api/support/threads', requireUserSession, (req, res) => {
+  // The user's OWN threads only — never anyone else's. Persisted in the
+  // database: they survive logout, app updates, device changes and server
+  // restarts (owner requirement).
+  router.get('/api/support/threads', requireUserSession, async (req, res) => {
     const session = verifyUserSession(extractSessionToken(req));
     if (!session) {
       res.status(401).json({ error: 'جلسة غير صالحة.' });
       return;
     }
-    const mine = readStore()
-      .threads.filter((t) => t.userId === session.sub)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(publicThread);
-    res.json({ threads: mine });
+    if (!(await ensureSupportTables())) {
+      res.json({ threads: [] });
+      return;
+    }
+    const mine = await query<Record<string, unknown>>(
+      `SELECT * FROM support_threads WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 200`,
+      [session.sub]
+    );
+    res.json({ threads: mine.rows.map(rowToThread).map(publicThread) });
   });
 
-  router.post('/api/support/threads/:id/messages', requireUserSession, (req, res) => {
+  router.post('/api/support/threads/:id/messages', requireUserSession, async (req, res) => {
     const session = verifyUserSession(extractSessionToken(req));
     const text = sanitizeText((req.body || {}).text, 4000);
     if (!session) {
@@ -404,123 +477,150 @@ export function createSupportRouter(): Router {
       res.status(400).json({ error: 'اكتب رسالتك أولاً.' });
       return;
     }
-    const store = readStore();
-    const thread = store.threads.find((t) => t.id === req.params.id && t.userId === session.sub);
-    if (!thread) {
+    if (!(await ensureSupportTables())) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    const thread = await loadThreadById(req.params.id);
+    if (!thread || thread.userId !== session.sub) {
       res.status(404).json({ error: 'المحادثة غير موجودة.' });
       return;
     }
     const now = new Date().toISOString();
-    thread.messages.push({ id: newId(), from: 'user', text, at: now });
-    thread.updatedAt = now;
-    thread.status = 'open';
-    writeStore(store);
-    res.json({ ok: true, thread: publicThread(thread) });
+    const messages = [...thread.messages, { id: newId(), from: 'user' as const, text, at: now }];
+    await query(
+      `UPDATE support_threads SET messages = $2::jsonb, updated_at = $3, status = 'open' WHERE id = $1`,
+      [thread.id, JSON.stringify(messages), now]
+    );
+    res.json({ ok: true, thread: publicThread({ ...thread, messages, updatedAt: now, status: 'open' }) });
   });
 
   // General notices a user should see (text + whether they answered already).
-  router.get('/api/support/notices', requireUserSession, (req, res) => {
+  router.get('/api/support/notices', requireUserSession, async (req, res) => {
     const session = verifyUserSession(extractSessionToken(req));
     if (!session) {
       res.status(401).json({ error: 'جلسة غير صالحة.' });
       return;
     }
-    const store = readStore();
+    if (!(await ensureSupportTables())) {
+      res.json({ notices: [] });
+      return;
+    }
+    const notices = await query<{ id: string; text: string; created_at: string }>(
+      `SELECT id, text, created_at FROM support_notices ORDER BY created_at DESC LIMIT 20`
+    );
+    const mine = await query<{ notice_id: string | null; messages: SupportMessage[]; updated_at: string }>(
+      `SELECT notice_id, messages, updated_at FROM support_threads WHERE user_id = $1 AND kind = 'notice-reply' AND notice_id IS NOT NULL`,
+      [session.sub]
+    );
+    const byNotice = new Map(mine.rows.map((r) => [String(r.notice_id), r]));
     res.json({
-      notices: store.notices
-        .slice()
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 20)
-        .map((n) => {
-          const mine = store.threads.find((t) => t.kind === 'notice-reply' && t.noticeId === n.id && t.userId === session.sub);
-          const adminAnswered = Boolean(mine && mine.messages.some((m) => m.from === 'admin'));
-          return {
-            id: n.id,
-            text: n.text,
-            createdAt: n.createdAt,
-            replied: Boolean(mine),
-            adminReplied: adminAnswered,
-            lastActivityAt: mine?.updatedAt || n.createdAt,
-          };
-        }),
+      notices: notices.rows.map((n) => {
+        const my = byNotice.get(n.id);
+        const adminAnswered = Boolean(my && (my.messages || []).some((m) => m.from === 'admin'));
+        return {
+          id: n.id,
+          text: n.text,
+          createdAt: new Date(n.created_at).toISOString(),
+          replied: Boolean(my),
+          adminReplied: adminAnswered,
+          lastActivityAt: my ? new Date(my.updated_at).toISOString() : new Date(n.created_at).toISOString(),
+        };
+      }),
     });
   });
 
   // ----- super admin side -----
 
-  router.get('/api/support/admin/overview', requireSuperAdmin, (_req, res) => {
-    const store = readStore();
-    const threads = store.threads
-      .slice()
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map(adminThread);
-    const notices = store.notices
-      .slice()
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map((n) => ({
-        ...n,
-        replies: store.threads
-          .filter((t) => t.kind === 'notice-reply' && t.noticeId === n.id)
-          .map(adminThread),
-      }));
+  router.get('/api/support/admin/overview', requireSuperAdmin, async (_req, res) => {
+    if (!(await ensureSupportTables())) {
+      res.json({ threads: [], notices: [], stats: null });
+      return;
+    }
+    await importLegacyStoreOnce();
+    const threadsRes = await query<Record<string, unknown>>(
+      `SELECT * FROM support_threads ORDER BY updated_at DESC LIMIT 500`
+    );
+    const threads = threadsRes.rows.map(rowToThread);
+    const noticesRes = await query<{ id: string; text: string; created_at: string }>(
+      `SELECT id, text, created_at FROM support_notices ORDER BY created_at DESC LIMIT 100`
+    );
+    const notices = noticesRes.rows.map((n) => ({
+      id: n.id,
+      text: n.text,
+      createdAt: new Date(n.created_at).toISOString(),
+      replies: threads
+        .filter((t) => t.kind === 'notice-reply' && t.noticeId === n.id)
+        .map(adminThread),
+    }));
     void buildUserStats()
-      .then((stats) => res.json({ threads, notices, stats }))
-      .catch(() => res.json({ threads, notices, stats: null }));
+      .then((stats) => res.json({ threads: threads.map(adminThread), notices, stats }))
+      .catch(() => res.json({ threads: threads.map(adminThread), notices, stats: null }));
   });
 
-  router.post('/api/support/admin/threads/:id/messages', requireSuperAdmin, (req, res) => {
+  router.post('/api/support/admin/threads/:id/messages', requireSuperAdmin, async (req, res) => {
     const text = sanitizeText((req.body || {}).text, 4000);
     if (!text) {
       res.status(400).json({ error: 'اكتب الرد أولاً.' });
       return;
     }
-    const store = readStore();
-    const thread = store.threads.find((t) => t.id === req.params.id);
+    if (!(await ensureSupportTables())) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    const thread = await loadThreadById(req.params.id);
     if (!thread) {
       res.status(404).json({ error: 'المحادثة غير موجودة.' });
       return;
     }
     const now = new Date().toISOString();
-    thread.messages.push({ id: newId(), from: 'admin', text, at: now });
-    thread.updatedAt = now;
-    thread.status = 'answered';
-    writeStore(store);
-    res.json({ ok: true, thread: adminThread(thread) });
+    const messages = [...thread.messages, { id: newId(), from: 'admin' as const, text, at: now }];
+    await query(
+      `UPDATE support_threads SET messages = $2::jsonb, updated_at = $3, status = 'answered' WHERE id = $1`,
+      [thread.id, JSON.stringify(messages), now]
+    );
+    res.json({ ok: true, thread: adminThread({ ...thread, messages, updatedAt: now, status: 'answered' }) });
   });
 
-  router.post('/api/support/admin/notices', requireSuperAdmin, (req, res) => {
+  router.post('/api/support/admin/notices', requireSuperAdmin, async (req, res) => {
     const text = sanitizeText((req.body || {}).text, 2000);
     if (!text) {
       res.status(400).json({ error: 'اكتب نص الإشعار أولاً.' });
       return;
     }
-    const store = readStore();
-    const notice: GeneralNotice = { id: newId(), text, createdAt: new Date().toISOString() };
-    store.notices.unshift(notice);
-    if (store.notices.length > 100) store.notices.length = 100;
-    writeStore(store);
-    res.status(201).json({ ok: true, notice });
+    if (!(await ensureSupportTables())) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    const id = newId();
+    const createdAt = new Date().toISOString();
+    await query(`INSERT INTO support_notices (id, text, created_at) VALUES ($1,$2,$3)`, [id, text, createdAt]);
+    res.status(201).json({ ok: true, notice: { id, text, createdAt } });
   });
 
-  router.delete('/api/support/admin/notices/:id', requireSuperAdmin, (req, res) => {
-    const store = readStore();
-    const before = store.notices.length;
-    store.notices = store.notices.filter((n) => n.id !== req.params.id);
-    writeStore(store);
-    res.json({ ok: store.notices.length < before });
+  router.delete('/api/support/admin/notices/:id', requireSuperAdmin, async (req, res) => {
+    if (!(await ensureSupportTables())) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    const del = await query(`DELETE FROM support_notices WHERE id = $1`, [req.params.id]);
+    res.json({ ok: (del.rowCount || 0) > 0 });
   });
 
-  router.delete('/api/support/admin/threads/:id', requireSuperAdmin, (req, res) => {
-    const store = readStore();
-    const before = store.threads.length;
-    store.threads = store.threads.filter((t) => t.id !== req.params.id);
-    writeStore(store);
-    res.json({ ok: store.threads.length < before });
+  router.delete('/api/support/admin/threads/:id', requireSuperAdmin, async (req, res) => {
+    if (!(await ensureSupportTables())) {
+      res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
+      return;
+    }
+    const del = await query(`DELETE FROM support_threads WHERE id = $1`, [req.params.id]);
+    res.json({ ok: (del.rowCount || 0) > 0 });
   });
 
   // Permanent account deletion — the account disappears from the platform,
   // every session dies, and any future login/registration with that username
-  // is refused with an explicit "account deleted" answer.
+  // is refused with an explicit "account deleted" answer. The tombstone is
+  // now stored in the DATABASE (it used to sit on the ephemeral disk and
+  // vanished on restart, letting deleted usernames re-register).
   router.post('/api/support/admin/users/:userId/delete', requireSuperAdmin, (req, res) => {
     if (!isDatabaseConfigured()) {
       res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
@@ -528,6 +628,7 @@ export function createSupportRouter(): Router {
     }
     void (async () => {
       try {
+        await ensureSupportTables();
         const found = await query<{ user_id: string; username: string }>(
           `SELECT user_id, username FROM user_profiles WHERE user_id = $1`,
           [req.params.userId]
@@ -552,13 +653,12 @@ export function createSupportRouter(): Router {
             // table may not exist on this deployment — ignore
           }
         }
-        const tombstones = readTombstones().filter((t) => t.username !== profile.username);
-        tombstones.unshift({
-          userId: profile.user_id,
-          username: profile.username,
-          deletedAt: new Date().toISOString(),
-        });
-        writeTombstones(tombstones.slice(0, 5000));
+        await query(
+          `INSERT INTO deleted_account_tombstones (user_id, username, deleted_at)
+           VALUES ($1,$2,now())
+           ON CONFLICT (user_id) DO UPDATE SET username = $2, deleted_at = now()`,
+          [profile.user_id, profile.username]
+        );
         res.json({ ok: true, username: profile.username });
       } catch (err) {
         res.status(502).json({ error: err instanceof Error ? err.message : 'تعذر حذف الحساب.' });

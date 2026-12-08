@@ -185,6 +185,9 @@ export async function syncLearningData(params: {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
+    // keepalive lets the FINAL flush reach the server even when the tab/app
+    // is closing (pagehide) — the last actions are never dropped.
+    keepalive: true,
   });
   return parse<AccountSyncResponse>(res);
 }
@@ -195,6 +198,7 @@ export async function fetchCanonicalLearningState(): Promise<{
   streakReset: boolean;
   lastActiveDate: string | null;
   appData: Record<string, unknown> | null;
+  favorites?: Array<{ id: string; type: string; title: string | null; payload: Record<string, unknown> }>;
 }> {
   const res = await fetch('/api/account/learning/state', { headers: authHeaders() });
   return parse<{
@@ -203,6 +207,7 @@ export async function fetchCanonicalLearningState(): Promise<{
     streakReset: boolean;
     lastActiveDate: string | null;
     appData: Record<string, unknown> | null;
+    favorites?: Array<{ id: string; type: string; title: string | null; payload: Record<string, unknown> }>;
   }>(res);
 }
 
