@@ -23,9 +23,9 @@ const SETTINGS_SECTION_DEF: Omit<SectionDefinition, 'id'> = {
   titleAr: 'الإعدادات',
   titleDe: 'Einstellungen',
   titleEn: 'Settings',
-  subtitleAr: 'إعدادات اللغة، المظهر، المفضلة، الخصوصية، اقتراحات التطوير، وإدارة المالك',
-  subtitleDe: 'Sprache, Darstellung, Favoriten, Datenschutz, Feedback & Verwaltung',
-  subtitleEn: 'Language, appearance, favorites, privacy policy, developer suggestions & owner management',
+  subtitleAr: 'المظهر الداكن/الفاتح، لغة الواجهة، إعدادات الخصوصية، ومركز الدعم',
+  subtitleDe: 'Darstellung, Sprache, Datenschutz & Support',
+  subtitleEn: 'Appearance, language, privacy preferences & support center',
   accent: 'gold',
 };
 
@@ -36,6 +36,26 @@ const FLOW_JOURNEY_DEF: Omit<SectionDefinition, 'id'> = {
   subtitleAr: 'مهامك اليومية، مسار المستويات A1–B2، مكتبة القواعد والجمل، بنك المفردات الذكي، والتقرير الأسبوعي',
   subtitleDe: 'Tägliche Missionen, CEFR-Lernpfad A1–B2, Grammatik, Wortschatz & Wochenbericht',
   subtitleEn: 'Daily missions, CEFR path A1–B2, grammar & sentence banks, smart vocabulary SRS, and weekly reports',
+  accent: 'gold',
+};
+
+const HELP_SECTION_DEF: Omit<SectionDefinition, 'id'> = {
+  titleAr: 'مركز المساعدة',
+  titleDe: 'Hilfe-Center',
+  titleEn: 'Help Center',
+  subtitleAr: 'إجابات فورية عن الأسئلة الأكثر شيوعاً',
+  subtitleDe: 'Sofortige Antworten auf häufige Fragen',
+  subtitleEn: 'Instant answers to the most common questions',
+  accent: 'petrol',
+};
+
+const SUGGESTIONS_SECTION_DEF: Omit<SectionDefinition, 'id'> = {
+  titleAr: 'الاقتراحات',
+  titleDe: 'Vorschläge',
+  titleEn: 'Suggestions',
+  subtitleAr: 'أرسل اقتراحك وتابع رد الإدارة في نفس المحادثة',
+  subtitleDe: 'Vorschlag senden & Antwort verfolgen',
+  subtitleEn: 'Send yours & follow the reply',
   accent: 'gold',
 };
 
@@ -54,6 +74,10 @@ export const SectionShell: React.FC<SectionShellProps> = ({
       ? SETTINGS_SECTION_DEF
       : sectionId === 'flow-journey'
       ? FLOW_JOURNEY_DEF
+      : sectionId === 'help'
+      ? HELP_SECTION_DEF
+      : sectionId === 'suggestions'
+      ? SUGGESTIONS_SECTION_DEF
       : MAIN_SECTIONS.find((s) => s.id === sectionId) || SETTINGS_SECTION_DEF;
   const ui = UI_TEXT[lang];
   const isRtl = lang === 'ar';

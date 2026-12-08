@@ -41,6 +41,8 @@ import {
   authRateLimit,
   handleAuthenticationFinish,
   handleAuthenticationStart,
+  handleEnrollmentFinish,
+  handleEnrollmentStart,
   handleLogout,
   handleRegistrationFinish,
   handleRegistrationStart,
@@ -1165,6 +1167,10 @@ async function startServer() {
   app.post('/api/auth/register/finish', authRateLimit, authRoute(handleRegistrationFinish));
   app.post('/api/auth/login/start', authRateLimit, authRoute(handleAuthenticationStart));
   app.post('/api/auth/login/finish', authRateLimit, authRoute(handleAuthenticationFinish));
+  // Biometric opt-in for existing signed-in accounts (side-menu toggle):
+  // attaches a passkey to the canonical account, never creating a new one.
+  app.post('/api/auth/webauthn/enroll/start', authRateLimit, authRoute(handleEnrollmentStart));
+  app.post('/api/auth/webauthn/enroll/finish', authRateLimit, authRoute(handleEnrollmentFinish));
   app.get('/api/auth/session', (req, res) => handleSessionCheck(req, res));
   app.post('/api/auth/logout', (req, res) => handleLogout(req, res));
 

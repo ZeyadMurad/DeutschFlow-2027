@@ -8,6 +8,7 @@ import type express from 'express';
 import {
   createSession,
   createProfile,
+  emailAvailable,
   getCredentialsByUsername,
   setPasswordHash,
   usernameAvailable,
@@ -19,6 +20,7 @@ import { isAccountDeleted } from './supportAdmin.js';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // matches WebAuthn sessions
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const PASSWORD_MIN = 8;
 const PASSWORD_MAX = 128;
 
@@ -110,9 +112,10 @@ async function issueSession(res: express.Response, userId: string, displayName: 
 }
 
 /** POST /api/auth/password/register
- *  Creates the full account (username + country + level + password) without a
- *  WebAuthn ceremony — used on devices without a fingerprint reader, and as
- *  the fallback when the browser cannot run passkeys. */
+ *  Creates the full account (username + EMAIL + country + level + password).
+ *  The email is required (owner request) and unique; it also enables signing
+ *  in with the email instead of the username. No WebAuthn ceremony here —
+ *  biometric sign-in is enabled later from the side menu (enroll endpoints). */
 async function handlePasswordRegister(req: express.Request, res: express.Response): Promise<void> {
   if (!isDatabaseConfigured()) {
     res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
@@ -120,8 +123,13 @@ async function handlePasswordRegister(req: express.Request, res: express.Respons
   }
   const body = (req.body || {}) as Record<string, unknown>;
   const username = String(body.username || '').trim().toLowerCase();
+  const email = String(body.email || '').trim().toLowerCase();
   if (!USERNAME_RE.test(username)) {
     res.status(400).json({ error: 'اسم المستخدم غير صالح (3–32: أحرف إنجليزية صغيرة، أرقام، _ أو .).', code: 'USERNAME_INVALID' });
+    return;
+  }
+  if (!EMAIL_RE.test(email) || email.length > 254) {
+    res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح — سيُستخدم للدخول أيضاً.', code: 'EMAIL_INVALID' });
     return;
   }
   if (!validCountry(body.country) || !validLevel(body.german_level)) {
@@ -148,8 +156,13 @@ async function handlePasswordRegister(req: express.Request, res: express.Respons
       res.status(409).json({ error: 'اسم المستخدم محجوز بالفعل. اختر اسماً آخر.', code: 'USERNAME_TAKEN' });
       return;
     }
+    if (!(await emailAvailable(email))) {
+      res.status(409).json({ error: 'هذا البريد الإلكتروني مسجَّل على المنصة بالفعل — سجّل الدخول به أو استخدم بريداً آخر.', code: 'EMAIL_TAKEN' });
+      return;
+    }
     const profile = await createProfile({
       username,
+      email,
       country: body.country,
       german_level: body.german_level,
       profile_complete: true,
@@ -163,26 +176,27 @@ async function handlePasswordRegister(req: express.Request, res: express.Respons
 }
 
 /** POST /api/auth/password/login
- *  Sign in with the registered username + password. Errors name the source:
- *  unknown username vs wrong password. */
+ *  Sign in with the registered username OR email + password (owner request:
+ *  one identifier field accepts both). Errors name the source: unknown
+ *  account vs wrong password are never merged. */
 async function handlePasswordLogin(req: express.Request, res: express.Response): Promise<void> {
   if (!isDatabaseConfigured()) {
     res.status(503).json({ error: 'قاعدة البيانات غير مفعلة على الخادم.' });
     return;
   }
   const body = (req.body || {}) as Record<string, unknown>;
-  const username = String(body.username || '').trim().toLowerCase();
+  const identifier = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
-  if (!username || !password) {
-    res.status(400).json({ error: 'أدخل اسم المستخدم وكلمة المرور.', code: 'MISSING_FIELDS' });
+  if (!identifier || !password) {
+    res.status(400).json({ error: 'أدخل اسم المستخدم أو البريد الإلكتروني وكلمة المرور.', code: 'MISSING_FIELDS' });
     return;
   }
   try {
-    const cred = await getCredentialsByUsername(username);
+    const cred = await getCredentialsByUsername(identifier);
     if (!cred) {
       // Deleted accounts answer with their own explicit code — a former
       // member must never wonder whether their old account still exists.
-      if (isAccountDeleted(username)) {
+      if (!identifier.includes('@') && isAccountDeleted(identifier)) {
         res.status(403).json({
           error: 'تم حذف هذا الحساب نهائياً من المنصة من قبل الإدارة.',
           code: 'ACCOUNT_DELETED',
@@ -191,7 +205,7 @@ async function handlePasswordLogin(req: express.Request, res: express.Response):
       }
       // Same shape of answer for "never existed" and "deleted for good".
       res.status(404).json({
-        error: 'اسم المستخدم خطأ. يرجى التأكد من اسم المستخدم، أو أنشئ حساباً جديداً.',
+        error: 'هذا الحساب غير مسجل على المنصة. تحقق من اسم المستخدم أو البريد الإلكتروني، أو أنشئ حساباً جديداً.',
         code: 'USERNAME_NOT_FOUND',
       });
       return;

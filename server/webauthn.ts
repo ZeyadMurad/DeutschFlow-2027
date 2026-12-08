@@ -984,3 +984,140 @@ export async function handleLogout(req: express.Request, res: express.Response):
   res.setHeader('Cache-Control', 'no-store');
   res.json({ ok: true });
 }
+
+// ---------------------------------------------------------------------------
+// Biometric opt-in for EXISTING signed-in accounts (owner request): the user
+// enables fingerprint sign-in from the side menu AFTER creating a real
+// account. The passkey is attached to their canonical user_id — the ceremony
+// can never mint a second account. The client gates the LOGIN-screen
+// fingerprint button on this opt-in, so an unregistered visitor can never
+// slip past the gateway through biometrics alone.
+// ---------------------------------------------------------------------------
+
+function requireEnrollmentSession(req: express.Request): UserSessionPayload | null {
+  const session = verifyUserSession(extractSessionToken(req));
+  return session || null;
+}
+
+/** POST /api/auth/webauthn/enroll/start — signed-in only. */
+export async function handleEnrollmentStart(
+  req: express.Request,
+  res: express.Response
+): Promise<void> {
+  pruneChallenges();
+  const session = requireEnrollmentSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'سجّل الدخول بحسابك أولاً لتفعيل الدخول بالبصمة.', code: 'NO_SESSION' });
+    return;
+  }
+  if (!isDatabaseConfigured()) {
+    res.status(503).json({ error: 'تفعيل البصمة يتطلب قاعدة البيانات.', code: 'DB_NOT_CONFIGURED' });
+    return;
+  }
+  try {
+    const prof = await query<{ username: string; display_name: string }>(
+      `SELECT username, display_name FROM user_profiles WHERE user_id = $1 LIMIT 1`,
+      [session.sub]
+    );
+    const username = String(prof.rows[0]?.username || session.sub);
+    const existing = await listUserCredentials(session.sub);
+    const options = await generateRegistrationOptions({
+      rpName: rpName(),
+      rpID: rpID(req),
+      userName: username,
+      // Same stable handle scheme as the gateway wizard → re-enabling on this
+      // account replaces the device's passkey instead of piling new ones.
+      userID: new TextEncoder().encode(`df:${username}`),
+      userDisplayName: String(prof.rows[0]?.display_name || 'DeutschFlow Learner'),
+      attestationType: 'none',
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        residentKey: 'preferred',
+        userVerification: 'required',
+      },
+    });
+    const enrollKey = `enroll:${username}`;
+    inMemoryChallenges.register[enrollKey] = {
+      challenge: options.challenge,
+      createdAt: Date.now(),
+      purpose: 'register',
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, enrollKey, options, existingCredentials: existing.length });
+  } catch (err) {
+    console.warn('[webauthn] enroll start failed:', err instanceof Error ? err.message : err);
+    res.status(502).json({ error: 'تعذر بدء تفعيل البصمة. أعد المحاولة.' });
+  }
+}
+
+/** POST /api/auth/webauthn/enroll/finish — signed-in only; attaches the
+ *  verified passkey to the canonical account of the session. */
+export async function handleEnrollmentFinish(
+  req: express.Request,
+  res: express.Response
+): Promise<void> {
+  pruneChallenges();
+  const session = requireEnrollmentSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'انتهت صلاحية الجلسة. سجّل الدخول من جديد.', code: 'NO_SESSION' });
+    return;
+  }
+  const body = (req.body || {}) as {
+    enrollKey?: string;
+    deviceName?: string;
+    credential?: RegistrationResponseJSON;
+  };
+  const enrollKey = typeof body.enrollKey === 'string' ? body.enrollKey : '';
+  const credential = body.credential;
+  const pending = enrollKey.startsWith('enroll:') ? inMemoryChallenges.register[enrollKey] : undefined;
+  if (!pending || pending.purpose !== 'register') {
+    res.status(400).json({ error: 'انتهت صلاحية طلب التفعيل. ابدأ من جديد.', code: 'CHALLENGE_EXPIRED' });
+    return;
+  }
+  if (!credential || typeof credential !== 'object') {
+    res.status(400).json({ error: 'بيانات البصمة المستلمة غير مكتملة.' });
+    return;
+  }
+  if (!isDatabaseConfigured()) {
+    res.status(503).json({ error: 'تفعيل البصمة يتطلب قاعدة البيانات.', code: 'DB_NOT_CONFIGURED' });
+    return;
+  }
+  try {
+    const verification = await verifyRegistrationResponse({
+      response: credential as RegistrationResponseJSON,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: rpOrigin(req),
+      expectedRPID: rpID(req),
+      requireUserVerification: true,
+    });
+    if (!verification.verified || !verification.registrationInfo) {
+      res.status(400).json({ error: 'تعذر التحقق من تسجيل البصمة. أعد المحاولة.' });
+      return;
+    }
+    const { credential: regCredential } = verification.registrationInfo;
+    const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 60) : '';
+    const transports = (credential.response?.transports as string[] | undefined) || [];
+    await upsertCredential({
+      credentialId: regCredential.id,
+      userId: session.sub,
+      publicKeyB64: Buffer.from(regCredential.publicKey).toString('base64'),
+      counter: regCredential.counter || 0,
+      transports,
+      deviceName: deviceName || 'القائمة الجانبية',
+    });
+    await linkIdentity({
+      userId: session.sub,
+      identityType: 'passkey',
+      identityKey: regCredential.id,
+      provider: 'webauthn',
+      details: { enrolledFrom: 'side-menu' },
+    }).catch(() => {});
+    delete inMemoryChallenges.register[enrollKey];
+    const creds = await listUserCredentials(session.sub);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, enabled: true, credentials: creds.length });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'فشل التحقق من التفعيل';
+    res.status(400).json({ error: `فشل تفعيل البصمة: ${msg}` });
+  }
+}

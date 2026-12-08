@@ -35,11 +35,12 @@ import { LandingPage } from './components/landing/LandingPage';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallButton';
 import { PWAUpdateBanner } from './components/pwa/PWAUpdateBanner';
 import { NotificationsPanel } from './components/notifications/NotificationsPanel';
+import { HelpCenter } from './components/support/HelpCenter';
+import { SupportSuggestions } from './components/support/SupportSuggestions';
 import { RadioSection } from './components/sections/RadioSection';
 import { RadioKaraokeSection } from './components/radio/RadioKaraokeSection';
 import { RoleplaySection } from './components/roleplay/RoleplaySection';
 import { SocialSection } from './components/social/SocialSection';
-import { VocabExportWorkspace } from './components/export/VocabExportWorkspace';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -96,6 +97,8 @@ const VALID_SECTIONS = new Set<AppSectionId>([
   'library',
   'settings',
   'superadmin',
+  'help',
+  'suggestions',
 ]);
 
 function readSectionFromHash(): AppSectionId {
@@ -270,6 +273,11 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [showLanding, setShowLanding] = useState(true);
   const [activeSection, setActiveSection] = useState<AppSectionId>(() => readSectionFromHash());
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('vocab');
+  // Bottom-nav بطاقات المراجعة opens the LEAN hub (review cards + vocabulary
+  // toggle); the side-menu مكتبتي التعليمية opens the FULL library. Flow
+  // Journey sub-rows pick their destination tab.
+  const [libraryMode, setLibraryMode] = useState<'hub' | 'full'>('full');
+  const [journeyTab, setJourneyTab] = useState<'overview' | 'cefr' | 'reports'>('overview');
   const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
@@ -301,21 +309,29 @@ const DeutschFlowWorkspace: React.FC = () => {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const navigateTo = useCallback((sec: AppSectionId, opts?: { libTab?: LibraryTab }) => {
-    if (opts?.libTab) {
-      setLibraryTab(opts.libTab);
-    } else if (sec === 'library') {
-      setLibraryTab('vocab');
-    }
-    setActiveSection(sec);
-    if (typeof window !== 'undefined') {
-      const nextHash = sec === 'home' ? '#home' : `#${sec}`;
-      if (window.location.hash !== nextHash) {
-        window.history.pushState(null, '', nextHash);
+  const navigateTo = useCallback(
+    (
+      sec: AppSectionId,
+      opts?: { libTab?: LibraryTab; journeyTab?: 'overview' | 'cefr' | 'reports'; libraryMode?: 'hub' | 'full' }
+    ) => {
+      if (opts?.libTab) {
+        setLibraryTab(opts.libTab);
+      } else if (sec === 'library') {
+        setLibraryTab('vocab');
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  }, []);
+      if (opts?.libraryMode) setLibraryMode(opts.libraryMode);
+      if (opts?.journeyTab) setJourneyTab(opts.journeyTab);
+      setActiveSection(sec);
+      if (typeof window !== 'undefined') {
+        const nextHash = sec === 'home' ? '#home' : `#${sec}`;
+        if (window.location.hash !== nextHash) {
+          window.history.pushState(null, '', nextHash);
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    []
+  );
 
   // Called exclusively by the biometric card after the server has verified
   // the fingerprint. A deep link (#news …) is honoured after the scan.
@@ -392,11 +408,11 @@ const DeutschFlowWorkspace: React.FC = () => {
       : appConfig?.announcementEn;
 
   const bottomNavLabels = {
-    flashcards: lang === 'de' ? 'Karten' : lang === 'en' ? 'Flashcards' : 'بطاقات المراجعة',
+    flashcards: lang === 'de' ? 'Karten' : lang === 'en' ? 'Review Cards' : 'بطاقات المراجعة',
+    flowJourney: 'My Flow Journey',
     favorites: lang === 'de' ? 'Favoriten' : lang === 'en' ? 'Favorites' : 'المفضلة',
     home: lang === 'de' ? 'Start' : lang === 'en' ? 'Home' : 'الرئيسية',
-    stats: lang === 'de' ? 'Statistik' : lang === 'en' ? 'My Stats' : 'إحصائياتي',
-    settings: lang === 'de' ? 'Optionen' : lang === 'en' ? 'Settings' : 'الإعدادات',
+    stats: lang === 'de' ? 'Vokabeln' : lang === 'en' ? 'My Vocabulary' : 'مفرداتي وجملي',
   };
 
   return (
@@ -622,7 +638,7 @@ const DeutschFlowWorkspace: React.FC = () => {
                   {data.history[0] && (
                     <button
                       type="button"
-                      onClick={() => navigateTo('library', { libTab: 'history' })}
+                      onClick={openDrawer}
                       className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/18 border border-white/20 backdrop-blur-sm max-w-[230px] truncate cursor-pointer text-[#F7F3EA]"
                     >
                       <span className="text-[#E8C35A] me-1">{ui.recentTitle}:</span>
@@ -744,6 +760,7 @@ const DeutschFlowWorkspace: React.FC = () => {
         ) : activeSection === 'flow-journey' ? (
           <FlowJourneyHub
             lang={lang}
+            initialTab={journeyTab}
             onBack={() => navigateTo('home')}
             onNavigate={(sec) => navigateTo(sec)}
           />
@@ -765,9 +782,18 @@ const DeutschFlowWorkspace: React.FC = () => {
           <SectionShell sectionId="notifications" lang={lang} onBack={() => navigateTo('home')}>
             <div className="py-4">
               <NotificationsPanel lang={lang} />
-              <div className="mt-5 max-w-3xl mx-auto">
-                <VocabExportWorkspace lang={lang} />
-              </div>
+            </div>
+          </SectionShell>
+        ) : activeSection === 'help' ? (
+          <SectionShell sectionId="help" lang={lang} onBack={() => navigateTo('home')}>
+            <div className="py-4 max-w-3xl mx-auto">
+              <HelpCenter lang={lang} />
+            </div>
+          </SectionShell>
+        ) : activeSection === 'suggestions' ? (
+          <SectionShell sectionId="suggestions" lang={lang} onBack={() => navigateTo('home')}>
+            <div className="py-4 max-w-3xl mx-auto">
+              <SupportSuggestions />
             </div>
           </SectionShell>
         ) : activeSection === 'radio' ? (
@@ -856,8 +882,8 @@ const DeutschFlowWorkspace: React.FC = () => {
           <LibrarySection
             lang={lang}
             initialTab={libraryTab}
+            mode={libraryMode}
             onBack={() => navigateTo('home')}
-            onOpenFlowJourney={() => navigateTo('flow-journey')}
           />
         )}
       </main>
@@ -867,17 +893,18 @@ const DeutschFlowWorkspace: React.FC = () => {
         <FloatingDictionaryButton lang={lang} onClick={() => navigateTo('dictionary')} />
       )}
 
-      {/* Fixed Glassmorphic Bottom Navigation Bar — settings moved into the
-          side drawer (☰) per the owner's redesign, so four icons remain. */}
+      {/* Fixed Glassmorphic Bottom Navigation Bar — 5 entries per the owner's
+          redesign: review-cards hub, My Flow Journey, home orb, favorites,
+          vocabulary & sentences. Settings live in the side drawer (☰). */}
       <nav
         aria-label="Primary bottom navigation"
-        className="df-bottom-nav fixed bottom-2.5 inset-x-2.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[min(560px,calc(100%-2rem))] z-40 rounded-3xl px-2 sm:px-4 py-1.5"
+        className="df-bottom-nav fixed bottom-2.5 inset-x-2.5 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-[min(640px,calc(100%-2rem))] z-40 rounded-3xl px-2 sm:px-4 py-1.5"
       >
-        <div className="grid grid-cols-4 items-center gap-1">
-          {/* 1. Flashcards (Right in RTL) */}
+        <div className="grid grid-cols-5 items-center gap-0.5 sm:gap-1">
+          {/* 1. Review Cards hub (Right in RTL): review cards + my vocabulary */}
           <button
             type="button"
-            onClick={() => navigateTo('library', { libTab: 'flashcards' })}
+            onClick={() => navigateTo('library', { libTab: 'flashcards', libraryMode: 'hub' })}
             className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
               activeSection === 'library' && libraryTab === 'flashcards'
                 ? 'text-[#C8962E] dark:text-[#E8C35A]'
@@ -885,24 +912,24 @@ const DeutschFlowWorkspace: React.FC = () => {
             }`}
           >
             <Layers className="w-5 h-5" />
-            <span className="text-[10px] sm:text-[11px] font-semibold truncate max-w-full px-0.5">
+            <span className="text-[9.5px] sm:text-[10.5px] font-semibold truncate max-w-full px-0.5">
               {bottomNavLabels.flashcards}
             </span>
           </button>
 
-          {/* 2. Favorites */}
+          {/* 2. My Flow Journey (moved out of the library per the owner) */}
           <button
             type="button"
-            onClick={() => navigateTo('favorites')}
+            onClick={() => navigateTo('flow-journey', { journeyTab: 'overview' })}
             className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
-              activeSection === 'favorites'
+              activeSection === 'flow-journey'
                 ? 'text-[#C8962E] dark:text-[#E8C35A]'
                 : 'text-[#52615D] dark:text-[#B9D7D1] hover:text-[#093D38] dark:hover:text-white'
             }`}
           >
-            <Star className="w-5 h-5" />
-            <span className="text-[10px] sm:text-[11px] font-semibold truncate max-w-full px-0.5">
-              {bottomNavLabels.favorites}
+            <Sparkles className="w-5 h-5" />
+            <span className="text-[9.5px] sm:text-[10.5px] font-semibold truncate max-w-full px-0.5">
+              {bottomNavLabels.flowJourney}
             </span>
           </button>
 
@@ -922,7 +949,7 @@ const DeutschFlowWorkspace: React.FC = () => {
               <Home className="w-5 h-5" />
             </span>
             <span
-              className={`text-[10px] sm:text-[11px] font-bold mt-0.5 ${
+              className={`text-[9.5px] sm:text-[10.5px] font-bold mt-0.5 ${
                 activeSection === 'home'
                   ? 'text-[#093D38] dark:text-[#E8C35A]'
                   : 'text-[#52615D] dark:text-[#B9D7D1]'
@@ -932,10 +959,26 @@ const DeutschFlowWorkspace: React.FC = () => {
             </span>
           </button>
 
-          {/* 4. My Stats / Vocab Bank */}
+          {/* 4. Favorites */}
           <button
             type="button"
-            onClick={() => navigateTo('library', { libTab: 'vocab' })}
+            onClick={() => navigateTo('favorites')}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
+              activeSection === 'favorites'
+                ? 'text-[#C8962E] dark:text-[#E8C35A]'
+                : 'text-[#52615D] dark:text-[#B9D7D1] hover:text-[#093D38] dark:hover:text-white'
+            }`}
+          >
+            <Star className="w-5 h-5" />
+            <span className="text-[9.5px] sm:text-[10.5px] font-semibold truncate max-w-full px-0.5">
+              {bottomNavLabels.favorites}
+            </span>
+          </button>
+
+          {/* 5. My Vocabulary & Sentences (the smart vocabulary bank) */}
+          <button
+            type="button"
+            onClick={() => navigateTo('library', { libTab: 'vocab', libraryMode: 'hub' })}
             className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
               activeSection === 'library' && libraryTab !== 'flashcards'
                 ? 'text-[#C8962E] dark:text-[#E8C35A]'
@@ -943,7 +986,7 @@ const DeutschFlowWorkspace: React.FC = () => {
             }`}
           >
             <BarChart3 className="w-5 h-5" />
-            <span className="text-[10px] sm:text-[11px] font-semibold truncate max-w-full px-0.5">
+            <span className="text-[9.5px] sm:text-[10.5px] font-semibold truncate max-w-full px-0.5">
               {bottomNavLabels.stats}
             </span>
           </button>

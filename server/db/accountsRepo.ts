@@ -9,6 +9,7 @@ export interface DbUserProfile {
   user_id: string;
   username: string;
   display_name: string;
+  email: string | null;
   country: string | null;
   german_level: string | null;
   avatar_mime: string | null;
@@ -24,7 +25,7 @@ export interface DbUserProfile {
 }
 
 const PROFILE_COLUMNS = `
-  user_id, username, display_name, country, german_level,
+  user_id, username, display_name, email, country, german_level,
   (avatar_data IS NOT NULL) AS has_avatar, avatar_mime,
   streak_current, streak_best, total_xp, coins,
   last_active_date, profile_complete, created_at, updated_at
@@ -65,6 +66,15 @@ export async function usernameAvailable(username: string): Promise<boolean> {
   return !res.rows[0]?.exists;
 }
 
+/** True when no OTHER account already uses this email. */
+export async function emailAvailable(email: string): Promise<boolean> {
+  const res = await query<{ exists: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM user_profiles WHERE lower(email) = lower($1)) AS exists`,
+    [email]
+  );
+  return !res.rows[0]?.exists;
+}
+
 /** Store the scrypt "salt:hash" for an account (NULL clears the password). */
 export async function setPasswordHash(userId: string, passwordHash: string | null): Promise<void> {
   await query(
@@ -73,18 +83,22 @@ export async function setPasswordHash(userId: string, passwordHash: string | nul
   );
 }
 
-/** Read (username → { user_id, display_name, password_hash }) for password sign-in. */
+/** Read credentials for password sign-in. `identifier` matches the username
+ *  OR the registered email (owner request: one field accepts both). */
 export async function getCredentialsByUsername(
   username: string
-): Promise<{ user_id: string; display_name: string; profile_complete: boolean; password_hash: string | null } | null> {
+): Promise<{ user_id: string; username?: string; display_name: string; profile_complete: boolean; password_hash: string | null } | null> {
   const res = await query<{
     user_id: string;
+    username?: string;
     display_name: string;
     profile_complete: boolean;
     password_hash: string | null;
   }>(
-    `SELECT user_id, display_name, profile_complete, password_hash
-     FROM user_profiles WHERE username = $1 LIMIT 1`,
+    `SELECT user_id, username, display_name, profile_complete, password_hash
+     FROM user_profiles
+     WHERE username = $1 OR (email IS NOT NULL AND lower(email) = lower($1))
+     LIMIT 1`,
     [username]
   );
   return res.rows[0] || null;
@@ -92,17 +106,19 @@ export async function getCredentialsByUsername(
 
 export async function createProfile(fields: {
   username: string;
+  email?: string;
   display_name?: string;
   country?: string;
   german_level?: string;
   profile_complete?: boolean;
 }): Promise<DbUserProfile> {
   const res = await query<Record<string, unknown>>(
-    `INSERT INTO user_profiles (username, display_name, country, german_level, profile_complete)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO user_profiles (username, email, display_name, country, german_level, profile_complete)
+     VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING ${PROFILE_COLUMNS}`,
     [
       fields.username,
+      fields.email ? fields.email.trim().toLowerCase() : null,
       fields.display_name || 'DeutschFlow Learner',
       fields.country || null,
       fields.german_level || null,

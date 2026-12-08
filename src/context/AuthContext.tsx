@@ -8,17 +8,23 @@ import {
 import {
   checkAuthSession,
   clearAuthToken,
+  clearBiometricEnabledFlag,
+  finishBiometricEnrollment,
   finishBiometricLogin,
   finishBiometricRegistration,
+  getBiometricEnabledFlag,
   getOrCreateLearnerProfileId,
   getStoredAuthToken,
   loginWithPassword as loginWithPasswordApi,
   logoutBiometric,
   registerPasswordAccount as registerPasswordAccountApi,
+  setBiometricEnabledFlag,
+  startBiometricEnrollment,
   startBiometricLogin,
   startBiometricRegistration,
   storeAuthToken,
   type BiometricAuthSession,
+  type BiometricEnabledFlag,
   type BiometricRegistrationProfile,
 } from '../services/api';
 import {
@@ -150,15 +156,25 @@ interface AuthContextValue {
   ) => Promise<void>;
   /** recognise the fingerprint (later visits) and sign in */
   loginWithFingerprint: (options?: { username?: string }) => Promise<void>;
-  /** sign in with the exact username + password chosen at registration */
+  /** sign in with the exact username (or email) + password chosen at registration */
   loginWithPassword: (username: string, password: string) => Promise<void>;
-  /** create the full account without WebAuthn (devices without a reader) */
+  /** create the full account without WebAuthn (username + email + password).
+   *  Biometric sign-in stays OFF until the user enables it from the side menu. */
   registerPasswordAccount: (payload: {
     username: string;
+    email: string;
     country: string;
     german_level: string;
     password: string;
   }) => Promise<void>;
+  /** Opt-in ceremony: attach a passkey to the CURRENTLY signed-in account
+   *  (side menu → تفعيل الدخول بالبصمة). Never creates a new account. */
+  enableBiometricForCurrentUser: (deviceName?: string) => Promise<void>;
+  /** has THIS device completed the biometric opt-in (gates the login-screen
+   *  fingerprint button) */
+  biometricEnabledFlag: BiometricEnabledFlag | null;
+  /** clear the local opt-in flag (sign-out / account deletion) */
+  forgetBiometricFlag: () => void;
   /** finish the onboarding wizard: username, country, German level, avatar */
   completeOnboarding: (payload: OnboardingPayload) => Promise<void>;
   /** update permitted profile fields (username is immutable) */
@@ -192,6 +208,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   });
   const [hasLocalHint, setHasLocalHint] = useState(false);
+  /** device-level biometric opt-in flag (side menu → تفعيل الدخول بالبصمة);
+   *  gates the login-screen fingerprint button per the owner's flow */
+  const [biometricFlag, setBiometricFlag] = useState<BiometricEnabledFlag | null>(null);
   const [capabilities, setCapabilities] = useState<AccountCapabilities | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   /** true only when a Google redirect delivered a token in THIS page load —
@@ -202,6 +221,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     setHasLocalHint(readLocalHint());
+    setBiometricFlag(getBiometricEnabledFlag());
 
     // Capabilities gate the UI (Google button, account features)
     void fetchAccountCapabilities()
@@ -323,7 +343,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const registerPasswordAccount = useCallback(
-    async (payload: { username: string; country: string; german_level: string; password: string }) => {
+    async (payload: {
+      username: string;
+      email: string;
+      country: string;
+      german_level: string;
+      password: string;
+    }) => {
       const result = await registerPasswordAccountApi(payload);
       storeAuthToken(result.token);
       try {
@@ -332,6 +358,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Ignore quota errors
       }
       setHasLocalHint(true);
+      // Per the owner's flow, registration never enables biometrics — the
+      // user opts in later from the side menu, so a first-time visitor can
+      // never enter through the fingerprint button alone.
+      clearBiometricEnabledFlag();
+      setBiometricFlag(null);
       setSession({
         userId: result.userId,
         displayName: result.displayName,
@@ -341,6 +372,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     []
   );
+
+  const enableBiometricForCurrentUser = useCallback(
+    async (deviceName?: string) => {
+      if (!session) throw new Error('سجّل الدخول أولاً لتفعيل الدخول بالبصمة.');
+      const { enrollKey, options } = await startBiometricEnrollment();
+      let attResp: Awaited<ReturnType<typeof startRegistration>>;
+      try {
+        attResp = await withCeremonyTimeout(startRegistration({ optionsJSON: options }));
+      } catch (err) {
+        throw new BiometricCeremonyError(ceremonyFailReason(err));
+      }
+      const result = await finishBiometricEnrollment(
+        enrollKey,
+        attResp as Parameters<typeof finishBiometricEnrollment>[1],
+        deviceName || 'القائمة الجانبية'
+      );
+      if (result.enabled) {
+        const flag: BiometricEnabledFlag = {
+          userId: session.userId,
+          username: session.username,
+          at: Date.now(),
+        };
+        setBiometricEnabledFlag(flag);
+        setBiometricFlag(flag);
+      }
+    },
+    [session]
+  );
+
+  const forgetBiometricFlag = useCallback(() => {
+    clearBiometricEnabledFlag();
+    setBiometricFlag(null);
+  }, []);
 
   const completeOnboarding = useCallback(
     async (payload: OnboardingPayload) => {
@@ -411,7 +475,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     clearAuthToken();
     setSession(null);
   }, []);
-
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
@@ -426,6 +489,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loginWithFingerprint,
       loginWithPassword,
       registerPasswordAccount,
+      enableBiometricForCurrentUser,
+      biometricEnabledFlag: biometricFlag,
+      forgetBiometricFlag,
       completeOnboarding,
       updateProfile,
       refreshSession,
@@ -444,6 +510,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loginWithFingerprint,
       loginWithPassword,
       registerPasswordAccount,
+      enableBiometricForCurrentUser,
+      biometricFlag,
+      forgetBiometricFlag,
       completeOnboarding,
       updateProfile,
       refreshSession,

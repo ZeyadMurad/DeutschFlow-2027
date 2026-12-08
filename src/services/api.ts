@@ -1338,6 +1338,117 @@ export async function finishBiometricLogin(
 }
 
 // ---------------------------------------------------------------------------
+// Biometric opt-in for existing signed-in accounts (side-menu toggle)
+// ---------------------------------------------------------------------------
+
+const BIOMETRIC_ENABLED_KEY = 'df_biometric_enabled_v1';
+
+export interface BiometricEnabledFlag {
+  userId: string;
+  username?: string;
+  at: number;
+}
+
+export function getBiometricEnabledFlag(): BiometricEnabledFlag | null {
+  try {
+    const raw = localStorage.getItem(BIOMETRIC_ENABLED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BiometricEnabledFlag;
+    return parsed && parsed.userId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setBiometricEnabledFlag(flag: BiometricEnabledFlag): void {
+  try {
+    localStorage.setItem(BIOMETRIC_ENABLED_KEY, JSON.stringify(flag));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function clearBiometricEnabledFlag(): void {
+  try {
+    localStorage.removeItem(BIOMETRIC_ENABLED_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+/** Begin the opt-in ceremony for the CURRENTLY signed-in account. */
+export async function startBiometricEnrollment(): Promise<{
+  enrollKey: string;
+  options: PublicKeyCredentialCreationOptionsJSON;
+  existingCredentials: number;
+}> {
+  const token = getStoredAuthToken();
+  const res = await fetch('/api/auth/webauthn/enroll/start', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({}),
+  });
+  const data = await parseJsonSafely<{
+    ok?: boolean;
+    enrollKey?: string;
+    options?: PublicKeyCredentialCreationOptionsJSON;
+    existingCredentials?: number;
+    error?: string;
+    code?: string;
+  }>(res);
+  if (!res.ok || !data.options || !data.enrollKey) {
+    throw new BiometricApiError(
+      data.error || 'تعذر بدء تفعيل البصمة',
+      res.status,
+      biometricErrorCode(res.status, data.code)
+    );
+  }
+  return {
+    enrollKey: data.enrollKey,
+    options: data.options,
+    existingCredentials: data.existingCredentials || 0,
+  };
+}
+
+/** Complete the opt-in ceremony; the passkey is attached to the signed-in
+ *  account (never creates a new one). */
+export async function finishBiometricEnrollment(
+  enrollKey: string,
+  credential: RegistrationResponseJSON,
+  deviceName: string
+): Promise<{ enabled: boolean; credentials: number }> {
+  const token = getStoredAuthToken();
+  const res = await fetch('/api/auth/webauthn/enroll/finish', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ enrollKey, credential, deviceName }),
+  });
+  const data = await parseJsonSafely<{
+    ok?: boolean;
+    enabled?: boolean;
+    credentials?: number;
+    error?: string;
+    code?: string;
+  }>(res);
+  if (!res.ok || !data.ok) {
+    throw new BiometricApiError(
+      data.error || 'فشل تفعيل البصمة',
+      res.status,
+      biometricErrorCode(res.status, data.code)
+    );
+  }
+  return { enabled: data.enabled === true, credentials: data.credentials || 0 };
+}
+
+// ---------------------------------------------------------------------------
 // Username + password gateway (complements the passkey flow)
 // ---------------------------------------------------------------------------
 
@@ -1368,13 +1479,14 @@ export async function loginWithPassword(username: string, password: string): Pro
 
 export interface PasswordRegistrationPayload {
   username: string;
+  email: string;
   country: string;
   german_level: string;
   password: string;
 }
 
-/** Create the full account WITHOUT a WebAuthn ceremony — for devices without
- *  a fingerprint reader. */
+/** Create the full account (username + email + password) WITHOUT a WebAuthn
+ *  ceremony. Biometric sign-in is enabled later from the side menu. */
 export async function registerPasswordAccount(payload: PasswordRegistrationPayload): Promise<PasswordAuthResult> {
   const res = await fetch('/api/auth/password/register', {
     method: 'POST',

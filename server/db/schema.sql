@@ -51,9 +51,14 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now()
 );
--- Existing deployments: the CREATE TABLE above is a no-op, so the column is
+-- Existing deployments: the CREATE TABLE above is a no-op, so the columns are
 -- added idempotently here.
 ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS password_hash text;
+-- Email address (owner request: registration collects an email; sign-in works
+-- with username OR email). Nullable for legacy accounts; unique when present.
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS email text;
+CREATE UNIQUE INDEX IF NOT EXISTS user_profiles_email_unique
+  ON user_profiles (lower(email)) WHERE email IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- 2) External identities (passkey / google) linked to the canonical user

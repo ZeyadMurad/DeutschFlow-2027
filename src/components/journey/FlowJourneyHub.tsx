@@ -65,6 +65,12 @@ export const FlowJourneyHub: React.FC<FlowJourneyHubProps> = ({
   } = useUserData();
 
   const [tab, setTab] = useState<JourneyTab>(initialTab);
+  // Re-entering from the side drawer with a specific destination (رحلتي /
+  // مسار CEFR / التقرير الأسبوعي) must land on that tab even while the hub
+  // stays mounted.
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [copiedSync, setCopiedSync] = useState(false);
   const [syncInput, setSyncInput] = useState('');
   const [syncError, setSyncError] = useState('');

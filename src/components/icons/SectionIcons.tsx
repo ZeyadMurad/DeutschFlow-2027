@@ -795,5 +795,20 @@ export function renderSectionSvgIcon(id: Exclude<AppSectionId, 'home'>, classNam
       return <NotificationsSvgIcon className={className} />;
     case 'settings':
       return <SettingsSvgIcon className={className} />;
+    case 'help':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9.6 9.2a2.6 2.6 0 0 1 5 .9c0 1.7-2.6 2.2-2.6 3.6" strokeLinecap="round" />
+          <circle cx="12" cy="17" r="0.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'suggestions':
+      return (
+        <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.4c-.5.4-1.3 0-1.3-.7V6.5Z" strokeLinejoin="round" />
+          <path d="M8 9h8M8 12.5h5" strokeLinecap="round" />
+        </svg>
+      );
   }
 }

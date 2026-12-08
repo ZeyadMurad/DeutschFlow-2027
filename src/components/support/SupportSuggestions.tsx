@@ -82,9 +82,6 @@ export function SupportSuggestions() {
           <MessageSquarePlus className="w-[18px] h-[18px] text-[#E8C35A]" />
           <h3 className="text-[13px] font-bold text-[#093D38] dark:text-white">أرسل اقتراحاً إلى مالك المنصة</h3>
         </div>
-        <p className="text-[11.5px] text-[#52615D] dark:text-[#A9C9C3] leading-relaxed">
-          يصل اقتراحك سرّياً ومباشرة إلى صندوق مالك المنصة (zeadmorud2030@gmail.com) — وستصلك الإجابة هنا في نفس المحادثة، ولا يرى أحداً غيركما هذا الحوار.
-        </p>
         <div className="flex flex-wrap gap-1.5">
           {CATEGORIES.map((c) => (
             <button

@@ -1,19 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BadgeCheck, Check, Fingerprint, Globe, GraduationCap, Loader2, Lock, UserRound, X } from 'lucide-react';
+import { Check, Fingerprint, Globe, GraduationCap, Loader2, Lock, Mail, ShieldCheck, UserRound, X } from 'lucide-react';
 import { BiometricCeremonyError, useAuth } from '../../context/AuthContext';
 import { BiometricApiError } from '../../services/api';
 import { checkUsernameAvailable } from '../../services/accountApi';
 import type { CEFRLevel, UILanguage } from '../../types/media';
-import { FingerprintScanOverlay, failureText, type ScanFailure } from './FingerprintScanOverlay';
 
 const TEXT = {
   ar: {
     loginTitle: 'تسجيل الدخول',
-    loginSub: 'أدخل اسم المستخدم وكلمة المرور المسجَّلين عند إنشاء الحساب',
+    loginSub: 'اسم المستخدم أو البريد الإلكتروني مع كلمة المرور',
     regTitle: 'إنشاء حساب جديد',
-    regSub: 'دقيقة واحدة — وحسابك محفوظ للأبد على كل أجهزتك',
+    regSub: 'دقيقة واحدة — حساب حقيقي محفوظ للأبد على كل أجهزتك',
+    identifier: 'اسم المستخدم أو البريد الإلكتروني',
+    identifierPlaceholder: 'username أو email@example.com',
     username: 'اسم المستخدم',
     usernameHint: '3–32 حرفاً إنجليزياً صغيراً أو أرقاماً أو _ أو .',
+    email: 'البريد الإلكتروني',
+    emailHint: 'يُستخدم للدخول أيضاً — لا يظهر أبداً لأي مستخدم آخر',
     password: 'كلمة المرور',
     passwordHint: '8 أحرف/أرقام على الأقل — تُشفَّر ولا تُخزَّن كنص أبداً',
     country: 'اختر دولتك',
@@ -22,12 +25,13 @@ const TEXT = {
     levelPlaceholder: '— اختر المستوى —',
     levelHint: 'A0 مبتدئ تماماً → C2 متقدم',
     loginBtn: 'تسجيل الدخول',
-    createBtnBiometric: 'تسجيل البصمة وإنشاء الحساب',
     createBtnPlain: 'إنشاء الحساب والانتقال لعالم الألمانية',
-    fingerprintStep: 'الخطوة الأخيرة: بصمة يدك',
-    fingerprintHint: 'اضغط الزر وأكمل طلب البصمة من جهازك — عند ظهور ✓ يكون حسابك قد أُنشئ.',
-    fingerprintDone: 'تم التعرف على البصمة وإنشاء حسابك',
     quickFp: 'أو الدخول السريع بالبصمة',
+    fpNotEnabled: 'لم يتم تفعيل خيار الدخول بالبصمة على هذا الجهاز. سجّل حسابك أولاً ثم فعّل الخيار من القائمة الجانبية ☰ (تفعيل الدخول بالبصمة).',
+    fpNoAccount: 'هذا الحساب غير مسجل على المنصة — أنشئ حساباً حقيقياً أولاً ثم فعّل البصمة من القائمة الجانبية ☰.',
+    fpUnknown: 'لم يتعرّف الخادم على هذه البصمة. تأكد أنك فعّلت الدخول بالبصمة لهذا الحساب من القائمة الجانبية ☰.',
+    fpGeneric: 'تعذر التعرف على البصمة. أعد المحاولة.',
+    createAccountCta: 'إنشاء حساب الآن',
     working: 'جارٍ التحقق…',
     checking: 'جارٍ التحقق…',
     available: 'الاسم متاح ✓',
@@ -37,20 +41,24 @@ const TEXT = {
     registerNow: 'سجّل الآن',
     alreadyMember: 'عضو بالفعل؟',
     signInNow: 'تسجيل الدخول',
-    errUsername: 'اسم المستخدم خطأ. يرجى التأكد من اسم المستخدم.',
+    errIdentifier: 'أدخل اسم المستخدم أو البريد الإلكتروني وكلمة المرور.',
+    errUsername: 'اسم المستخدم أو البريد الإلكتروني غير صحيح — أو أن الحساب غير مسجل على المنصة.',
     errPassword: 'كلمة المرور خطأ. يرجى التأكد من كلمة المرور.',
     errNoPassword: 'حسابك لا يملك كلمة مرور — استخدم الدخول السريع بالبصمة.',
-    errMissing: 'أدخل اسم المستخدم وكلمة المرور.',
     errPasswordShort: 'كلمة المرور قصيرة — 8 أحرف/أرقام على الأقل.',
-    errNeedFpFields: 'أكمل جميع الحقول قبل تسجيل البصمة.',
+    errEmail: 'أدخل بريداً إلكترونياً صحيحاً.',
   },
   de: {
     loginTitle: 'Anmelden',
-    loginSub: 'Benutzername und Passwort wie bei der Registrierung',
+    loginSub: 'Benutzername oder E-Mail zusammen mit dem Passwort',
     regTitle: 'Konto erstellen',
-    regSub: 'Eine Minute — dein Konto bleibt für immer gespeichert',
+    regSub: 'Eine Minute — echtes Konto, für immer auf jedem Gerät gespeichert',
+    identifier: 'Benutzername oder E-Mail',
+    identifierPlaceholder: 'benutzername oder email@example.com',
     username: 'Benutzername',
     usernameHint: '3–32 Zeichen: Kleinbuchstaben, Zahlen, _ oder .',
+    email: 'E-Mail-Adresse',
+    emailHint: 'Gilt auch als Anmeldung — wird niemals anderen Nutzern gezeigt',
     password: 'Passwort',
     passwordHint: 'Mindestens 8 Zeichen — wird nie im Klartext gespeichert',
     country: 'Land wählen',
@@ -59,12 +67,13 @@ const TEXT = {
     levelPlaceholder: '— Niveau wählen —',
     levelHint: 'A0 Anfänger → C2 Fortgeschritten',
     loginBtn: 'Anmelden',
-    createBtnBiometric: 'Fingerabdruck registrieren & Konto erstellen',
-    createBtnPlain: 'Konto erstellen',
-    fingerprintStep: 'Letzter Schritt: dein Fingerabdruck',
-    fingerprintHint: 'Bestätige die Abfrage deines Geräts — beim ✓ ist dein Konto erstellt.',
-    fingerprintDone: 'Fingerabdruck erkannt, Konto erstellt',
+    createBtnPlain: 'Konto erstellen & die deutsche Welt betreten',
     quickFp: 'oder schneller Login per Fingerabdruck',
+    fpNotEnabled: 'Fingerabdruck-Login ist auf diesem Gerät noch nicht aktiviert. Registriere zuerst dein Konto und aktiviere die Option im Seitenmenü ☰.',
+    fpNoAccount: 'Dieses Konto ist auf der Plattform nicht registriert — erstelle zuerst ein echtes Konto.',
+    fpUnknown: 'Der Server kennt diesen Fingerabdruck nicht. Aktiviere den Fingerabdruck-Login im Seitenmenü ☰.',
+    fpGeneric: 'Fingerabdruck konnte nicht erkannt werden. Bitte erneut versuchen.',
+    createAccountCta: 'Jetzt Konto erstellen',
     working: 'Wird geprüft…',
     checking: 'Prüfe…',
     available: 'Name verfügbar ✓',
@@ -74,20 +83,24 @@ const TEXT = {
     registerNow: 'Jetzt registrieren',
     alreadyMember: 'Bereits Mitglied?',
     signInNow: 'Anmelden',
-    errUsername: 'Benutzername falsch. Bitte überprüfe ihn.',
+    errIdentifier: 'Benutzername/E-Mail und Passwort eingeben.',
+    errUsername: 'Benutzername oder E-Mail falsch — oder das Konto existiert nicht.',
     errPassword: 'Passwort falsch. Bitte überprüfe es.',
     errNoPassword: 'Konto ohne Passwort — nutze den Fingerabdruck-Login.',
-    errMissing: 'Benutzername und Passwort eingeben.',
     errPasswordShort: 'Passwort zu kurz — mindestens 8 Zeichen.',
-    errNeedFpFields: 'Bitte alle Felder ausfüllen.',
+    errEmail: 'Gültige E-Mail-Adresse eingeben.',
   },
   en: {
     loginTitle: 'Sign in',
-    loginSub: 'Enter the username and password you registered with',
+    loginSub: 'Username or email together with your password',
     regTitle: 'Create a new account',
-    regSub: 'One minute — your account is saved forever across devices',
+    regSub: 'One minute — a real account saved forever across devices',
+    identifier: 'Username or email',
+    identifierPlaceholder: 'username or email@example.com',
     username: 'Username',
     usernameHint: '3–32 chars: lowercase letters, numbers, _ or .',
+    email: 'Email address',
+    emailHint: 'Also used for sign-in — never shown to other users',
     password: 'Password',
     passwordHint: 'At least 8 characters — hashed, never stored as text',
     country: 'Choose your country',
@@ -96,12 +109,13 @@ const TEXT = {
     levelPlaceholder: '— choose a level —',
     levelHint: 'A0 beginner → C2 advanced',
     loginBtn: 'Sign in',
-    createBtnBiometric: 'Register fingerprint & create account',
     createBtnPlain: 'Create account & enter the German world',
-    fingerprintStep: 'Last step: your fingerprint',
-    fingerprintHint: 'Tap and approve your device prompt — when ✓ appears, your account is created.',
-    fingerprintDone: 'Fingerprint recognised, account created',
     quickFp: 'or fast fingerprint sign-in',
+    fpNotEnabled: 'Fingerprint sign-in is not enabled on this device yet. Register your account first, then enable it from the side menu ☰ (Enable fingerprint sign-in).',
+    fpNoAccount: 'This account is not registered on the platform — create a real account first.',
+    fpUnknown: 'The server does not recognise this fingerprint. Enable fingerprint sign-in for your account from the side menu ☰.',
+    fpGeneric: 'Could not recognise the fingerprint. Please try again.',
+    createAccountCta: 'Create an account now',
     working: 'Verifying…',
     checking: 'Checking…',
     available: 'Username available ✓',
@@ -111,17 +125,18 @@ const TEXT = {
     registerNow: 'Register now',
     alreadyMember: 'Already a member?',
     signInNow: 'Sign in',
-    errUsername: 'Username incorrect. Please check your username.',
+    errIdentifier: 'Enter your username/email and password.',
+    errUsername: 'Username or email incorrect — or the account is not registered.',
     errPassword: 'Password incorrect. Please check your password.',
     errNoPassword: 'Account has no password — use fast fingerprint sign-in.',
-    errMissing: 'Enter your username and password.',
     errPasswordShort: 'Password too short — at least 8 characters.',
-    errNeedFpFields: 'Please complete all fields first.',
+    errEmail: 'Enter a valid email address.',
   },
 } as const;
 
 const LEVELS = ['A0', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'] as CEFRLevel[];
 const USERNAME_RE = /^[a-z0-9_.]{3,32}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 
 export type PopupView = 'login' | 'register';
 
@@ -131,7 +146,6 @@ interface AuthPopupModalProps {
   initialView: PopupView;
   onClose: () => void;
   onAuthenticated: () => void;
-  onQuickFingerprint: () => void;
 }
 
 export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
@@ -140,11 +154,10 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   initialView,
   onClose,
   onAuthenticated,
-  onQuickFingerprint,
 }) => {
   const t = TEXT[lang];
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
-  const { capabilities, biometricSupported, registerFingerprint, loginWithPassword, registerPasswordAccount } = useAuth();
+  const { capabilities, biometricSupported, biometricEnabledFlag, loginWithFingerprint, loginWithPassword, registerPasswordAccount } = useAuth();
 
   const [view, setView] = useState<PopupView>(initialView);
   useEffect(() => {
@@ -152,25 +165,21 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   }, [open, initialView]);
 
   // login view state
-  const [liUsername, setLiUsername] = useState('');
+  const [liIdentifier, setLiIdentifier] = useState('');
   const [liPassword, setLiPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginCtaRegister, setLoginCtaRegister] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
 
-  // register view state
+  // register view state (username + email + country + level + password — NO fingerprint)
   const [regUsername, setRegUsername] = useState('');
   const [nameState, setNameState] = useState<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  const [regEmail, setRegEmail] = useState('');
   const [regCountry, setRegCountry] = useState('');
   const [regLevel, setRegLevel] = useState<CEFRLevel | ''>('');
   const [regPassword, setRegPassword] = useState('');
   const [regError, setRegError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
-  const [fpVerified, setFpVerified] = useState(false);
-
-  // ceremony overlay (register fingerprint)
-  const [scan, setScan] = useState<{ phase: 'scanning' | 'success' | 'error'; burstKey: number } | null>(null);
-  const [closedFailure, setClosedFailure] = useState<ScanFailure | null>(null);
-  const attemptRef = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ESC closes the popup
@@ -203,40 +212,35 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
     };
   }, [regUsername, regUsernameValid, view]);
 
+  const regEmailValid = useMemo(() => EMAIL_RE.test(regEmail.trim()), [regEmail]);
   const passwordOk = regPassword.length >= 8;
-  const registerReady = regUsernameValid && nameState === 'available' && Boolean(regCountry) && Boolean(regLevel) && passwordOk;
+  const registerReady =
+    regUsernameValid && nameState === 'available' && regEmailValid && Boolean(regCountry) && Boolean(regLevel) && passwordOk;
 
   const countries = capabilities?.countries || [];
 
-  const describeRegisterFailure = useCallback(
-    (err: unknown): ScanFailure => {
-      if (err instanceof BiometricCeremonyError) return { kind: err.reason };
-      if (err instanceof BiometricApiError) {
-        if (err.code === 'CHALLENGE_EXPIRED') return { kind: 'expired' };
-        if (err.code === 'RATE_LIMITED') return { kind: 'rateLimited' };
-        return { kind: 'server', message: lang === 'ar' ? err.message : undefined };
-      }
-      return { kind: 'server' };
-    },
-    [lang]
-  );
-
   const handleLogin = useCallback(async () => {
-    if (!liUsername.trim() || !liPassword) {
-      setLoginError(t.errMissing);
+    if (!liIdentifier.trim() || !liPassword) {
+      setLoginError(t.errIdentifier);
+      setLoginCtaRegister(false);
       return;
     }
     setLoginBusy(true);
     setLoginError(null);
+    setLoginCtaRegister(false);
     try {
-      await loginWithPassword(liUsername.trim().toLowerCase(), liPassword);
+      await loginWithPassword(liIdentifier.trim().toLowerCase(), liPassword);
       onAuthenticated();
     } catch (err) {
       if (err instanceof BiometricApiError) {
-        if (err.code === 'USERNAME_NOT_FOUND') setLoginError(t.errUsername);
-        else if (err.code === 'WRONG_PASSWORD') setLoginError(t.errPassword);
+        if (err.code === 'USERNAME_NOT_FOUND') {
+          // Owner flow: an unknown identifier means the account simply is not
+          // registered — point the visitor straight at registration.
+          setLoginError(t.errUsername);
+          setLoginCtaRegister(true);
+        } else if (err.code === 'WRONG_PASSWORD') setLoginError(t.errPassword);
         else if (err.code === 'NO_PASSWORD_SET') setLoginError(t.errNoPassword);
-        else if (err.code === 'MISSING_FIELDS') setLoginError(t.errMissing);
+        else if (err.code === 'MISSING_FIELDS') setLoginError(t.errIdentifier);
         else setLoginError(err.message);
       } else {
         setLoginError(err instanceof Error ? err.message : t.errPassword);
@@ -244,57 +248,86 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
     } finally {
       setLoginBusy(false);
     }
-  }, [liUsername, liPassword, loginWithPassword, onAuthenticated, t]);
+  }, [liIdentifier, liPassword, loginWithPassword, onAuthenticated, t]);
 
   const handleRegister = useCallback(async () => {
     if (!registerReady || !regLevel) return;
+    if (!regEmailValid) {
+      setRegError(t.errEmail);
+      return;
+    }
     setRegBusy(true);
     setRegError(null);
     try {
-      const profile = { username: regUsername, country: regCountry, german_level: regLevel };
-      if (biometricSupported) {
-        // Passkey ceremony + account creation + password, one action.
-        const attempt = ++attemptRef.current;
-        setScan({ phase: 'scanning', burstKey: 0 });
-        try {
-          await registerFingerprint(regUsername, lang === 'ar' ? 'تسجيل من النافذة المنبثقة' : 'Popup registration', profile, regPassword);
-          if (attemptRef.current !== attempt) return;
-          setFpVerified(true);
-          setScan({ phase: 'success', burstKey: Date.now() });
-          await new Promise((r) => setTimeout(r, 1300));
-          if (attemptRef.current !== attempt) return;
-          setScan(null);
-          onAuthenticated();
-        } catch (err) {
-          if (attemptRef.current !== attempt) return;
-          setScan({ phase: 'error', burstKey: 0 });
-          setClosedFailure(describeRegisterFailure(err));
-          setRegBusy(false);
-        }
-      } else {
-        // No fingerprint reader: password-only account still works everywhere.
-        await registerPasswordAccount({ ...profile, password: regPassword });
-        onAuthenticated();
-      }
+      await registerPasswordAccount({
+        username: regUsername,
+        email: regEmail.trim().toLowerCase(),
+        country: regCountry,
+        german_level: regLevel,
+        password: regPassword,
+      });
+      onAuthenticated();
     } catch (err) {
-      setRegError(err instanceof BiometricApiError ? err.message : err instanceof Error ? err.message : t.errNeedFpFields);
+      setRegError(err instanceof BiometricApiError ? err.message : err instanceof Error ? err.message : t.errEmail);
       setRegBusy(false);
     }
-    // regBusy stays true while the success overlay runs — it flips false in
-    // the error path and reset on close/authenticated.
-  }, [registerReady, regLevel, regUsername, regCountry, regPassword, biometricSupported, registerFingerprint, registerPasswordAccount, onAuthenticated, lang, t, describeRegisterFailure]);
+  }, [registerReady, regLevel, regUsername, regEmail, regEmailValid, regCountry, regPassword, registerPasswordAccount, onAuthenticated, t]);
+
+  // Quick fingerprint — gated by the side-menu opt-in flag (owner flow):
+  // no opt-in on this device → explicit notice; opt-in present → ceremony.
+  const [fpNotice, setFpNotice] = useState<string | null>(null);
+  const [fpCtaRegister, setFpCtaRegister] = useState(false);
+  const [fpBusy, setFpBusy] = useState(false);
+  const attemptRef = useRef(0);
+
+  const handleQuickFingerprint = useCallback(async () => {
+    setFpNotice(null);
+    setFpCtaRegister(false);
+    if (!biometricSupported) {
+      setFpNotice(t.fpGeneric);
+      return;
+    }
+    if (!biometricEnabledFlag) {
+      // First-time visitor OR opt-in never done: biometrics can never be the
+      // way in — registration comes first, then the side-menu toggle.
+      setFpNotice(t.fpNotEnabled);
+      return;
+    }
+    const attempt = ++attemptRef.current;
+    setFpBusy(true);
+    try {
+      await loginWithFingerprint();
+      if (attemptRef.current !== attempt) return;
+      onAuthenticated();
+    } catch (err) {
+      if (attemptRef.current !== attempt) return;
+      if (err instanceof BiometricApiError) {
+        if (err.code === 'USERNAME_NOT_FOUND' || err.code === 'NOT_ENROLLED' || err.code === 'UNKNOWN_CREDENTIAL') {
+          setFpNotice(t.fpNoAccount);
+          setFpCtaRegister(true);
+        } else {
+          setFpNotice(err.message || t.fpUnknown);
+        }
+      } else if (err instanceof BiometricCeremonyError) {
+        setFpNotice(err.reason === 'unavailable' ? t.fpGeneric : t.fpUnknown);
+      } else {
+        setFpNotice(t.fpGeneric);
+      }
+    } finally {
+      if (attemptRef.current === attempt) setFpBusy(false);
+    }
+  }, [biometricSupported, biometricEnabledFlag, loginWithFingerprint, onAuthenticated, t]);
 
   const handleClose = useCallback(() => {
     attemptRef.current += 1;
-    setScan(null);
     setLoginBusy(false);
     setRegBusy(false);
+    setFpBusy(false);
     onClose();
   }, [onClose]);
 
   if (!open) return null;
 
-  const overlayFailure = scan === null && closedFailure ? failureText(closedFailure, lang) : null;
   const field =
     'mt-1.5 w-full rounded-xl border-2 border-[#0D4A42]/15 dark:border-white/15 bg-white dark:bg-[#03201D] px-3.5 py-2.5 text-sm font-semibold text-[#093D38] dark:text-white focus:border-[#E8C35A] focus:outline-none';
 
@@ -308,22 +341,6 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
       role="dialog"
       aria-modal="true"
     >
-      <FingerprintScanOverlay
-        open={scan !== null}
-        phase={scan?.phase ?? 'scanning'}
-        lang={lang}
-        burstKey={scan?.burstKey ?? 0}
-        failure={closedFailure}
-        failureCount={closedFailure ? 1 : 0}
-        onRetry={() => void handleRegister()}
-        onReenroll={() => void handleRegister()}
-        onClose={() => {
-          attemptRef.current += 1;
-          setScan(null);
-          setRegBusy(false);
-        }}
-      />
-
       <div className="df-card w-full max-w-md rounded-3xl border border-[#0D4A42]/20 dark:border-[#3EF2DF]/30 bg-white dark:bg-[#05201D] shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between px-5 pt-4 pb-1">
           <div className="min-w-0">
@@ -349,18 +366,21 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
             <>
               <label className="block">
                 <span className="text-xs font-bold text-[#093D38] dark:text-white flex items-center gap-1.5">
-                  <UserRound className="w-3.5 h-3.5 text-[#E8C35A]" /> {t.username}
+                  <UserRound className="w-3.5 h-3.5 text-[#E8C35A]" /> {t.identifier}
                 </span>
                 <input
                   type="text"
-                  value={liUsername}
+                  value={liIdentifier}
                   onChange={(e) => {
-                    setLiUsername(e.target.value.trim().toLowerCase());
+                    setLiIdentifier(e.target.value.trim().toLowerCase());
                     setLoginError(null);
+                    setLoginCtaRegister(false);
                   }}
                   autoComplete="username"
+                  inputMode="email"
                   spellCheck={false}
                   dir="ltr"
+                  placeholder={t.identifierPlaceholder}
                   className={field}
                 />
               </label>
@@ -400,14 +420,49 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 {loginBusy ? t.working : t.loginBtn}
               </button>
 
-              {biometricSupported && (
+              {loginCtaRegister && (
                 <button
                   type="button"
-                  onClick={onQuickFingerprint}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#3EF2DF]/35 dark:border-[#3EF2DF]/30 bg-[#0E4F47]/8 dark:bg-white/5 px-4 py-2.5 text-xs font-bold text-[#0E4F47] dark:text-[#7FF9EB] hover:border-[#E8C35A] transition-colors cursor-pointer"
+                  onClick={() => {
+                    setView('register');
+                    setLoginError(null);
+                    setLoginCtaRegister(false);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#E8C35A]/55 bg-[#FFF9E8]/80 dark:bg-[#3A2E05]/40 px-4 py-2.5 text-xs font-extrabold text-[#B8821D] dark:text-[#E8C35A] hover:border-[#C8962E] transition-colors cursor-pointer"
                 >
-                  <Fingerprint className="w-4 h-4" /> {t.quickFp}
+                  <UserRound className="w-4 h-4" /> {t.createAccountCta}
                 </button>
+              )}
+
+              {biometricSupported && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickFingerprint()}
+                    disabled={fpBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border-2 border-[#3EF2DF]/35 dark:border-[#3EF2DF]/30 bg-[#0E4F47]/8 dark:bg-white/5 px-4 py-2.5 text-xs font-bold text-[#0E4F47] dark:text-[#7FF9EB] hover:border-[#E8C35A] transition-colors cursor-pointer disabled:opacity-55"
+                  >
+                    <Fingerprint className={`w-4 h-4 ${fpBusy ? 'animate-pulse' : ''}`} /> {fpBusy ? t.working : t.quickFp}
+                  </button>
+                  {fpNotice && (
+                    <div role="alert" className="rounded-lg px-3 py-2.5 leading-relaxed bg-[#FFF9E8]/90 dark:bg-[#3A2E05]/45 border border-[#C8962E]/35">
+                      <p className="text-xs font-semibold text-[#6E4F12] dark:text-[#FBE8A6]">{fpNotice}</p>
+                      {fpCtaRegister && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setView('register');
+                            setFpNotice(null);
+                            setFpCtaRegister(false);
+                          }}
+                          className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#093D38] dark:bg-[#E8C35A] px-3 py-1.5 text-[11px] font-bold text-white dark:text-[#041B18] cursor-pointer"
+                        >
+                          <UserRound className="w-3.5 h-3.5" /> {t.createAccountCta}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               <p className="text-xs text-[#52615D] dark:text-[#A4C8C1] text-center pt-1">
@@ -453,6 +508,26 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
               {nameState === 'taken' && <p className="-mt-2 text-[11px] font-bold text-[#B3261E] dark:text-[#FFB4AB]">{t.taken}</p>}
               {nameState === 'invalid' && <p className="-mt-2 text-[11px] font-bold text-[#B3261E] dark:text-[#FFB4AB]">{t.invalid}</p>}
               <p className="-mt-2.5 text-[10px] text-[#52615D]/80 dark:text-[#A4C8C1]/75">{t.usernameHint}</p>
+
+              <label className="block">
+                <span className="text-xs font-bold text-[#093D38] dark:text-white flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-[#E8C35A]" /> {t.email}
+                </span>
+                <input
+                  type="email"
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value.trim().toLowerCase())}
+                  autoComplete="email"
+                  required
+                  dir="ltr"
+                  inputMode="email"
+                  placeholder="email@example.com"
+                  className={field}
+                />
+                <span className="flex items-center gap-1 mt-1 text-[10px] text-[#52615D]/80 dark:text-[#A4C8C1]/75">
+                  <ShieldCheck className="w-3 h-3 shrink-0" /> {t.emailHint}
+                </span>
+              </label>
 
               <label className="block">
                 <span className="text-xs font-bold text-[#093D38] dark:text-white flex items-center gap-1.5">
@@ -510,20 +585,6 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 <span className="block mt-1 text-[10px] text-[#52615D]/80 dark:text-[#A4C8C1]/75">{t.passwordHint}</span>
               </label>
 
-              {biometricSupported && (
-                <div className="rounded-2xl border-2 border-dashed border-[#0D4A42]/22 dark:border-[#3EF2DF]/28 p-3.5">
-                  <p className="text-xs font-bold text-[#093D38] dark:text-white flex items-center gap-1.5">
-                    <Fingerprint className="w-4 h-4 text-[#E8C35A]" /> {t.fingerprintStep}
-                    {fpVerified && (
-                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
-                        <BadgeCheck className="w-4 h-4" /> {t.fingerprintDone}
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-[11px] text-[#52615D] dark:text-[#A4C8C1] leading-relaxed mt-1">{t.fingerprintHint}</p>
-                </div>
-              )}
-
               {regError && (
                 <div role="alert" className="text-xs text-[#B3261E] dark:text-[#FFB4AB] bg-[#B3261E]/8 rounded-lg px-3 py-2 leading-relaxed">
                   {regError}
@@ -536,9 +597,17 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 disabled={!registerReady || regBusy}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-l from-[#0E4F47] to-[#0B3D37] text-[#E8C35A] px-4 py-3 text-sm font-extrabold disabled:opacity-45 hover:shadow-lg transition-all cursor-pointer active:scale-[0.99]"
               >
-                {regBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
-                {regBusy ? t.working : biometricSupported ? t.createBtnBiometric : t.createBtnPlain}
+                {regBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                {regBusy ? t.working : t.createBtnPlain}
               </button>
+
+              <p className="text-[10px] text-[#52615D]/75 dark:text-[#A4C8C1]/70 text-center leading-relaxed">
+                {lang === 'ar'
+                  ? 'بعد إنشاء الحساب يمكنك تفعيل الدخول بالبصمة من القائمة الجانبية ☰.'
+                  : lang === 'de'
+                  ? 'Nach der Registrierung aktivierst du den Fingerabdruck-Login im Seitenmenü ☰.'
+                  : 'After creating your account, enable fingerprint sign-in from the side menu ☰.'}
+              </p>
 
               <p className="text-xs text-[#52615D] dark:text-[#A4C8C1] text-center pt-1">
                 {t.alreadyMember}{' '}
@@ -554,12 +623,6 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                 </button>
               </p>
             </>
-          )}
-
-          {overlayFailure && (
-            <div role="alert" className="text-xs text-[#B3261E] dark:text-[#FFB4AB] bg-[#B3261E]/8 rounded-lg px-3 py-2 leading-relaxed">
-              <span className="font-semibold">{overlayFailure.title}.</span> {overlayFailure.sub}
-            </div>
           )}
         </div>
       </div>
