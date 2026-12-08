@@ -190,11 +190,16 @@ export const PartnerDiscovery: React.FC<{
             <div key={p.userId} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
               {/* Circular avatar portrait — real account artwork (owner request) */}
               <div className="relative">
+                {/* Initials sit BEHIND the image: opaque avatars cover them,
+                    accounts without artwork show a branded letter disc. */}
+                <span className="absolute inset-0 rounded-full bg-gradient-to-br from-[#0D4A42] to-[#041B18] flex items-center justify-center text-lg font-extrabold text-[#F3CF68]">
+                  {(p.displayName || p.username || '?').trim().charAt(0).toUpperCase()}
+                </span>
                 <img
                   src={avatarUrl(p.username)}
                   alt={p.displayName}
                   loading="lazy"
-                  className="w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70 bg-[#0D4A42]/10"
+                  className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"
                 />
                 {p.liveNow ? (
                   <span className="absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#0D4A42] border-2 border-[#F7F3EA] dark:border-[#041B18] flex items-center justify-center">
@@ -305,12 +310,17 @@ export const FriendsTab: React.FC<{
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {friends.map((f) => (
             <div key={f.username} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
-              <img
-                src={avatarUrl(f.username)}
-                alt={f.displayName}
-                loading="lazy"
-                className="w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70 bg-[#0D4A42]/10"
-              />
+              <span className="relative inline-flex">
+                <span className="absolute inset-0 rounded-full bg-gradient-to-br from-[#0D4A42] to-[#041B18] flex items-center justify-center text-lg font-extrabold text-[#F3CF68]">
+                  {(f.displayName || f.username || '?').trim().charAt(0).toUpperCase()}
+                </span>
+                <img
+                  src={avatarUrl(f.username)}
+                  alt={f.displayName}
+                  loading="lazy"
+                  className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"
+                />
+              </span>
               <h3 className="mt-2.5 text-sm font-bold text-[#093D38] dark:text-white truncate max-w-full">{f.displayName}</h3>
               <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">{f.level || '—'} · 🔥 {f.streak} · {f.weekXp} {t.xp}</p>
               <button type="button" onClick={() => f.userId && void invite(f.userId)} disabled={invited[f.username] || !f.userId}
