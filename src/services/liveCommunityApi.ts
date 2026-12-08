@@ -55,6 +55,8 @@ export interface PartnerCandidate {
   streak: number;
   isFriend: boolean;
   liveNow: boolean;
+  /** Profile updated_at epoch — changes whenever avatar/name/level change. */
+  avatarV: number;
 }
 
 export interface PartnerInvitation {

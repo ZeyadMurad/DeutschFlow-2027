@@ -16,7 +16,7 @@ import {
   type PartnerInvitation,
 } from '../../services/liveCommunityApi';
 import { fetchFriends } from '../../services/phase3Api';
-import { avatarUrl } from '../../services/accountApi';
+import { usernameAvatarUrl } from '../../services/accountApi';
 import type { UILanguage } from '../../types/media';
 
 const T = {
@@ -196,7 +196,7 @@ export const PartnerDiscovery: React.FC<{
                   {(p.displayName || p.username || '?').trim().charAt(0).toUpperCase()}
                 </span>
                 <img
-                  src={avatarUrl(p.username)}
+                  src={usernameAvatarUrl(p.username, p.avatarV)}
                   alt={p.displayName}
                   loading="lazy"
                   className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"
@@ -237,7 +237,7 @@ export const FriendsTab: React.FC<{
   refreshKey?: number;
 }> = ({ lang, onEnterPrivateRoom, refreshKey = 0 }) => {
   const t = T[lang];
-  const [friends, setFriends] = useState<Array<{ username: string; displayName: string; level: string | null; streak: number; weekXp: number; userId: string }>>([]);
+  const [friends, setFriends] = useState<Array<{ username: string; displayName: string; level: string | null; streak: number; weekXp: number; userId: string; avatarUrl?: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [invited, setInvited] = useState<Record<string, boolean>>({});
   const [incoming, setIncoming] = useState<PartnerInvitation[]>([]);
@@ -315,7 +315,7 @@ export const FriendsTab: React.FC<{
                   {(f.displayName || f.username || '?').trim().charAt(0).toUpperCase()}
                 </span>
                 <img
-                  src={avatarUrl(f.username)}
+                  src={f.avatarUrl}
                   alt={f.displayName}
                   loading="lazy"
                   className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"

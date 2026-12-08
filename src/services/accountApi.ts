@@ -155,6 +155,13 @@ export function avatarUrl(userId: string, bust?: number): string {
   return `/api/account/avatar/${encodeURIComponent(userId)}${bust ? `?v=${bust}` : ''}`;
 }
 
+/** Public portrait by USERNAME (partner/friend cards only know usernames).
+ *  `version` = the profile's updated_at epoch — changing the avatar, name or
+ *  level produces a new URL, so every viewer refetches immediately. */
+export function usernameAvatarUrl(username: string, version?: number): string {
+  return `/api/social/avatar/${encodeURIComponent(username)}${version ? `?v=${version}` : ''}`;
+}
+
 // ---------------------------------------------------------------------------
 // Canonical learning-data sync (server = authoritative record)
 // ---------------------------------------------------------------------------

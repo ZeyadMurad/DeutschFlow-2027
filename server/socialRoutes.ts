@@ -96,6 +96,7 @@ interface LeaderboardRow {
   activity_points: number;
   scenario_points: number;
   total_points: number;
+  updated_at: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +205,7 @@ export function createSocialRouter(): express.Router {
           WHERE occurred_at >= ${since}
           GROUP BY user_id
         ), scores AS (
-          SELECT up.user_id, up.username, up.display_name, up.german_level, up.streak_current,
+          SELECT up.user_id, up.username, up.display_name, up.german_level, up.streak_current, up.updated_at,
                  COALESCE(a.xp,0) AS activity_points, COALESCE(s.pts,0) AS scenario_points,
                  COALESCE(a.xp,0) + COALESCE(s.pts,0) AS total_points
           FROM user_profiles up
@@ -235,7 +236,9 @@ export function createSocialRouter(): express.Router {
           isMe: r.user_id === userId,
           username: r.username,
           displayName: r.display_name,
-          avatarUrl: r.user_id === userId ? `/api/account/avatar` : `/api/social/avatar/${r.username}`,
+          avatarUrl: r.user_id === userId
+            ? `/api/account/avatar?v=${Date.parse(String(r.updated_at || '')) || 0}`
+            : `/api/social/avatar/${encodeURIComponent(r.username)}?v=${Date.parse(String(r.updated_at || '')) || 0}`,
           level: r.german_level,
           streak: r.streak_current,
           activityPoints: r.activity_points,
@@ -263,14 +266,14 @@ export function createSocialRouter(): express.Router {
     try {
       const friends = await query<{
         friend_id: string; username: string; display_name: string; german_level: string | null;
-        streak_current: number; created_at: string; week_xp: number;
+        streak_current: number; created_at: string; week_xp: number; updated_at: string;
       }>(
         `WITH week AS (
            SELECT user_id, COALESCE(SUM(xp),0)::int AS xp FROM daily_activity
            WHERE activity_date >= date_trunc('week', CURRENT_DATE) GROUP BY user_id
          )
          SELECT up.user_id AS friend_id, up.username, up.display_name, up.german_level,
-                up.streak_current, fr.created_at, COALESCE(w.xp,0) AS week_xp
+                up.streak_current, fr.created_at, COALESCE(w.xp,0) AS week_xp, up.updated_at
          FROM friendships fr
          JOIN user_profiles up ON up.user_id = fr.friend_id
          LEFT JOIN week w ON w.user_id = up.user_id
@@ -294,7 +297,7 @@ export function createSocialRouter(): express.Router {
         friends: friends.rows.map((f) => ({
           username: f.username,
           displayName: f.display_name,
-          avatarUrl: `/api/social/avatar/${encodeURIComponent(f.username)}`,
+          avatarUrl: `/api/social/avatar/${encodeURIComponent(f.username)}?v=${Date.parse(String(f.updated_at || '')) || 0}`,
           level: f.german_level,
           streak: f.streak_current,
           weekXp: f.week_xp,
@@ -513,7 +516,7 @@ export function createSocialRouter(): express.Router {
       }
       const buf = Buffer.from(row.avatar_data, 'base64');
       res.setHeader('Content-Type', row.avatar_mime);
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Cache-Control', 'public, max-age=3600'); // versioned URLs (?v=updated_at) keep this safe
       res.send(buf);
     } catch {
       res.status(404).end();

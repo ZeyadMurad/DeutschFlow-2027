@@ -787,7 +787,7 @@ export function createLiveCommunityRouter(): express.Router {
     const friendsFirst = sanitize(req.query.friendsFirst, 6) === '1';
     const q = sanitize(req.query.q, 40);
     const rows = await query<Record<string, unknown>>(
-      `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current,
+      `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at,
               EXISTS (SELECT 1 FROM friendships f WHERE (f.user_id = $1 AND f.friend_id = up.user_id) OR (f.user_id = up.user_id AND f.friend_id = $1)) AS is_friend
        FROM user_profiles up
        WHERE up.user_id <> $1 AND ($2 = '' OR up.username ILIKE '%' || $2 || '%' OR up.display_name ILIKE '%' || $2 || '%')
@@ -804,6 +804,10 @@ export function createLiveCommunityRouter(): express.Router {
       totalXp: Number(r.total_xp) || 0,
       streak: Number(r.streak_current) || 0,
       isFriend: r.is_friend === true,
+      // Profile version (updated_at epoch ms): ANY profile change (avatar,
+      // name, level…) bumps it, so every viewer's avatar URL changes and the
+      // browser refetches the fresh portrait immediately (owner request).
+      avatarV: Date.parse(String(r.updated_at || '')) || 0,
       // REAL presence only — users currently inside a live room (§5 honest
       // availability; nothing fabricated)
       liveNow: isUserLiveNow(String(r.user_id)),
