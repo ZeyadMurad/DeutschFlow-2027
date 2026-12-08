@@ -53,6 +53,7 @@ interface SideDrawerProps {
       | 'library'
       | 'favorites'
       | 'notifications'
+      | 'notification-settings'
       | 'settings'
       | 'superadmin'
       | 'flow-journey'
@@ -404,7 +405,9 @@ export function SideDrawer({
             </>
           )}
 
-          <button type="button" className={row} onClick={() => go('notifications')}>
+          {/* The 🔔 in the bottom nav opens the unified inbox; this row keeps
+              opening the reminder SETTINGS panel. */}
+          <button type="button" className={row} onClick={() => go('notification-settings')}>
             <span className={iconChip}>
               <Bell className="w-[18px] h-[18px] text-[#C8962E]" />
             </span>

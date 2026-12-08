@@ -4,7 +4,7 @@ import { FlowJourneyHub } from './components/journey/FlowJourneyHub';
 import {
   ArrowLeft,
   ArrowRight,
-  BarChart3,
+  Bell,
   Flame,
   Home,
   Layers,
@@ -35,6 +35,8 @@ import { LandingPage } from './components/landing/LandingPage';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallButton';
 import { PWAUpdateBanner } from './components/pwa/PWAUpdateBanner';
 import { NotificationsPanel } from './components/notifications/NotificationsPanel';
+import { NotificationCenter } from './components/notifications/NotificationCenter';
+import { computeUnreadCount } from './services/notificationCenter';
 import { HelpCenter } from './components/support/HelpCenter';
 import { SupportSuggestions } from './components/support/SupportSuggestions';
 import { RadioSection } from './components/sections/RadioSection';
@@ -99,6 +101,7 @@ const VALID_SECTIONS = new Set<AppSectionId>([
   'superadmin',
   'help',
   'suggestions',
+  'notification-settings',
 ]);
 
 function readSectionFromHash(): AppSectionId {
@@ -212,17 +215,27 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [hasUnreadNotices, setHasUnreadNotices] = useState(false);
   const [legalDoc, setLegalDoc] = useState<'terms' | 'privacy' | 'declarations' | null>(null);
 
+  // Unified notification center (🔔 bottom-nav): the canonical session user
+  // id keys the per-device read store; the badge counts owner replies +
+  // general notices + today's smart reminder that the user has not seen yet.
+  const [sessionUserId, setSessionUserId] = useState<string>('');
+  const [notifUnread, setNotifUnread] = useState(0);
   useEffect(() => {
     if (!session) {
       setIsSuperAdmin(false);
       setHasUnreadNotices(false);
+      setSessionUserId('');
+      setNotifUnread(0);
       return;
     }
     let cancelled = false;
     void supportApi
       .whoami()
       .then((r) => {
-        if (!cancelled) setIsSuperAdmin(Boolean(r.isSuperAdmin));
+        if (!cancelled) {
+          setIsSuperAdmin(Boolean(r.isSuperAdmin));
+          setSessionUserId(r.userId || '');
+        }
       })
       .catch(() => undefined);
     void supportApi
@@ -242,6 +255,35 @@ const DeutschFlowWorkspace: React.FC = () => {
       cancelled = true;
     };
   }, [session]);
+
+  // Bell badge — refresh on session change, on section change, when the tab
+  // regains visibility, and on a light 45s cadence (owner replies land while
+  // the learner is inside the app too).
+  useEffect(() => {
+    if (!session || !sessionUserId) {
+      setNotifUnread(0);
+      return;
+    }
+    let alive = true;
+    const refresh = () => {
+      void computeUnreadCount(sessionUserId)
+        .then((n) => {
+          if (alive) setNotifUnread(n);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const interval = window.setInterval(refresh, 45_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [session, sessionUserId]);
 
   // Legal document rows inside the drawer dispatch this global event.
   useEffect(() => {
@@ -333,11 +375,13 @@ const DeutschFlowWorkspace: React.FC = () => {
     []
   );
 
-  // Called exclusively by the biometric card after the server has verified
-  // the fingerprint. A deep link (#news …) is honoured after the scan.
+  // Called exclusively by the auth panel after the server has verified the
+  // credential (password / fingerprint / Google). The owner requirement: a
+  // signed-in learner ALWAYS lands on the main interface (الواجهة الرئيسية)
+  // with the primary icons — a stale URL hash must never divert them.
   const handleContinueFromLanding = useCallback(() => {
     setShowLanding(false);
-    navigateTo(readSectionFromHash());
+    navigateTo('home');
   }, [navigateTo]);
 
   const ui = UI_TEXT[lang];
@@ -412,7 +456,7 @@ const DeutschFlowWorkspace: React.FC = () => {
     flowJourney: 'My Flow Journey',
     favorites: lang === 'de' ? 'Favoriten' : lang === 'en' ? 'Favorites' : 'المفضلة',
     home: lang === 'de' ? 'Start' : lang === 'en' ? 'Home' : 'الرئيسية',
-    stats: lang === 'de' ? 'Vokabeln' : lang === 'en' ? 'My Vocabulary' : 'مفرداتي وجملي',
+    alerts: lang === 'de' ? 'Hinweise' : lang === 'en' ? 'Alerts' : 'الإشعارات',
   };
 
   return (
@@ -779,6 +823,19 @@ const DeutschFlowWorkspace: React.FC = () => {
         ) : activeSection === 'social' ? (
           <SocialSection lang={lang} onBack={() => navigateTo('home')} />
         ) : activeSection === 'notifications' ? (
+          <NotificationCenter
+            lang={lang}
+            userId={sessionUserId}
+            onBack={() => navigateTo('home')}
+            onNavigate={(target) =>
+              target === 'review-cards'
+                ? navigateTo('library', { libTab: 'flashcards', libraryMode: 'hub' })
+                : navigateTo('home')
+            }
+            onOpenNotificationSettings={() => navigateTo('notification-settings')}
+            onUnreadChange={setNotifUnread}
+          />
+        ) : activeSection === 'notification-settings' ? (
           <SectionShell sectionId="notifications" lang={lang} onBack={() => navigateTo('home')}>
             <div className="py-4">
               <NotificationsPanel lang={lang} />
@@ -975,19 +1032,29 @@ const DeutschFlowWorkspace: React.FC = () => {
             </span>
           </button>
 
-          {/* 5. My Vocabulary & Sentences (the smart vocabulary bank) */}
+          {/* 5. Unified Notifications bell (replaces مفرداتي وجملي — the
+              vocabulary & sentences bank stays inside بطاقات المراجعة): owner
+              replies, general notices, today's smart reminder + unread badge. */}
           <button
             type="button"
-            onClick={() => navigateTo('library', { libTab: 'vocab', libraryMode: 'hub' })}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
-              activeSection === 'library' && libraryTab !== 'flashcards'
+            onClick={() => navigateTo('notifications')}
+            className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-2xl transition-colors cursor-pointer ${
+              activeSection === 'notifications'
                 ? 'text-[#C8962E] dark:text-[#E8C35A]'
                 : 'text-[#52615D] dark:text-[#B9D7D1] hover:text-[#093D38] dark:hover:text-white'
             }`}
+            aria-label="الإشعارات"
           >
-            <BarChart3 className="w-5 h-5" />
+            <span className="relative">
+              <Bell className="w-5 h-5" />
+              {notifUnread > 0 && (
+                <span className="absolute -top-1.5 -end-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E4B10C] text-[#041B18] text-[9px] font-extrabold flex items-center justify-center border border-[#FFF3C4] shadow-sm">
+                  {notifUnread > 9 ? '9+' : notifUnread}
+                </span>
+              )}
+            </span>
             <span className="text-[9.5px] sm:text-[10.5px] font-semibold truncate max-w-full px-0.5">
-              {bottomNavLabels.stats}
+              {bottomNavLabels.alerts}
             </span>
           </button>
         </div>

@@ -274,23 +274,36 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
   }, [registerReady, regLevel, regUsername, regEmail, regEmailValid, regCountry, regPassword, registerPasswordAccount, onAuthenticated, t]);
 
   // Quick fingerprint — gated by the side-menu opt-in flag (owner flow):
-  // no opt-in on this device → explicit notice; opt-in present → ceremony.
-  const [fpNotice, setFpNotice] = useState<string | null>(null);
+  // no opt-in on this device → momentary floating toast (appears on tap,
+  // auto-dismisses after ~4.5s, never sticks to the card); opt-in present →
+  // the real biometric ceremony.
+  const [fpToast, setFpToast] = useState<{ text: string; cta: boolean } | null>(null);
+  const fpToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showFpToast = useCallback((text: string, cta = false) => {
+    if (fpToastTimer.current) clearTimeout(fpToastTimer.current);
+    setFpToast({ text, cta });
+    fpToastTimer.current = setTimeout(() => setFpToast(null), 4500);
+  }, []);
+  useEffect(
+    () => () => {
+      if (fpToastTimer.current) clearTimeout(fpToastTimer.current);
+    },
+    []
+  );
   const [fpCtaRegister, setFpCtaRegister] = useState(false);
   const [fpBusy, setFpBusy] = useState(false);
   const attemptRef = useRef(0);
 
   const handleQuickFingerprint = useCallback(async () => {
-    setFpNotice(null);
     setFpCtaRegister(false);
     if (!biometricSupported) {
-      setFpNotice(t.fpGeneric);
+      showFpToast(t.fpGeneric);
       return;
     }
     if (!biometricEnabledFlag) {
       // First-time visitor OR opt-in never done: biometrics can never be the
       // way in — registration comes first, then the side-menu toggle.
-      setFpNotice(t.fpNotEnabled);
+      showFpToast(t.fpNotEnabled);
       return;
     }
     const attempt = ++attemptRef.current;
@@ -303,26 +316,28 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
       if (attemptRef.current !== attempt) return;
       if (err instanceof BiometricApiError) {
         if (err.code === 'USERNAME_NOT_FOUND' || err.code === 'NOT_ENROLLED' || err.code === 'UNKNOWN_CREDENTIAL') {
-          setFpNotice(t.fpNoAccount);
+          showFpToast(t.fpNoAccount, true);
           setFpCtaRegister(true);
         } else {
-          setFpNotice(err.message || t.fpUnknown);
+          showFpToast(err.message || t.fpUnknown);
         }
       } else if (err instanceof BiometricCeremonyError) {
-        setFpNotice(err.reason === 'unavailable' ? t.fpGeneric : t.fpUnknown);
+        showFpToast(err.reason === 'unavailable' ? t.fpGeneric : t.fpUnknown);
       } else {
-        setFpNotice(t.fpGeneric);
+        showFpToast(t.fpGeneric);
       }
     } finally {
       if (attemptRef.current === attempt) setFpBusy(false);
     }
-  }, [biometricSupported, biometricEnabledFlag, loginWithFingerprint, onAuthenticated, t]);
+  }, [biometricSupported, biometricEnabledFlag, loginWithFingerprint, onAuthenticated, t, showFpToast]);
 
   const handleClose = useCallback(() => {
     attemptRef.current += 1;
     setLoginBusy(false);
     setRegBusy(false);
     setFpBusy(false);
+    if (fpToastTimer.current) clearTimeout(fpToastTimer.current);
+    setFpToast(null);
     onClose();
   }, [onClose]);
 
@@ -444,24 +459,6 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
                   >
                     <Fingerprint className={`w-4 h-4 ${fpBusy ? 'animate-pulse' : ''}`} /> {fpBusy ? t.working : t.quickFp}
                   </button>
-                  {fpNotice && (
-                    <div role="alert" className="rounded-lg px-3 py-2.5 leading-relaxed bg-[#FFF9E8]/90 dark:bg-[#3A2E05]/45 border border-[#C8962E]/35">
-                      <p className="text-xs font-semibold text-[#6E4F12] dark:text-[#FBE8A6]">{fpNotice}</p>
-                      {fpCtaRegister && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setView('register');
-                            setFpNotice(null);
-                            setFpCtaRegister(false);
-                          }}
-                          className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#093D38] dark:bg-[#E8C35A] px-3 py-1.5 text-[11px] font-bold text-white dark:text-[#041B18] cursor-pointer"
-                        >
-                          <UserRound className="w-3.5 h-3.5" /> {t.createAccountCta}
-                        </button>
-                      )}
-                    </div>
-                  )}
                 </>
               )}
 
@@ -626,6 +623,38 @@ export const AuthPopupModal: React.FC<AuthPopupModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Momentary floating fingerprint hint — shows ONLY right after the
+          visitor taps the fingerprint button without an enabled opt-in, then
+          auto-dismisses (4.5s) or on tap. Never persists in the card. */}
+      {fpToast && (
+        <div
+          className="df-float-toast absolute bottom-5 left-1/2 -translate-x-1/2 w-[min(92%,26rem)] z-[10] rounded-2xl bg-[#FFF9E8] dark:bg-[#2E2504] border border-[#C8962E]/50 shadow-2xl px-4 py-3"
+          role="status"
+          onClick={() => setFpToast(null)}
+        >
+          <div className="flex items-start gap-2.5" dir={dir}>
+            <Fingerprint className="w-4 h-4 text-[#B8821D] dark:text-[#E8C35A] shrink-0 mt-0.5" />
+            <p className="text-[11.5px] font-semibold text-[#6E4F12] dark:text-[#FBE8A6] leading-relaxed flex-1">
+              {fpToast.text}
+            </p>
+          </div>
+          {fpToast.cta && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setView('register');
+                setFpToast(null);
+                setFpCtaRegister(false);
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#093D38] dark:bg-[#E8C35A] px-3 py-1.5 text-[11px] font-bold text-white dark:text-[#041B18] cursor-pointer"
+            >
+              <UserRound className="w-3.5 h-3.5" /> {t.createAccountCta}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 };

@@ -13,6 +13,7 @@ export type AppSectionId =
   | 'roleplay'
   | 'social'
   | 'notifications'
+  | 'notification-settings'
   | 'news'
   | 'newspapers'
   | 'youtube'

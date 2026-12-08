@@ -299,6 +299,10 @@ body {
 
 .df-overlay-card { animation: df-fade-up 0.35s cubic-bezier(0.22, 1, 0.36, 1) both; }
 
+/* Momentary floating toast (fingerprint hint on the sign-in card):
+   slides up into place, holds, auto-dismisses — never persists in the form. */
+.df-float-toast { animation: df-fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
 .df-shake { animation: df-shake 0.45s ease-in-out; }
 
 .df-ring-burst {
