@@ -4,6 +4,7 @@ export type UITheme = 'dark' | 'light';
 
 export type AppSectionId =
   | 'home'
+  | 'community'
   | 'flow-journey'
   | 'dictionary'
   | 'mining'

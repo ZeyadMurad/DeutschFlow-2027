@@ -43,6 +43,7 @@ import { RadioSection } from './components/sections/RadioSection';
 import { RadioKaraokeSection } from './components/radio/RadioKaraokeSection';
 import { RoleplaySection } from './components/roleplay/RoleplaySection';
 import { SocialSection } from './components/social/SocialSection';
+import { LiveCommunitySection } from './components/community/LiveCommunitySection';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -75,6 +76,7 @@ import type { AppSectionId, NewsArticle, UILanguage, YouTubeVideo } from './type
 
 const VALID_SECTIONS = new Set<AppSectionId>([
   'home',
+  'community',
   'flow-journey',
   'dictionary',
   'mining',
@@ -820,6 +822,10 @@ const DeutschFlowWorkspace: React.FC = () => {
             onBack={() => navigateTo('home')}
             onNavigate={(sec) => navigateTo(sec)}
           />
+        ) : activeSection === 'community' ? (
+          <SectionShell sectionId="community" lang={lang} onBack={() => navigateTo('home')}>
+            <LiveCommunitySection lang={lang} onBack={() => navigateTo('home')} />
+          </SectionShell>
         ) : activeSection === 'social' ? (
           <SocialSection lang={lang} onBack={() => navigateTo('home')} />
         ) : activeSection === 'notifications' ? (

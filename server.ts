@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { createHash } from 'crypto';
@@ -31,6 +32,8 @@ import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js
 import { createAccountRouter } from './server/accountRoutes.js';
 import { createRoleplayRouter } from './server/roleplayRoutes.js';
 import { createSupportRouter } from './server/supportAdmin.js';
+import { createLiveCommunityRouter } from './server/liveCommunity.js';
+import { attachLiveSignaling } from './server/liveSignaling.js';
 import { createSocialRouter } from './server/socialRoutes.js';
 import { createRadioKaraokeRouter } from './server/radioKaraokeRoutes.js';
 import { createPushRouter } from './server/pushRoutes.js';
@@ -1040,6 +1043,17 @@ async function fetchPodcastShow(show: PodcastShowMeta, force = false): Promise<P
 // Express App & Routes
 // ---------------------------------------------------------------------------
 
+
+// Resilience guard: a single unexpected async failure (e.g. a malformed SQL
+// parameter on a rare code path) must NEVER take the whole server down —
+// log it and keep serving. Real bugs still surface loudly in the logs.
+process.on('unhandledRejection', (reason) => {
+  console.error('[guard] unhandled rejection:', reason instanceof Error ? reason.stack : reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[guard] uncaught exception:', err.stack || err);
+});
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -1083,6 +1097,9 @@ async function startServer() {
   app.use(createRadioKaraokeRouter());
   app.use(createPushRouter());
   app.use(createNotificationSchedulerRouter());
+  // Live Community (§4–§7): audio rooms, partner invitations, classes,
+  // shared vocabulary and teacher feedback — all authorization server-side.
+  app.use(createLiveCommunityRouter());
   // tagesschau24 import: feed + full article detail (video-top experience)
   app.use(createTagesschauRouter());
   // News Studio: generic article detail (real video + full text) for ALL magazines
@@ -2245,7 +2262,12 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  // Live Community signaling: WebSocket hub on the SAME HTTP server (§9) —
+  // admits sockets only with short-lived room-bound join tokens, relays
+  // WebRTC SDP/ICE inside each room, tracks real presence with heartbeats.
+  const httpServer = http.createServer(app);
+  attachLiveSignaling(httpServer);
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`DeutschFlow server running at http://localhost:${PORT}`);
     // Warm the tagesschau24 Mediathek cache in the quiet moment after boot —
     // the 763 KB /video page fetch is flaky under concurrent feed load.

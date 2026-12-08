@@ -14,6 +14,7 @@ export interface SectionDefinition {
 }
 
 export const HOME_SECTION_ORDER: CoreSectionId[] = [
+  'community',
   'dictionary',
   'learning',
   'flow-journey',
@@ -69,6 +70,16 @@ const PHASE3_SECTIONS: SectionDefinition[] = [
 ];
 
 export const MAIN_SECTIONS: SectionDefinition[] = [
+  {
+    id: 'community',
+    titleAr: 'المجتمع الصوتي الحي',
+    titleDe: 'Live Community',
+    titleEn: 'Live Community',
+    subtitleAr: 'غرف تحدث ألمانية حية مع أصدقائك وزملائك ومعلميك — بنفس حسابك',
+    subtitleDe: 'Live deutsche Sprechräume mit Freunden, Klasse und Lehrkraft',
+    subtitleEn: 'Live German speaking rooms with friends, classmates and teachers',
+    accent: 'petrol',
+  },
   ...PHASE3_SECTIONS,
   {
     id: 'radio',

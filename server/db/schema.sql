@@ -440,3 +440,140 @@ BEGIN
 END
 $$;
 
+
+-- ---------------------------------------------------------------------------
+-- Live Community (§9 data model) — audio-only speaking rooms, partner
+-- invitations, classes, shared vocabulary and teacher feedback.
+-- All row access flows through the trusted Express server (service pool);
+-- RLS is ENABLED on every new table with NO anon/authenticated policies, so
+-- only the server connection can read or write these rows (both allowed and
+-- denied paths documented in the delivery report). Transient room presence
+-- lives in the WebSocket layer; only join/leave timestamps persist here for
+-- discovery and history.
+-- ---------------------------------------------------------------------------
+
+-- Teacher classes (smallest additive capability — no verification program,
+-- §6: reuse roles without inventing a teacher certification flow).
+CREATE TABLE IF NOT EXISTS live_classes (
+  id          bigserial PRIMARY KEY,
+  teacher_id  uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  title       text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS live_class_students (
+  class_id   bigint NOT NULL REFERENCES live_classes(id) ON DELETE CASCADE,
+  student_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status     text NOT NULL DEFAULT 'active' CHECK (status IN ('active','removed')),
+  added_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (class_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS live_rooms (
+  id             text PRIMARY KEY,
+  owner_id       uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  title          text NOT NULL,
+  description    text NOT NULL DEFAULT '',
+  room_type      text NOT NULL DEFAULT 'public' CHECK (room_type IN ('public','friends','class')),
+  cefr           text NOT NULL DEFAULT 'mixed',
+  topic          text NOT NULL DEFAULT '',
+  language       text NOT NULL DEFAULT 'de',
+  capacity       integer NOT NULL DEFAULT 12 CHECK (capacity BETWEEN 2 AND 50),
+  allow_requests boolean NOT NULL DEFAULT true,
+  status         text NOT NULL DEFAULT 'live' CHECK (status IN ('live','scheduled','ended')),
+  class_id       bigint REFERENCES live_classes(id) ON DELETE SET NULL,
+  scheduled_at   timestamptz,
+  started_at     timestamptz,
+  ended_at       timestamptz,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_live_rooms_status ON live_rooms(status, room_type);
+CREATE INDEX IF NOT EXISTS idx_live_rooms_owner ON live_rooms(owner_id);
+
+CREATE TABLE IF NOT EXISTS live_room_participants (
+  room_id      text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  user_id      uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  role         text NOT NULL DEFAULT 'listener' CHECK (role IN ('host','speaker','listener')),
+  joined_at    timestamptz NOT NULL DEFAULT now(),
+  left_at      timestamptz,
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_live_participant_user ON live_room_participants(user_id, left_at);
+
+CREATE TABLE IF NOT EXISTS live_speaking_requests (
+  id         bigserial PRIMARY KEY,
+  room_id    text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status     text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  handled_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_live_requests_room ON live_speaking_requests(room_id, status);
+
+CREATE TABLE IF NOT EXISTS live_partner_invitations (
+  id          text PRIMARY KEY,
+  sender_id   uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  recipient_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','cancelled','expired')),
+  room_id     text REFERENCES live_rooms(id) ON DELETE SET NULL,
+  message     text NOT NULL DEFAULT '',
+  expires_at  timestamptz NOT NULL DEFAULT now() + interval '5 minutes',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  handled_at  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_live_invite_pending
+  ON live_partner_invitations (sender_id, recipient_id) WHERE status = 'pending';
+
+CREATE TABLE IF NOT EXISTS live_shared_vocab (
+  id         bigserial PRIMARY KEY,
+  room_id    text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  creator_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  phrase_key text NOT NULL,
+  phrase     text NOT NULL,
+  meaning    text NOT NULL DEFAULT '',
+  article    text NOT NULL DEFAULT '',
+  plural     text NOT NULL DEFAULT '',
+  example    text NOT NULL DEFAULT '',
+  note       text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (room_id, phrase_key)
+);
+
+CREATE TABLE IF NOT EXISTS live_teacher_feedback (
+  id               bigserial PRIMARY KEY,
+  room_id          text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  student_id       uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  teacher_id       uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  attended         boolean NOT NULL DEFAULT true,
+  note             text NOT NULL DEFAULT '',
+  rubric           jsonb NOT NULL DEFAULT '{}'::jsonb,
+  duration_minutes integer,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (room_id, student_id)
+);
+
+-- Curated conversation topic library (§7A) — seeded once, extensible in DB.
+CREATE TABLE IF NOT EXISTS live_topics (
+  id        bigserial PRIMARY KEY,
+  cefr      text NOT NULL,
+  category  text NOT NULL,
+  title_ar  text NOT NULL,
+  title_de  text NOT NULL,
+  title_en  text NOT NULL,
+  prompts   jsonb NOT NULL DEFAULT '[]'::jsonb,
+  active    boolean NOT NULL DEFAULT true,
+  UNIQUE (cefr, category)
+);
+
+ALTER TABLE live_classes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_class_students ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_rooms ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_room_participants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_speaking_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_partner_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_shared_vocab ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_teacher_feedback ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_topics ENABLE ROW LEVEL SECURITY;

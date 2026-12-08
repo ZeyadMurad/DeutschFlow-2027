@@ -48,6 +48,13 @@ function getSigningSecret(): string {
   return EPHEMERAL_SIGNING_KEY;
 }
 
+/** Stable signing secret for OTHER server modules that mint short-lived,
+ *  server-authorized artifacts (e.g. Live Community join tokens, §9 security
+ *  model). Never exposed to the client. */
+export function getAuthSigningSecret(): string {
+  return getSigningSecret();
+}
+
 // ---------------------------------------------------------------------------
 // Persistent store — biometric identity must survive server restarts,
 // otherwise "recognise my fingerprint next time" breaks on every redeploy.
