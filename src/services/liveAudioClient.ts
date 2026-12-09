@@ -9,7 +9,7 @@
 // publish microphone audio via either WebRTC SDP or WS audio relay, and only
 // gain publishing privileges after backend role promotion + token refresh.
 
-import type { LiveRoom, SharedVocabItem } from './liveCommunityApi';
+import type { LiveRoom, SharedVocabItem, StageInviteInfo } from './liveCommunityApi';
 
 export type LiveAudioConnectionState =
   | 'idle'
@@ -78,6 +78,13 @@ export interface LiveAudioHandlers {
   onLiveInvitation?: (info: { invitationId: string; from: string; senderId: string }) => void;
   onLiveInvitationResult?: (info: { result: string; roomId?: string }) => void;
   onLiveClassSession?: (info: { roomId: string; title: string }) => void;
+  onStageInvite?: (info: StageInviteInfo) => void;
+  onStageInviteResult?: (info: {
+    inviteId: number;
+    targetUserId: string;
+    targetName: string;
+    decision: 'accepted' | 'declined';
+  }) => void;
 }
 
 // Optional private TURN servers configured via Vite build-time env vars.
@@ -865,6 +872,26 @@ export class LiveAudioSession {
       }
       case 'live_class_session': {
         this.handlers.onLiveClassSession?.({ roomId: String(msg.roomId || ''), title: String(msg.title || '') });
+        break;
+      }
+      case 'stage_invite': {
+        this.handlers.onStageInvite?.({
+          inviteId: Number(msg.inviteId) || 0,
+          roomId: String(msg.roomId || this.roomId),
+          roomTitle: String(msg.roomTitle || ''),
+          byUserId: String(msg.byUserId || ''),
+          byName: String(msg.byName || ''),
+        });
+        break;
+      }
+      case 'stage_invite_result': {
+        const decision = String(msg.decision || '') === 'accepted' ? 'accepted' : 'declined';
+        this.handlers.onStageInviteResult?.({
+          inviteId: Number(msg.inviteId) || 0,
+          targetUserId: String(msg.targetUserId || ''),
+          targetName: String(msg.targetName || ''),
+          decision,
+        });
         break;
       }
       default:

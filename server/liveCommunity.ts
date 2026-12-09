@@ -182,6 +182,17 @@ async function ensureLiveTables(): Promise<boolean> {
         CHECK (status IN ('pending','approved','declined','cancelled'));
     EXCEPTION WHEN OTHERS THEN NULL;
     END $$`);
+    await query(`CREATE TABLE IF NOT EXISTS live_stage_invitations (
+      id             bigserial PRIMARY KEY,
+      room_id        text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+      target_user_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+      invited_by     uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+      status         text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','cancelled')),
+      created_at     timestamptz NOT NULL DEFAULT now(),
+      responded_at   timestamptz
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_live_stage_invites_target ON live_stage_invitations(room_id, target_user_id, status)`);
+    await query(`ALTER TABLE live_stage_invitations ENABLE ROW LEVEL SECURITY`);
     await seedTopics();
     liveTablesReady = true;
     return true;
@@ -709,6 +720,18 @@ export function createLiveCommunityRouter(): express.Router {
     );
     const token = signLiveJoinToken({ roomId: room.id, userId: session.sub, role, isModerator });
     const participants = await activeParticipants(room.id);
+    const pendingInviteRes =
+      role === 'listener'
+        ? await tryQuery<{ id: number; invited_by: string; by_name: string | null; by_username: string }>(
+            `SELECT s.id, s.invited_by, up.display_name AS by_name, up.username AS by_username
+             FROM live_stage_invitations s
+             JOIN user_profiles up ON up.user_id = s.invited_by
+             WHERE s.room_id = $1 AND s.target_user_id = $2 AND s.status = 'pending'
+             ORDER BY s.created_at DESC LIMIT 1`,
+            [room.id, session.sub]
+          )
+        : null;
+    const invRow = pendingInviteRes?.rows?.[0];
     broadcastRoom(room.id, {
       type: 'presence',
       participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
@@ -719,6 +742,15 @@ export function createLiveCommunityRouter(): express.Router {
       role,
       isModerator,
       wsPath: '/ws/live',
+      pendingStageInvite: invRow
+        ? {
+            inviteId: Number(invRow.id),
+            roomId: room.id,
+            roomTitle: room.title,
+            byUserId: invRow.invited_by,
+            byName: invRow.by_name || invRow.by_username || '',
+          }
+        : null,
       room: publicRoom(room, {
         hostName: hostProf.rows[0]?.display_name || hostProf.rows[0]?.username || '',
         hostUsername: hostProf.rows[0]?.username || '',
@@ -827,6 +859,182 @@ export function createLiveCommunityRouter(): express.Router {
       participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
     });
     res.json({ ok: true });
+  });
+
+  // ----- rooms: host/mod sends a stage invitation (listener accepts or declines) -----
+  router.post('/api/live/rooms/:id/stage-invite', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live' || !(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'دعوة المشاركين للمسرح تخص المضيف أو المشرف فقط.' });
+      return;
+    }
+    const target = String((req.body || {}).target || '');
+    if (!target || target === session.sub || target === room.owner_id) {
+      res.status(400).json({ error: 'حدد مستمعاً صالحاً لدعوته للمسرح.' });
+      return;
+    }
+    const targetRow = await query<{ role: string; left_at: string | null }>(
+      `SELECT role, left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
+      [room.id, target]
+    );
+    if (!targetRow.rows[0] || targetRow.rows[0].left_at) {
+      res.status(404).json({ error: 'المشارك غير موجود في الغرفة حالياً.' });
+      return;
+    }
+    if (targetRow.rows[0].role !== 'listener') {
+      res.status(409).json({ error: 'المشارك على المسرح بالفعل.' });
+      return;
+    }
+    await query(
+      `UPDATE live_stage_invitations SET status = 'cancelled', responded_at = now()
+       WHERE room_id = $1 AND target_user_id = $2 AND status = 'pending'`,
+      [room.id, target]
+    );
+    const ins = await query<{ id: number }>(
+      `INSERT INTO live_stage_invitations (room_id, target_user_id, invited_by) VALUES ($1,$2,$3) RETURNING id`,
+      [room.id, target, session.sub]
+    );
+    const inviteId = Number(ins.rows[0].id);
+    const inviter = await query<{ display_name: string | null; username: string }>(
+      `SELECT display_name, username FROM user_profiles WHERE user_id = $1`,
+      [session.sub]
+    );
+    const byName = inviter.rows[0]?.display_name || inviter.rows[0]?.username || 'المضيف';
+    notifyUser(target, {
+      type: 'stage_invite',
+      inviteId,
+      roomId: room.id,
+      roomTitle: room.title,
+      byUserId: session.sub,
+      byName,
+    });
+    await pushInbox(
+      target,
+      'live-room',
+      'دعوة للصعود إلى المسرح 🎙️',
+      `${byName} يدعوك للصعود إلى المسرح والتحدث في "${room.title}".`,
+      { roomId: room.id, inviteId }
+    );
+    res.json({ ok: true, inviteId });
+  });
+
+  // ----- rooms: listener accepts or declines a stage invitation -----
+  router.post('/api/live/rooms/:id/stage-invite/respond', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live') {
+      res.status(404).json({ error: 'الغرفة لم تعد نشطة.' });
+      return;
+    }
+    const inviteId = Number((req.body || {}).inviteId) || 0;
+    const decision = String((req.body || {}).decision || '');
+    if (!inviteId || !['accepted', 'declined'].includes(decision)) {
+      res.status(400).json({ error: 'قرار غير صالح.' });
+      return;
+    }
+    const upd = await query<{ id: number }>(
+      `UPDATE live_stage_invitations SET status = $4, responded_at = now()
+       WHERE id = $1 AND room_id = $2 AND target_user_id = $3 AND status = 'pending'
+       RETURNING id`,
+      [inviteId, room.id, session.sub, decision]
+    );
+    if (upd.rows.length === 0) {
+      res.status(404).json({ error: 'الدعوة غير موجودة أو تم الرد عليها.' });
+      return;
+    }
+    const prof = await query<{ display_name: string | null; username: string }>(
+      `SELECT display_name, username FROM user_profiles WHERE user_id = $1`,
+      [session.sub]
+    );
+    const targetName = prof.rows[0]?.display_name || prof.rows[0]?.username || 'مشارك';
+    if (decision === 'accepted') {
+      await query(
+        `UPDATE live_room_participants SET role = 'speaker', last_seen_at = now()
+         WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
+        [room.id, session.sub]
+      );
+      await query(
+        `UPDATE live_speaking_requests SET status = 'approved', handled_at = now()
+         WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`,
+        [room.id, session.sub]
+      );
+      updateClientRole(room.id, session.sub, 'speaker');
+      broadcastRoom(room.id, { type: 'role_change', userId: session.sub, role: 'speaker' });
+      const participants = await activeParticipants(room.id);
+      broadcastRoom(room.id, {
+        type: 'presence',
+        participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
+      });
+      const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; note: string }>(
+        `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.note FROM live_speaking_requests q
+         JOIN user_profiles up ON up.user_id = q.user_id
+         WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
+        [room.id]
+      );
+      notifyModerators(room.id, {
+        type: 'queue',
+        items: pending.rows.map((r) => ({
+          id: Number(r.id),
+          userId: r.user_id,
+          name: r.display_name || r.username,
+          username: r.username,
+          germanLevel: r.german_level || '',
+          note: String(r.note || ''),
+        })),
+      });
+    }
+    notifyModerators(room.id, {
+      type: 'stage_invite_result',
+      inviteId,
+      targetUserId: session.sub,
+      targetName,
+      decision,
+    });
+    res.json({ ok: true, decision });
+  });
+
+  // ----- rooms: speaker voluntarily returns from stage to listener mode -----
+  router.post('/api/live/rooms/:id/step-down', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live') {
+      res.status(404).json({ error: 'الغرفة لم تعد نشطة.' });
+      return;
+    }
+    if (room.owner_id === session.sub) {
+      res.status(400).json({ error: 'لا يمكن للمضيف مغادرة دوره كمضيف في الغرفة.' });
+      return;
+    }
+    const mine = await query<{ role: string; left_at: string | null }>(
+      `SELECT role, left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
+      [room.id, session.sub]
+    );
+    if (!mine.rows[0] || mine.rows[0].left_at || mine.rows[0].role !== 'speaker') {
+      res.status(409).json({ error: 'أنت لست متحدثاً على المسرح حالياً.' });
+      return;
+    }
+    await query(
+      `UPDATE live_room_participants SET role = 'listener', last_seen_at = now()
+       WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
+      [room.id, session.sub]
+    );
+    updateClientRole(room.id, session.sub, 'listener');
+    broadcastRoom(room.id, { type: 'role_change', userId: session.sub, role: 'listener' });
+    const participants = await activeParticipants(room.id);
+    broadcastRoom(room.id, {
+      type: 'presence',
+      participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
+    });
+    res.json({ ok: true, role: 'listener' });
   });
 
   // ----- rooms: assign or remove moderator (host-only) -----

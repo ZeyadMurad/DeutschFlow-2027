@@ -124,6 +124,14 @@ const T = {
     retryMic: 'إعادة محاولة الميكروفون',
     enableAudio: 'اضغط هنا لتشغيل صوت الغرفة (منع المتصفح التشغيل التلقائي)',
     min: 'دقيقة',
+    stepDown: 'العودة لوضع الاستماع',
+    stageInviteTitle: 'دعوة للصعود إلى المسرح!',
+    stageInviteSub: 'يدعوك للانضمام كمتحدث وتفعيل الميكروفون.',
+    stageInviteAccept: 'قبول والانضمام للمسرح',
+    stageInviteDecline: 'رفض والبقاء كمستمع',
+    stageInviteSent: 'تم إرسال دعوة الصعود إلى المسرح',
+    stageInviteAccepted: 'قبل دعوة المسرح وهو متحدث الآن 🎙️',
+    stageInviteDeclined: 'فضّل البقاء في وضع الاستماع',
   },
   en: {
     lobby: 'Lobby',
@@ -151,7 +159,7 @@ const T = {
     reqDisabled: 'Speaking requests are paused by the host',
     chat: 'Chat',
     send: 'Send',
-    chatPlaceholder: 'Type a message…',
+    chatPlaceholder: 'Type a message...',
     emptyChat: 'No messages yet — say Hallo!',
     invite: 'Invite',
     vocab: 'Room Vocabulary',
@@ -206,6 +214,14 @@ const T = {
     retryMic: 'Retry microphone',
     enableAudio: 'Tap here to enable speaker audio (browser autoplay blocked)',
     min: 'min',
+    stepDown: 'Return to Listening Mode',
+    stageInviteTitle: 'You are invited to the stage!',
+    stageInviteSub: 'invites you to join the speaker stage and turn on your mic.',
+    stageInviteAccept: 'Accept & Join Stage',
+    stageInviteDecline: 'Decline & Stay Listener',
+    stageInviteSent: 'Stage invitation sent',
+    stageInviteAccepted: 'accepted the stage invite 🎙️',
+    stageInviteDeclined: 'chose to stay in listening mode',
   },
   de: {
     lobby: 'Lobby',
@@ -288,6 +304,14 @@ const T = {
     retryMic: 'Mikrofon erneut prüfen',
     enableAudio: 'Hier tippen, um Raum-Audio zu aktivieren',
     min: 'Min.',
+    stepDown: 'Als Zuhörer zurückkehren',
+    stageInviteTitle: 'Einladung auf die Bühne!',
+    stageInviteSub: 'lädt dich auf die Sprecher-Bühne ein.',
+    stageInviteAccept: 'Annehmen & Sprechen',
+    stageInviteDecline: 'Ablehnen & Zuhören',
+    stageInviteSent: 'Bühnen-Einladung gesendet',
+    stageInviteAccepted: 'ist jetzt auf der Bühne 🎙️',
+    stageInviteDeclined: 'bleibt im Zuhörermodus',
   },
 } as const;
 
@@ -314,6 +338,58 @@ function genderHint(article: string): string {
   if (a === 'die') return '(f)';
   if (a === 'das') return '(n)';
   return '';
+}
+
+function GoldStudioMicSvg({ className = 'h-16 w-16' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 120 150" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="dfGoldBody" x1="25%" y1="0%" x2="85%" y2="100%">
+          <stop offset="0%" stopColor="#FFF6C4" />
+          <stop offset="32%" stopColor="#F5CF64" />
+          <stop offset="72%" stopColor="#D39627" />
+          <stop offset="100%" stopColor="#8C5B0A" />
+        </linearGradient>
+        <linearGradient id="dfGoldRim" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#FFFBE0" />
+          <stop offset="50%" stopColor="#F2C85B" />
+          <stop offset="100%" stopColor="#A67013" />
+        </linearGradient>
+        <linearGradient id="dfGoldSlit" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#452B04" />
+          <stop offset="50%" stopColor="#7A4F0B" />
+          <stop offset="100%" stopColor="#3B2303" />
+        </linearGradient>
+      </defs>
+      {/* Pedestal glow shadow */}
+      <ellipse cx="60" cy="134" rx="34" ry="8" fill="#5A3905" opacity="0.7" />
+      <ellipse cx="60" cy="130" rx="31" ry="7.5" fill="url(#dfGoldBody)" stroke="#FFF3B2" strokeWidth="1" />
+      <ellipse cx="60" cy="127.5" rx="22" ry="4.5" fill="#FFF2B0" opacity="0.55" />
+      {/* Center stand post */}
+      <rect x="55" y="108" width="10" height="20" rx="3" fill="url(#dfGoldBody)" />
+      {/* U-bracket cradle */}
+      <path
+        d="M31 66v12c0 16.5 13 29 29 29s29-12.5 29-29V66"
+        stroke="url(#dfGoldRim)"
+        strokeWidth="6"
+        strokeLinecap="round"
+      />
+      <circle cx="31" cy="70" r="4.5" fill="url(#dfGoldBody)" />
+      <circle cx="89" cy="70" r="4.5" fill="url(#dfGoldBody)" />
+      {/* Capsule body */}
+      <rect x="40" y="18" width="40" height="76" rx="20" fill="url(#dfGoldBody)" stroke="#FFF4B8" strokeWidth="1.2" />
+      {/* Top shine */}
+      <ellipse cx="53" cy="29" rx="6" ry="3.5" fill="#FFFCE6" opacity="0.7" transform="rotate(-18 53 29)" />
+      {/* Grille slats */}
+      {[34, 42, 50, 58, 66].map((y) => (
+        <g key={y}>
+          <rect x="44" y={y} width="13" height="3.6" rx="1.8" fill="url(#dfGoldSlit)" />
+          <rect x="63" y={y} width="13" height="3.6" rx="1.8" fill="url(#dfGoldSlit)" />
+        </g>
+      ))}
+      <rect x="40" y="74" width="40" height="3.2" fill="#9A660F" opacity="0.85" />
+    </svg>
+  );
 }
 
 export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
@@ -353,6 +429,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     allowRequests: true,
   });
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [stageInviteBusy, setStageInviteBusy] = useState(false);
+  const [stepDownBusy, setStepDownBusy] = useState(false);
 
   const [speakingPulse, setSpeakingPulse] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -408,6 +486,17 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         .sort((a, b) => (a.role === 'host' ? -1 : b.role === 'host' ? 1 : 0)),
     [ctx.participants]
   );
+  // Symmetric hero layout for up to 3 stage speakers matching IMG_95e88d9d (Host centered!)
+  const stageRowSpeakers = useMemo(() => {
+    const top3 = speakers.slice(0, 3);
+    const hostP = top3.find((s) => s.role === 'host');
+    const others = top3.filter((s) => s.role !== 'host');
+    if (hostP && others.length === 2) {
+      return [others[0], hostP, others[1]];
+    }
+    return top3;
+  }, [speakers]);
+  const extraStageSpeakers = useMemo(() => speakers.slice(3, 6), [speakers]);
   const listeners = useMemo(() => ctx.participants.filter((p) => p.role === 'listener'), [ctx.participants]);
   const isHost = ctx.myRole === 'host';
   const canMod = ctx.canModerate;
@@ -488,99 +577,116 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     vocabFilter === 'all' ? true : vocabFilter === 'saved' ? Boolean(ctx.dictSaved[v.id]) : !ctx.dictSaved[v.id]
   );
 
+  const renderSpeakerAvatarCard = (p: LivePeerInfo) => {
+    const isHostP = p.role === 'host';
+    const open = micOpen(p.userId);
+    const meSpeaking = p.userId === ctx.myUserId && speakingPulse;
+    return (
+      <button
+        key={p.userId}
+        type="button"
+        onClick={() => setSelectedPeer(p)}
+        className={`group relative flex flex-col items-center text-center transition duration-200 hover:scale-[1.03] ${
+          isHostP ? 'w-[108px] sm:w-[120px] -translate-y-2 z-10' : 'w-[88px] sm:w-[98px]'
+        }`}
+      >
+        <div className="relative">
+          {/* Active voice pulse aura */}
+          <span
+            className={`absolute -inset-2 rounded-full transition-opacity duration-200 ${
+              meSpeaking || (open && p.userId !== ctx.myUserId)
+                ? 'opacity-100 animate-pulse ring-2 ring-[#3EF2DF]/80 shadow-[0_0_24px_rgba(62,242,223,0.45)]'
+                : 'opacity-0'
+            }`}
+          />
+
+          {/* Metallic gold (Host) vs icy cyan (Speaker) frame */}
+          <div
+            className={`relative rounded-full p-[3px] ${
+              isHostP
+                ? 'h-[92px] w-[92px] bg-gradient-to-br from-[#FFF4B8] via-[#F3CF68] to-[#B77E14] shadow-[0_0_32px_rgba(243,207,104,0.58)]'
+                : 'h-[74px] w-[74px] bg-gradient-to-br from-[#B8FAFF] via-[#3EF2DF] to-[#0C6E85] shadow-[0_0_20px_rgba(62,242,223,0.38)]'
+            }`}
+          >
+            <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#062924]">
+              {avatarFor(p) ? (
+                <img src={avatarFor(p)} alt={p.name} className="h-full w-full object-cover" />
+              ) : (
+                <span className="text-xl font-extrabold text-[#F3CF68]">{initials(p.name)}</span>
+              )}
+            </div>
+
+            {/* Dark circular mic status badge (IMG_95e88d9d) */}
+            <span
+              className={`absolute -bottom-0.5 -end-0.5 grid h-6 w-6 place-items-center rounded-full border-2 border-[#041B18] shadow-md ${
+                open ? 'bg-[#072B2E] text-[#3EF2DF]' : 'bg-[#081F29] text-white/75'
+              }`}
+            >
+              {open ? <Mic className="h-3 w-3" /> : <MicOff className="h-3 w-3" />}
+            </span>
+          </div>
+
+          {isHostP ? (
+            <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-r from-[#FCE188] to-[#E5B94F] px-3 py-0.5 text-[10px] font-extrabold text-[#041B18] shadow-[0_4px_12px_rgba(229,185,79,0.5)]">
+              {t.host}
+            </span>
+          ) : p.isModerator ? (
+            <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#3EF2DF] px-2 py-0.5 text-[9px] font-extrabold text-[#041B18] shadow">
+              <Shield className="me-0.5 inline h-2.5 w-2.5" />
+              {t.mod}
+            </span>
+          ) : null}
+        </div>
+
+        <p className="mt-3 max-w-full truncate text-xs font-extrabold text-white drop-shadow">
+          {p.name}
+          {p.userId === ctx.myUserId ? (
+            <span className="ms-1 text-[10px] font-semibold text-white/60">({t.you})</span>
+          ) : null}
+        </p>
+      </button>
+    );
+  };
+
   // Reusable Stage + Listeners block
   const renderStage = () => (
     <div className="relative flex-1 flex flex-col">
-      {/* Spotlight cones + golden oval stage (IMG_2cb39fb6) */}
-      <div className="relative mx-auto w-full max-w-lg px-3 pt-2 pb-4">
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-56" aria-hidden="true">
-          <div className="absolute left-[14%] top-0 h-44 w-24 -skew-x-6 bg-gradient-to-b from-white/10 to-transparent" />
-          <div className="absolute right-[14%] top-0 h-44 w-24 skew-x-6 bg-gradient-to-b from-white/10 to-transparent" />
-          <div className="absolute left-1/2 top-0 h-52 w-40 -translate-x-1/2 bg-gradient-to-b from-[#E5B94F]/22 to-transparent" />
-          <div className="absolute bottom-2 left-1/2 h-14 w-72 -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(229,185,79,0.4),transparent_70%)]" />
-          <div className="absolute bottom-4 left-1/2 h-9 w-64 -translate-x-1/2 rounded-[50%] border border-[#E5B94F]/55" />
-          <div className="absolute bottom-6 left-1/2 h-7 w-48 -translate-x-1/2 rounded-[50%] border border-[#E5B94F]/35" />
+      {/* Theatrical stage spotlights + 3D golden circular podium (IMG_95e88d9d) */}
+      <div className="relative mx-auto w-full max-w-lg px-3 pt-1 pb-5 overflow-hidden">
+        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+          {/* Upper theatrical beam lights */}
+          <div className="absolute left-[8%] -top-4 h-48 w-16 -rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
+          <div className="absolute left-[29%] top-2 h-40 w-12 -rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
+          <div className="absolute right-[29%] top-2 h-40 w-12 rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
+          <div className="absolute right-[8%] -top-4 h-48 w-16 rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
+          {/* Warm overhead crown beam above Host */}
+          <div className="absolute left-1/2 -top-2 h-52 w-44 -translate-x-1/2 bg-gradient-to-b from-[#F3CF68]/20 via-[#E5B94F]/8 to-transparent blur-md" />
+          {/* 3D Illuminated Gold Circular Stage Podium */}
+          <div className="absolute -bottom-3 left-1/2 h-16 w-[88%] max-w-[340px] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(243,207,104,0.34),rgba(229,185,79,0.09)_58%,transparent_75%)]" />
+          <div className="absolute bottom-1 left-1/2 h-9 w-[86%] max-w-[320px] -translate-x-1/2 rounded-[50%] border border-[#F3CF68]/55 shadow-[0_0_24px_rgba(243,207,104,0.35)]" />
+          <div className="absolute bottom-2.5 left-1/2 h-7 w-[64%] max-w-[230px] -translate-x-1/2 rounded-[50%] border-2 border-[#FCE188]/75 bg-gradient-to-b from-[#F3CF68]/25 to-[#8A5A0A]/25 shadow-[0_0_20px_rgba(243,207,104,0.5)]" />
+          <div className="absolute bottom-4 left-1/2 h-3.5 w-[58%] max-w-[210px] -translate-x-1/2 rounded-[50%] bg-[#FFF2B0]/25 blur-[1px]" />
         </div>
 
-        {/* Speakers grid: Host prominent center/top */}
-        <div className="relative flex flex-wrap items-end justify-center gap-3 pt-5">
-          {speakers.slice(0, 6).map((p) => {
-            const isHostP = p.role === 'host';
-            const open = micOpen(p.userId);
-            const meSpeaking = p.userId === ctx.myUserId && speakingPulse;
-            return (
-              <button
-                key={p.userId}
-                type="button"
-                onClick={() => setSelectedPeer(p)}
-                className={`group flex w-[29%] min-w-[84px] max-w-[116px] flex-col items-center text-center transition hover:scale-[1.03] ${
-                  isHostP ? 'order-first sm:order-none z-10' : ''
-                }`}
-              >
-                <div className="relative">
-                  <span
-                    className={`absolute -inset-1.5 rounded-full transition-opacity duration-200 ${
-                      meSpeaking || (!isHostP && open && p.userId !== ctx.myUserId)
-                        ? 'opacity-100 animate-pulse ring-2 ring-[#3EF2DF]'
-                        : 'opacity-0'
-                    }`}
-                  />
-                  <div
-                    className={`relative overflow-hidden rounded-full p-[3px] shadow-xl ${
-                      isHostP
-                        ? 'h-20 w-20 bg-gradient-to-br from-[#F3CF68] via-[#E5B94F] to-[#C8962E]'
-                        : 'h-16 w-16 bg-gradient-to-br from-[#3EF2DF]/80 to-[#064E42]'
-                    }`}
-                  >
-                    <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#062924]">
-                      {avatarFor(p) ? (
-                        <img src={avatarFor(p)} alt={p.name} className="h-full w-full object-cover" />
-                      ) : (
-                        <span className="text-lg font-extrabold text-[#F3CF68]">{initials(p.name)}</span>
-                      )}
-                    </div>
-                    <span
-                      className={`absolute -bottom-0.5 -end-0.5 grid h-6 w-6 place-items-center rounded-full border-2 border-[#041B18] ${
-                        open ? 'bg-[#064E42] text-[#3EF2DF]' : 'bg-white/90 text-[#071C2B]'
-                      }`}
-                    >
-                      {open ? <Mic className="h-3 w-3" /> : <MicOff className="h-3 w-3" />}
-                    </span>
-                  </div>
-
-                  {isHostP ? (
-                    <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-2.5 py-0.5 text-[10px] font-extrabold text-[#041B18] shadow">
-                      <Crown className="me-1 inline h-3 w-3" />
-                      {t.host}
-                    </span>
-                  ) : p.isModerator ? (
-                    <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#3EF2DF] px-2 py-0.5 text-[9px] font-extrabold text-[#041B18] shadow">
-                      <Shield className="me-0.5 inline h-2.5 w-2.5" />
-                      {t.mod}
-                    </span>
-                  ) : null}
-                </div>
-
-                <p className="mt-3 max-w-full truncate text-xs font-extrabold text-white">
-                  {p.name}
-                  {p.userId === ctx.myUserId ? (
-                    <span className="ms-1 text-[10px] font-semibold text-white/60">({t.you})</span>
-                  ) : null}
-                </p>
-              </button>
-            );
-          })}
+        {/* Speakers Stage Arrangement */}
+        <div className="relative flex flex-wrap items-end justify-center gap-3 pt-4 pb-6">
+          {stageRowSpeakers.map(renderSpeakerAvatarCard)}
           {speakers.length === 0 ? (
             <p className="py-10 text-xs font-semibold text-white/50">{t.stage} — …</p>
           ) : null}
         </div>
+        {extraStageSpeakers.length > 0 ? (
+          <div className="relative -mt-2 mb-3 flex flex-wrap items-center justify-center gap-3">
+            {extraStageSpeakers.map(renderSpeakerAvatarCard)}
+          </div>
+        ) : null}
       </div>
 
-      {/* Audience Listeners section (§5C & IMG_2cb39fb6) */}
-      <div className="mx-3 rounded-2xl bg-[#041B18]/75 border border-white/10 px-4 py-3 backdrop-blur-sm">
-        <div className="mb-2 flex items-center justify-between">
-          <p className="flex items-center gap-1.5 text-xs font-extrabold text-white/85">
-            <Users className="h-3.5 w-3.5 text-[#E5B94F]" /> {t.listeners} ({listeners.length})
+      {/* Audience Listeners section (IMG_95e88d9d) */}
+      <div className="mx-3 rounded-2xl bg-[#051B27]/85 border border-white/10 px-4 py-3 backdrop-blur-md">
+        <div className="mb-2.5 flex items-center justify-between">
+          <p className="text-xs font-extrabold text-white/95">
+            {t.listeners} ({listeners.length})
           </p>
           {listeners.length > 5 ? (
             <button
@@ -593,7 +699,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {(showAllListeners ? listeners : listeners.slice(0, 5)).map((p) => (
             <button
               key={p.userId}
@@ -602,7 +708,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               title={p.name}
               className="group relative flex flex-col items-center gap-1"
             >
-              <span className="relative h-11 w-11 overflow-hidden rounded-full border-2 border-white/20 bg-[#064E42] transition group-hover:border-[#E5B94F]">
+              <span className="relative h-11 w-11 overflow-hidden rounded-full border-[1.5px] border-white/30 bg-[#064E42] shadow transition group-hover:border-[#E5B94F]">
                 {avatarFor(p) ? (
                   <img src={avatarFor(p)} alt={p.name} className="h-full w-full object-cover" />
                 ) : (
@@ -611,7 +717,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   </span>
                 )}
               </span>
-              <span className="max-w-[54px] truncate text-[10px] font-semibold text-white/75">
+              <span className="max-w-[52px] truncate text-[10px] font-medium text-white/75">
                 {p.name}
               </span>
             </button>
@@ -620,7 +726,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             <button
               type="button"
               onClick={() => setShowAllListeners(true)}
-              className="grid h-11 w-11 place-items-center rounded-full border border-[#E5B94F]/50 bg-[#E5B94F]/12 text-xs font-extrabold text-[#F3CF68] hover:bg-[#E5B94F]/20"
+              className="mb-4 grid h-11 w-11 place-items-center rounded-full border-[1.5px] border-[#E5B94F]/75 bg-[#06222E] text-xs font-extrabold text-white hover:bg-[#E5B94F]/20"
             >
               +{listeners.length - 5}
             </button>
@@ -631,9 +737,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       </div>
 
-      {/* Signature Golden Request to Speak Stage (§5D + IMG_2cb39fb6) */}
+      {/* Signature Golden Request to Speak Stage (IMG_95e88d9d) OR Active Speaker Step-Down */}
       {!isStage ? (
-        <div className="relative px-4 pt-4 pb-3 text-center">
+        <div className="relative px-4 pt-5 pb-3 text-center">
           {room.allowRequests === false ? (
             <p className="py-3 text-xs font-semibold text-white/60">{t.reqDisabled}</p>
           ) : (
@@ -642,42 +748,59 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               onClick={() => setReqSheet(true)}
               className="group mx-auto flex flex-col items-center"
             >
-              <div className="flex items-center gap-4">
-                {/* Left turquoise equalizer */}
-                <span className="flex items-end gap-1 h-8" aria-hidden="true">
-                  <span className="w-1 h-3 rounded-full bg-[#3EF2DF]/50" />
-                  <span className="w-1 h-6 rounded-full bg-[#3EF2DF]/75" />
-                  <span className="w-1 h-4 rounded-full bg-[#3EF2DF]/60" />
-                  <span className="w-1 h-7 rounded-full bg-[#3EF2DF]/85" />
+              <div className="relative flex items-center gap-5">
+                {/* Left turquoise equalizer waves */}
+                <span className="flex items-center gap-1.5 h-10" aria-hidden="true">
+                  <span className="w-1.5 h-3.5 rounded-full bg-gradient-to-b from-[#3EF2DF]/45 to-[#064E42]" />
+                  <span className="w-1.5 h-7 rounded-full bg-gradient-to-b from-[#3EF2DF]/80 to-[#064E42]" />
+                  <span className="w-1.5 h-4 rounded-full bg-gradient-to-b from-[#3EF2DF]/60 to-[#064E42]" />
+                  <span className="w-1.5 h-10 rounded-full bg-gradient-to-b from-[#5FF8E8] to-[#0B6656]" />
+                  <span className="w-1.5 h-6 rounded-full bg-gradient-to-b from-[#3EF2DF]/75 to-[#064E42]" />
                 </span>
 
-                {/* Golden Glowing Mic Orb */}
-                <span className="relative grid h-20 w-20 place-items-center rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.38),rgba(229,185,79,0.06)_72%)] ring-2 ring-[#E5B94F]/80 shadow-[0_0_32px_rgba(229,185,79,0.35)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95">
-                  <Mic className="relative h-9 w-9 text-[#F3CF68] drop-shadow-[0_0_10px_rgba(229,185,79,0.75)]" />
+                {/* Glowing Golden Microphone Orb */}
+                <span className="relative grid h-[88px] w-[88px] place-items-center rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.42),rgba(229,185,79,0.08)_72%)] ring-2 ring-[#FCE188]/85 shadow-[0_0_38px_rgba(243,207,104,0.45)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95">
+                  <span className="pointer-events-none absolute -inset-3 rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.22),transparent_68%)]" />
+                  <GoldStudioMicSvg className="relative h-16 w-16 drop-shadow-[0_0_12px_rgba(243,207,104,0.65)]" />
                 </span>
 
-                {/* Right turquoise equalizer */}
-                <span className="flex items-end gap-1 h-8" aria-hidden="true">
-                  <span className="w-1 h-7 rounded-full bg-[#3EF2DF]/85" />
-                  <span className="w-1 h-4 rounded-full bg-[#3EF2DF]/60" />
-                  <span className="w-1 h-6 rounded-full bg-[#3EF2DF]/75" />
-                  <span className="w-1 h-3 rounded-full bg-[#3EF2DF]/50" />
+                {/* Right turquoise equalizer waves */}
+                <span className="flex items-center gap-1.5 h-10" aria-hidden="true">
+                  <span className="w-1.5 h-6 rounded-full bg-gradient-to-b from-[#3EF2DF]/75 to-[#064E42]" />
+                  <span className="w-1.5 h-10 rounded-full bg-gradient-to-b from-[#5FF8E8] to-[#0B6656]" />
+                  <span className="w-1.5 h-4 rounded-full bg-gradient-to-b from-[#3EF2DF]/60 to-[#064E42]" />
+                  <span className="w-1.5 h-7 rounded-full bg-gradient-to-b from-[#3EF2DF]/80 to-[#064E42]" />
+                  <span className="w-1.5 h-3.5 rounded-full bg-gradient-to-b from-[#3EF2DF]/45 to-[#064E42]" />
                 </span>
               </div>
 
-              <span className="mt-2.5 text-sm font-extrabold text-white">{t.tapToSpeak}</span>
+              <span className="mt-3 text-[15px] font-extrabold text-white">{t.tapToSpeak}</span>
               <span className="text-xs font-bold text-[#F3CF68]">{t.joinStage}</span>
-              <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-white/50">
+              <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-white/45">
                 <Volume2 className="h-3 w-3" /> {t.micClosedHint}
               </span>
             </button>
           )}
         </div>
       ) : (
-        <div className="px-4 pt-3 pb-2 text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#064E42] border border-[#3EF2DF]/30 px-3.5 py-1.5 text-xs font-bold text-[#3EF2DF]">
+        <div className="px-4 pt-3.5 pb-2 flex flex-wrap items-center justify-center gap-2 text-center">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#064E42] border border-[#3EF2DF]/35 px-3.5 py-1.5 text-xs font-bold text-[#3EF2DF]">
             <Sparkles className="h-3.5 w-3.5" /> {t.stage} · {speakers.length}
           </span>
+          {ctx.myRole === 'speaker' ? (
+            <button
+              type="button"
+              disabled={stepDownBusy}
+              onClick={() => {
+                setStepDownBusy(true);
+                void ctx.stepDownToListener().finally(() => setStepDownBusy(false));
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/12 px-3.5 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/22 disabled:opacity-50"
+            >
+              {stepDownBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
+              <span>{t.stepDown}</span>
+            </button>
+          ) : null}
         </div>
       )}
 
@@ -946,25 +1069,26 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             <div className="absolute -bottom-24 left-1/2 h-64 w-[120%] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(62,242,223,0.08),transparent_65%)]" />
           </div>
 
-          {/* ---- Compact Live Header ---- */}
+          {/* ---- Compact Live Header (IMG_95e88d9d) ---- */}
           <div className="relative z-10 flex items-center justify-between gap-2 px-4 pt-4">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => ctx.setRoomViewOpen(false)}
-                className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
+                className="grid h-8 w-8 place-items-center rounded-full bg-white/8 text-white/80 hover:bg-white/15"
                 aria-label={t.lobby}
                 title={t.lobby}
               >
                 <ChevronDown className="h-4 w-4" />
               </button>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#064E42] border border-[#3EF2DF]/30 px-2.5 py-1 text-[11px] font-extrabold">
-                <span className="h-2 w-2 rounded-full bg-[#3EF2DF] animate-pulse" /> {t.live}
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-xs font-bold text-white/90">
-                <Users className="h-3.5 w-3.5 text-[#F3CF68]" /> {ctx.participants.length}
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#083029] border border-[#3EF2DF]/25 px-3 py-1 text-xs font-extrabold">
+                <span className="h-2 w-2 rounded-full bg-[#34D399] shadow-[0_0_8px_#34D399] animate-pulse" /> {t.live}
               </span>
             </div>
+
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/10 px-3 py-1 text-xs font-bold text-white/95">
+              <Users className="h-3.5 w-3.5 text-white/75" /> {ctx.participants.length}
+            </span>
 
             <div className="flex items-center gap-1.5">
               {canMod ? (
@@ -972,7 +1096,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   <button
                     type="button"
                     onClick={() => setQueueModalOpen(true)}
-                    className="relative grid h-9 w-9 place-items-center rounded-full bg-white/10 text-[#F3CF68] hover:bg-white/20 lg:hidden"
+                    className="relative grid h-8 w-8 place-items-center rounded-full bg-white/10 text-[#F3CF68] hover:bg-white/20 lg:hidden"
                     aria-label={t.queueTitle}
                   >
                     <Hand className="h-4 w-4" />
@@ -985,7 +1109,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(true)}
-                    className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
+                    className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
                     aria-label={t.settingsTitle}
                   >
                     <Settings2 className="h-4 w-4" />
@@ -995,19 +1119,19 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <button
                 type="button"
                 onClick={() => void ctx.leaveRoom()}
-                className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-red-600"
+                className="grid h-8 w-8 place-items-center rounded-full text-white/90 hover:bg-red-600/80"
                 aria-label={t.leave}
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
           </div>
 
-          {/* Room title / Desktop topic banner */}
+          {/* Room title / Subtitle (IMG_95e88d9d) */}
           <div className="relative z-10 px-4 pt-2 pb-1 text-center lg:px-6 lg:pt-3">
             <div className="lg:mx-auto lg:max-w-lg lg:rounded-2xl lg:bg-gradient-to-r lg:from-[#064E42] lg:via-[#085A4D] lg:to-[#0A3142] lg:border lg:border-white/15 lg:px-5 lg:py-3.5 lg:text-start">
-              <h2 className="truncate text-lg font-extrabold text-white">{room.title}</h2>
-              <p className="mt-0.5 truncate text-xs font-semibold text-[#F3CF68]">
+              <h2 className="truncate text-[19px] font-extrabold tracking-tight text-white">{room.title}</h2>
+              <p className="mt-0.5 truncate text-xs font-semibold text-white/75 lg:text-[#F3CF68]">
                 {room.topic || t.groupChat} · {room.cefr}
                 {room.durationMinutes ? ` · ${room.durationMinutes} ${t.min}` : ''}
               </p>
@@ -1029,35 +1153,48 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           {/* Host/Speakers Stage + Listeners Grid + Golden Request Mic */}
           {renderStage()}
 
-          {/* Inline Chat Preview + Quick Input (mobile matching IMG_2cb39fb6) */}
+          {/* Inline Chat Preview + Quick Input (mobile matching IMG_95e88d9d) */}
           <div className="relative z-10 px-4 pt-1 pb-2 lg:hidden">
             {ctx.chat.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setMobileChatOpen(true)}
-                className="mb-2 flex w-full items-center gap-2 rounded-2xl bg-white/8 px-3 py-1.5 text-start"
-              >
-                <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
-                  {ctx.chat[ctx.chat.length - 1].username ? (
-                    <img
-                      src={usernameAvatarUrl(ctx.chat[ctx.chat.length - 1].username!)}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <span className="grid h-full w-full place-items-center text-[10px] font-bold text-[#F3CF68]">
-                      {initials(ctx.chat[ctx.chat.length - 1].name)}
+              (() => {
+                const lastMsg = ctx.chat[ctx.chat.length - 1];
+                const formattedAt = new Date(lastMsg.at).toLocaleTimeString(
+                  lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-US',
+                  { hour: 'numeric', minute: '2-digit' }
+                );
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setMobileChatOpen(true)}
+                    className="mb-2.5 flex w-full items-center gap-2.5 px-1 py-1 text-start"
+                  >
+                    <span className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#064E42]">
+                      {lastMsg.username ? (
+                        <img
+                          src={usernameAvatarUrl(lastMsg.username)}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="grid h-full w-full place-items-center text-[11px] font-bold text-[#F3CF68]">
+                          {initials(lastMsg.name)}
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-xs text-white/85">
-                  <strong className="me-1 text-[#F3CF68]">{ctx.chat[ctx.chat.length - 1].name}</strong>
-                  {ctx.chat[ctx.chat.length - 1].text}
-                </span>
-              </button>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-2 text-xs">
+                        <strong className="truncate font-extrabold text-white">{lastMsg.name}</strong>
+                        <span className="shrink-0 text-[11px] font-medium text-white/45">{formattedAt}</span>
+                      </span>
+                      <span className="block truncate text-xs text-white/90">{lastMsg.text}</span>
+                    </span>
+                  </button>
+                );
+              })()
             ) : null}
 
-            <div className="flex items-center gap-2 rounded-full border border-white/15 bg-[#071C2B]/80 px-3 py-1.5">
+            <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-[#061A26]/90 px-3.5 py-1.5">
+              <MessageSquare className="h-4 w-4 shrink-0 text-white/60" />
               <input
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
@@ -1071,7 +1208,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <button
                 type="button"
                 onClick={handleSendChat}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#064E42] text-white hover:bg-[#3EF2DF] hover:text-[#041B18]"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-[#0A2532] text-white hover:bg-[#3EF2DF] hover:text-[#041B18]"
                 aria-label={t.send}
               >
                 <Send className="h-3.5 w-3.5 rtl:-scale-x-100" />
@@ -1166,27 +1303,69 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
 
           {/* ======== STATE 2 PENDING OVERLAY (IMG_9695a272) ======== */}
           {!isStage && ctx.requestState === 'pending' ? (
-            <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#041B18]/80 px-5 backdrop-blur-md">
-              <div className="w-full max-w-xs rounded-[28px] border border-[#E5B94F]/45 bg-gradient-to-b from-[#062924]/95 to-[#071C2B]/95 p-6 text-center shadow-2xl">
-                <div className="relative mx-auto mb-4 h-20 w-20">
-                  <span className="absolute -inset-2 rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.45),transparent_70%)] animate-pulse" />
-                  <span className="relative grid h-full w-full place-items-center rounded-full bg-gradient-to-b from-[#F3CF68] to-[#C8962E] shadow-[0_0_32px_rgba(229,185,79,0.55)]">
-                    <Mic className="h-9 w-9 text-[#041B18]" />
-                  </span>
+            <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#04181D]/78 px-5 backdrop-blur-md">
+              <div className="relative mt-14 w-full max-w-[310px] rounded-[28px] border border-white/15 bg-gradient-to-b from-[#07262F]/95 via-[#061D26]/95 to-[#05161F]/95 px-6 pb-6 pt-16 text-center shadow-[0_26px_70px_rgba(0,0,0,0.65)]">
+                {/* Floating Golden Studio Mic on Illuminated Pedestal straddling card top */}
+                <div className="pointer-events-none absolute -top-[78px] left-1/2 flex -translate-x-1/2 flex-col items-center">
+                  <span className="absolute top-2 h-28 w-28 rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.38),transparent_68%)]" />
+                  <GoldStudioMicSvg className="relative z-10 h-28 w-28 drop-shadow-[0_0_18px_rgba(243,207,104,0.65)]" />
+                  <span className="-mt-4 h-5 w-36 rounded-[50%] border-2 border-[#FCE188]/85 bg-[radial-gradient(ellipse_at_center,rgba(243,207,104,0.35),transparent_70%)] shadow-[0_0_20px_rgba(243,207,104,0.6)]" />
                 </div>
-                <p className="text-lg font-extrabold text-white">{t.reqPending}</p>
-                <p className="mt-1.5 text-xs leading-relaxed text-white/70">{t.reqPendingSub}</p>
-                <Loader2 className="mx-auto my-4 h-6 w-6 animate-spin text-[#3EF2DF]" />
+
+                <p className="text-[19px] font-extrabold text-white">{t.reqPending}</p>
+                <p className="mt-2 text-xs leading-relaxed text-white/75">{t.reqPendingSub}</p>
+                <Loader2 className="mx-auto my-5 h-7 w-7 animate-spin text-[#3EF2DF]" />
                 <button
                   type="button"
                   onClick={() => {
                     void ctx.cancelRequest();
                     setReqSheet(false);
                   }}
-                  className="w-full rounded-full border-2 border-[#E5B94F]/80 py-2.5 text-sm font-extrabold text-white transition hover:bg-[#E5B94F]/15"
+                  className="w-full rounded-full border-[1.5px] border-[#E5B94F] py-2.5 text-sm font-extrabold text-white transition hover:bg-[#E5B94F]/15"
                 >
                   {t.reqCancel}
                 </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* ======== INCOMING HOST STAGE INVITATION PROMPT (Accept / Decline) ======== */}
+          {!isStage && ctx.incomingStageInvite ? (
+            <div className="absolute inset-0 z-[35] flex items-center justify-center bg-[#04181D]/82 px-5 backdrop-blur-md">
+              <div className="relative mt-12 w-full max-w-[320px] rounded-[28px] border border-[#E5B94F]/55 bg-gradient-to-b from-[#07292E]/95 to-[#061822]/95 px-6 pb-6 pt-14 text-center shadow-[0_24px_65px_rgba(0,0,0,0.7)]">
+                <div className="pointer-events-none absolute -top-[68px] left-1/2 flex -translate-x-1/2 flex-col items-center">
+                  <span className="absolute top-2 h-24 w-24 rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.45),transparent_70%)] animate-pulse" />
+                  <GoldStudioMicSvg className="relative z-10 h-24 w-24 drop-shadow-[0_0_16px_rgba(243,207,104,0.75)]" />
+                </div>
+                <p className="text-lg font-extrabold text-[#F3CF68]">{t.stageInviteTitle}</p>
+                <p className="mt-2 text-xs leading-relaxed text-white/85">
+                  <strong className="text-white">{ctx.incomingStageInvite.byName}</strong> {t.stageInviteSub}
+                </p>
+                <div className="mt-5 space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={stageInviteBusy}
+                    onClick={() => {
+                      setStageInviteBusy(true);
+                      void ctx.respondStageInvite('accepted').finally(() => setStageInviteBusy(false));
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#F9DD7B] to-[#E5B94F] py-2.5 text-sm font-extrabold text-[#041B18] shadow-lg disabled:opacity-50"
+                  >
+                    {stageInviteBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mic className="h-4 w-4" />}
+                    <span>{t.stageInviteAccept}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stageInviteBusy}
+                    onClick={() => {
+                      setStageInviteBusy(true);
+                      void ctx.respondStageInvite('declined').finally(() => setStageInviteBusy(false));
+                    }}
+                    className="w-full rounded-full border border-white/25 bg-white/5 py-2.5 text-xs font-bold text-white/85 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    {t.stageInviteDecline}
+                  </button>
+                </div>
               </div>
             </div>
           ) : null}
@@ -1203,7 +1382,18 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* Polite Decline / Peer / Mute Toasts */}
+          {/* Polite Decline / Stage Invite / Peer / Mute Toasts */}
+          {ctx.stageInviteSentToast ? (
+            <div className="absolute inset-x-4 top-16 z-30 rounded-2xl border border-[#3EF2DF]/45 bg-[#062924]/95 px-4 py-2.5 text-center text-xs font-semibold text-[#3EF2DF] shadow-lg">
+              {t.stageInviteSent} ({ctx.stageInviteSentToast.trim()}) ✓
+            </div>
+          ) : null}
+          {ctx.stageInviteResultToast ? (
+            <div className="absolute inset-x-4 top-16 z-30 rounded-2xl border border-[#E5B94F]/45 bg-[#062924]/95 px-4 py-2.5 text-center text-xs font-semibold text-white shadow-lg">
+              <strong className="text-[#F3CF68]">{ctx.stageInviteResultToast.name}</strong>{' '}
+              {ctx.stageInviteResultToast.decision === 'accepted' ? t.stageInviteAccepted : t.stageInviteDeclined}
+            </div>
+          ) : null}
           {ctx.declineToast ? (
             <div className="absolute inset-x-4 top-16 z-30 rounded-2xl border border-[#E5B94F]/40 bg-[#062924]/95 px-4 py-2.5 text-center text-xs font-semibold text-white/90 shadow-lg">
               {t.declinedToast}
@@ -1493,6 +1683,26 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {selectedPeer.userId === ctx.myUserId && ctx.myRole === 'speaker' ? (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  disabled={stepDownBusy}
+                  onClick={() => {
+                    setStepDownBusy(true);
+                    void ctx.stepDownToListener().finally(() => {
+                      setStepDownBusy(false);
+                      setSelectedPeer(null);
+                    });
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-full border border-[#E5B94F]/60 bg-[#E5B94F]/12 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-[#F3CF68]"
+                >
+                  {stepDownBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+                  <span>{t.stepDown}</span>
+                </button>
+              </div>
+            ) : null}
 
             {canMod && selectedPeer.userId !== ctx.myUserId && selectedPeer.role !== 'host' ? (
               <div className="mt-4 space-y-2">

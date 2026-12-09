@@ -23,6 +23,14 @@ export interface RoomParticipantPreview {
   avatarV: number;
 }
 
+export interface StageInviteInfo {
+  inviteId: number;
+  roomId: string;
+  roomTitle: string;
+  byUserId: string;
+  byName: string;
+}
+
 export interface LiveRoom {
   id: string;
   ownerId: string;
@@ -250,6 +258,7 @@ export function joinLiveRoom(roomId: string): Promise<{
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
   wsPath: string;
+  pendingStageInvite?: StageInviteInfo | null;
   room: LiveRoom;
 }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
@@ -265,6 +274,31 @@ export function endLiveRoom(roomId: string): Promise<{ ok: boolean }> {
 
 export function changeParticipantRole(roomId: string, target: string, role: 'speaker' | 'listener'): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/role`, { method: 'POST', body: JSON.stringify({ target, role }) });
+}
+
+export function inviteListenerToStage(roomId: string, target: string): Promise<{ ok: boolean; inviteId: number }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/stage-invite`, {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  });
+}
+
+export function respondToStageInvite(
+  roomId: string,
+  inviteId: number,
+  decision: 'accepted' | 'declined'
+): Promise<{ ok: boolean; decision: 'accepted' | 'declined' }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/stage-invite/respond`, {
+    method: 'POST',
+    body: JSON.stringify({ inviteId, decision }),
+  });
+}
+
+export function stepDownFromStage(roomId: string): Promise<{ ok: boolean; role: 'listener' }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/step-down`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
 }
 
 export function toggleModerator(roomId: string, target: string, isModerator: boolean): Promise<{ ok: boolean; isModerator: boolean }> {

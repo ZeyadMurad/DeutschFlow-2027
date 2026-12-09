@@ -27,12 +27,16 @@ import {
   decideSpeakingRequest,
   endLiveRoom,
   fetchRoomVocab,
+  inviteListenerToStage,
   joinLiveRoom,
   leaveLiveRoom,
+  respondToStageInvite,
+  stepDownFromStage,
   toggleModerator,
   updateLiveRoom,
   type LiveRoom,
   type SharedVocabItem,
+  type StageInviteInfo,
 } from './liveCommunityApi';
 import { useUserData } from '../context/UserDataContext';
 import type { CEFRLevel, UILanguage } from '../types/media';
@@ -80,6 +84,9 @@ interface LiveRoomContextValue {
   vocab: SharedVocabItem[];
   dictSaved: Record<number, string>;
   lastInvitation: { invitationId: string; from: string; senderId: string } | null;
+  incomingStageInvite: StageInviteInfo | null;
+  stageInviteSentToast: string;
+  stageInviteResultToast: { name: string; decision: 'accepted' | 'declined' } | null;
   roomViewOpen: boolean;
   joinRoom: (roomId: string) => Promise<boolean>;
   setRoomViewOpen: (open: boolean) => void;
@@ -89,6 +96,8 @@ interface LiveRoomContextValue {
   toggleMic: () => Promise<void>;
   requestToSpeak: (note?: string) => void;
   cancelRequest: () => Promise<void>;
+  respondStageInvite: (decision: 'accepted' | 'declined') => Promise<void>;
+  stepDownToListener: () => Promise<void>;
   sendChat: (text: string) => void;
   hostPromote: (userId: string) => Promise<void>;
   hostDemote: (userId: string) => Promise<void>;
@@ -190,11 +199,15 @@ export const LiveRoomProvider: React.FC<{
   const [vocab, setVocab] = useState<SharedVocabItem[]>([]);
   const [manualDictSaved, setManualDictSaved] = useState<Record<number, string>>({});
   const [lastInvitation, setLastInvitation] = useState<{ invitationId: string; from: string; senderId: string } | null>(null);
+  const [incomingStageInvite, setIncomingStageInvite] = useState<StageInviteInfo | null>(null);
+  const [stageInviteSentToast, setStageInviteSentToast] = useState('');
+  const [stageInviteResultToast, setStageInviteResultToast] = useState<{ name: string; decision: 'accepted' | 'declined' } | null>(null);
   const [roomViewOpen, setRoomViewOpen] = useState(false);
   const [audioTick, setAudioTick] = useState(0);
 
   const sessionRef = useRef<LiveAudioSession | null>(null);
   const activeRef = useRef<ActiveRoom | null>(null);
+  const participantsRef = useRef<LivePeerInfo[]>([]);
   const rejoinTimerRef = useRef<number | null>(null);
   const rejoinAttemptsRef = useRef(0);
   const autoMicDoneRef = useRef(false);
@@ -257,6 +270,7 @@ export const LiveRoomProvider: React.FC<{
         setMyRole(you.role);
         myRoleRef.current = you.role;
         setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
+        participantsRef.current = ps;
         setParticipants(ps);
         setMicMutedPeers((prev) => {
           const next = { ...prev };
@@ -294,6 +308,7 @@ export const LiveRoomProvider: React.FC<{
         setAudioTick((k) => k + 1);
       },
       onPresence: (ps) => {
+        participantsRef.current = ps;
         setParticipants(ps);
         setMicMutedPeers((prev) => {
           const next = { ...prev };
@@ -326,6 +341,7 @@ export const LiveRoomProvider: React.FC<{
         if (userId === myUserIdOf() && role !== 'listener' && myRoleRef.current === 'listener') {
           setStageWelcome(true);
           setDeclineToast(false);
+          setIncomingStageInvite(null);
           window.setTimeout(() => setStageWelcome(false), 4200);
           window.setTimeout(() => {
             void sessionRef.current?.enableMic().then((r) => {
@@ -353,7 +369,11 @@ export const LiveRoomProvider: React.FC<{
             setMyIsModerator(role === 'host' || Boolean(isMod));
           }
         }
-        setParticipants((prev) => prev.map((p) => (p.userId === userId ? { ...p, role } : p)));
+        setParticipants((prev) => {
+          const next = prev.map((p) => (p.userId === userId ? { ...p, role } : p));
+          participantsRef.current = next;
+          return next;
+        });
       },
       onModeratorChange: (userId, isMod) => {
         if (userId === myUserIdOf()) {
@@ -421,6 +441,18 @@ export const LiveRoomProvider: React.FC<{
       onLiveInvitation: (info) => setLastInvitation(info),
       onLiveInvitationResult: () => undefined,
       onLiveClassSession: () => undefined,
+      onStageInvite: (info) => {
+        if (myRoleRef.current === 'listener') {
+          setIncomingStageInvite(info);
+        }
+      },
+      onStageInviteResult: (info) => {
+        setStageInviteResultToast({
+          name: info.targetName || info.targetUserId,
+          decision: info.decision,
+        });
+        window.setTimeout(() => setStageInviteResultToast(null), 5000);
+      },
     });
 
     function myUserIdOf(): string {
@@ -471,6 +503,9 @@ export const LiveRoomProvider: React.FC<{
         setAudioBlocked(false);
         setManualDictSaved({});
         setDeclineToast(false);
+        setIncomingStageInvite(res.pendingStageInvite || null);
+        setStageInviteSentToast('');
+        setStageInviteResultToast(null);
         setRoomViewOpen(true);
         void fetchRoomVocab(roomId).then((r) => setVocab(r.items)).catch(() => undefined);
         sessionRef.current = session;
@@ -489,11 +524,15 @@ export const LiveRoomProvider: React.FC<{
     const act = activeRef.current;
     finishSession(true);
     activeRef.current = null;
+    participantsRef.current = [];
     setActive(null);
     setRoomViewOpen(false);
     setClosed(null);
     setMyIsModerator(false);
     setUnreadChatCount(0);
+    setIncomingStageInvite(null);
+    setStageInviteSentToast('');
+    setStageInviteResultToast(null);
     if (act) {
       try {
         await leaveLiveRoom(act.room.id);
@@ -505,10 +544,12 @@ export const LiveRoomProvider: React.FC<{
 
   const dismissClosed = useCallback(() => {
     activeRef.current = null;
+    participantsRef.current = [];
     setActive(null);
     setRoomViewOpen(false);
     setClosed(null);
     setMyIsModerator(false);
+    setIncomingStageInvite(null);
   }, []);
 
   const toggleMic = useCallback(async () => {
@@ -555,6 +596,35 @@ export const LiveRoomProvider: React.FC<{
     }
   }, []);
 
+  const respondStageInvite = useCallback(
+    async (decision: 'accepted' | 'declined') => {
+      const inv = incomingStageInvite;
+      if (!inv) return;
+      try {
+        await respondToStageInvite(inv.roomId, inv.inviteId, decision);
+        setIncomingStageInvite(null);
+      } catch {
+        setIncomingStageInvite(null);
+      }
+    },
+    [incomingStageInvite]
+  );
+
+  const stepDownToListener = useCallback(async () => {
+    const act = activeRef.current;
+    if (!act || myRoleRef.current !== 'speaker') return;
+    try {
+      await stepDownFromStage(act.room.id);
+      sessionRef.current?.applyRoleChange('listener');
+      setMyRole('listener');
+      myRoleRef.current = 'listener';
+      setMicState('off');
+      setMicError('');
+    } catch {
+      // keep current state on error
+    }
+  }, []);
+
   const sendChat = useCallback((text: string) => {
     const clean = text.trim();
     if (!clean) return;
@@ -564,8 +634,12 @@ export const LiveRoomProvider: React.FC<{
   const hostPromote = useCallback(async (userId: string) => {
     const act = activeRef.current;
     if (!act) return;
+    const targetName =
+      participantsRef.current.find((p) => p.userId === userId)?.name || '';
     try {
-      await changeParticipantRole(act.room.id, userId, 'speaker');
+      await inviteListenerToStage(act.room.id, userId);
+      setStageInviteSentToast(targetName || ' ');
+      window.setTimeout(() => setStageInviteSentToast(''), 4200);
     } catch {
       // authorization failures stay silent / via WS
     }
@@ -804,6 +878,9 @@ export const LiveRoomProvider: React.FC<{
     vocab,
     dictSaved,
     lastInvitation,
+    incomingStageInvite,
+    stageInviteSentToast,
+    stageInviteResultToast,
     roomViewOpen,
     joinRoom,
     setRoomViewOpen,
@@ -813,6 +890,8 @@ export const LiveRoomProvider: React.FC<{
     toggleMic,
     requestToSpeak,
     cancelRequest,
+    respondStageInvite,
+    stepDownToListener,
     sendChat,
     hostPromote,
     hostDemote,

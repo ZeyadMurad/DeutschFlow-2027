@@ -581,3 +581,15 @@ ALTER TABLE live_partner_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_shared_vocab ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_teacher_feedback ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_topics ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_stage_invitations (
+  id             bigserial PRIMARY KEY,
+  room_id        text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  target_user_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  invited_by     uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status         text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','cancelled')),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  responded_at   timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_live_stage_invites_target ON live_stage_invitations(room_id, target_user_id, status);
+ALTER TABLE live_stage_invitations ENABLE ROW LEVEL SECURITY;
