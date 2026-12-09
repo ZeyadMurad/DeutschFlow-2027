@@ -275,6 +275,16 @@ export const SocialSection: React.FC<{ lang: UILanguage; onBack: () => void; emb
   useEffect(() => {
     void loadMe();
     void loadFriends();
+    const syncAll = () => {
+      void loadMe();
+      void loadFriends();
+    };
+    window.addEventListener('deutschflow:friends-changed', syncAll);
+    window.addEventListener('deutschflow:profile-updated', syncAll);
+    return () => {
+      window.removeEventListener('deutschflow:friends-changed', syncAll);
+      window.removeEventListener('deutschflow:profile-updated', syncAll);
+    };
   }, [loadMe, loadFriends]);
 
   useEffect(() => {

@@ -222,16 +222,28 @@ export async function updateSocialPrivacy(patch: Partial<SocialPrefs>): Promise<
 
 export interface FriendsPayload {
   friends: Array<{
+    userId?: string;
     username: string;
     displayName: string;
     avatarUrl: string;
+    avatarV?: number;
     level: string | null;
+    country?: string;
     streak: number;
     weekXp: number;
+    liveNow?: boolean;
     friendsSince: string;
   }>;
   incomingRequests: Array<{ id: number; requester_username: string; requester_display: string; created_at: string }>;
   outgoingRequests: Array<{ id: number; addressee_username: string; addressee_display: string; created_at: string }>;
+}
+
+function notifyFriendsChanged(): void {
+  try {
+    window.dispatchEvent(new CustomEvent('deutschflow:friends-changed'));
+  } catch {
+    // ignore outside browser
+  }
 }
 
 export async function fetchFriends(): Promise<FriendsPayload> {
@@ -239,30 +251,38 @@ export async function fetchFriends(): Promise<FriendsPayload> {
 }
 
 export async function sendFriendRequest(username: string): Promise<{ ok: boolean; autoAccepted?: boolean; pending?: boolean }> {
-  return phase3Fetch('/api/social/friends/request', {
+  const res = await phase3Fetch<{ ok: boolean; autoAccepted?: boolean; pending?: boolean }>('/api/social/friends/request', {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify({ username }),
   });
+  notifyFriendsChanged();
+  return res;
 }
 
 export async function cancelFriendRequest(requestId: number): Promise<{ ok: boolean; cancelled: boolean }> {
-  return phase3Fetch(`/api/social/friends/request/${encodeURIComponent(String(requestId))}`, { method: 'DELETE', headers: authHeaders() });
+  const res = await phase3Fetch<{ ok: boolean; cancelled: boolean }>(`/api/social/friends/request/${encodeURIComponent(String(requestId))}`, { method: 'DELETE', headers: authHeaders() });
+  notifyFriendsChanged();
+  return res;
 }
 
 export async function respondFriendRequest(requestId: number, action: 'accept' | 'reject'): Promise<{ ok: boolean }> {
-  return phase3Fetch('/api/social/friends/respond', {
+  const res = await phase3Fetch<{ ok: boolean }>('/api/social/friends/respond', {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify({ requestId, action }),
   });
+  notifyFriendsChanged();
+  return res;
 }
 
 export async function removeFriend(username: string): Promise<{ ok: boolean }> {
-  return phase3Fetch(`/api/social/friends/${encodeURIComponent(username)}`, {
+  const res = await phase3Fetch<{ ok: boolean }>(`/api/social/friends/${encodeURIComponent(username)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   });
+  notifyFriendsChanged();
+  return res;
 }
 
 // ---------------------------------------------------------------------------

@@ -209,6 +209,11 @@ const DeutschFlowWorkspace: React.FC = () => {
   // reachable from the avatar button in the top bar AND from Settings.
   const [accountOpen, setAccountOpen] = useState(false);
   const [avatarBust, setAvatarBust] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const onProfileUpdated = () => setAvatarBust(Date.now());
+    window.addEventListener('deutschflow:profile-updated', onProfileUpdated);
+    return () => window.removeEventListener('deutschflow:profile-updated', onProfileUpdated);
+  }, []);
 
   // Side drawer (☰) + super-admin identity + platform notices badge +
   // legal document viewer. The super-admin identity comes from the SERVER

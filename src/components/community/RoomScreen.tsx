@@ -332,6 +332,21 @@ function initials(name: string): string {
   return s ? s[0].toUpperCase() : '?';
 }
 
+const RoomAvatar: React.FC<{ src?: string; name: string; fallbackClass?: string }> = ({
+  src,
+  name,
+  fallbackClass = 'text-xs font-extrabold text-[#F3CF68]',
+}) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  if (src && !failed) {
+    return <img src={src} alt={name} className="h-full w-full object-cover" onError={() => setFailed(true)} />;
+  }
+  return <span className={`grid h-full w-full place-items-center ${fallbackClass}`}>{initials(name)}</span>;
+};
+
 function genderHint(article: string): string {
   const a = article.trim().toLowerCase();
   if (a === 'der') return '(m)';
@@ -510,7 +525,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     setInviteOpen(true);
     setFriendsLoading(true);
     try {
-      const res = await fetchPartnerCandidates({});
+      const res = await fetchPartnerCandidates({ onlyFriends: true });
       setFriends(res.partners.filter((p) => p.isFriend));
     } catch {
       setFriends([]);
@@ -609,11 +624,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             }`}
           >
             <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#062924]">
-              {avatarFor(p) ? (
-                <img src={avatarFor(p)} alt={p.name} className="h-full w-full object-cover" />
-              ) : (
-                <span className="text-xl font-extrabold text-[#F3CF68]">{initials(p.name)}</span>
-              )}
+              <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xl font-extrabold text-[#F3CF68]" />
             </div>
 
             {/* Dark circular mic status badge (IMG_95e88d9d) */}
@@ -709,13 +720,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               className="group relative flex flex-col items-center gap-1"
             >
               <span className="relative h-11 w-11 overflow-hidden rounded-full border-[1.5px] border-white/30 bg-[#064E42] shadow transition group-hover:border-[#E5B94F]">
-                {avatarFor(p) ? (
-                  <img src={avatarFor(p)} alt={p.name} className="h-full w-full object-cover" />
-                ) : (
-                  <span className="grid h-full w-full place-items-center text-xs font-bold text-[#F3CF68]">
-                    {initials(p.name)}
-                  </span>
-                )}
+                <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xs font-bold text-[#F3CF68]" />
               </span>
               <span className="max-w-[52px] truncate text-[10px] font-medium text-white/75">
                 {p.name}
@@ -1011,11 +1016,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             className="flex items-center gap-2.5 rounded-2xl bg-white/8 border border-white/10 p-2.5"
           >
             <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[#064E42]">
-              {q.username ? (
-                <img src={usernameAvatarUrl(q.username)} alt={q.name} className="h-full w-full object-cover" />
-              ) : (
-                <span className="text-xs font-extrabold text-[#F3CF68]">{initials(q.name)}</span>
-              )}
+              <RoomAvatar src={q.username ? usernameAvatarUrl(q.username) : ''} name={q.name} />
             </span>
             <div className="min-w-0 flex-1 text-start">
               <div className="flex items-center gap-1.5">
@@ -1169,17 +1170,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     className="mb-2.5 flex w-full items-center gap-2.5 px-1 py-1 text-start"
                   >
                     <span className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#064E42]">
-                      {lastMsg.username ? (
-                        <img
-                          src={usernameAvatarUrl(lastMsg.username)}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span className="grid h-full w-full place-items-center text-[11px] font-bold text-[#F3CF68]">
-                          {initials(lastMsg.name)}
-                        </span>
-                      )}
+                      <RoomAvatar
+                        src={lastMsg.username ? usernameAvatarUrl(lastMsg.username) : ''}
+                        name={lastMsg.name}
+                        fallbackClass="text-[11px] font-bold text-[#F3CF68]"
+                      />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2 text-xs">
@@ -1478,13 +1473,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 {ctx.chat.map((m, i) => (
                   <div key={`${m.at}-${i}`} className="flex items-start gap-2.5">
                     <span className="h-8 w-8 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
-                      {m.username ? (
-                        <img src={usernameAvatarUrl(m.username)} alt={m.name} className="h-full w-full object-cover" />
-                      ) : (
-                        <span className="grid h-full w-full place-items-center text-[11px] font-bold text-[#F3CF68]">
-                          {initials(m.name)}
-                        </span>
-                      )}
+                      <RoomAvatar
+                        src={m.username ? usernameAvatarUrl(m.username) : ''}
+                        name={m.name}
+                        fallbackClass="text-[11px] font-bold text-[#F3CF68]"
+                      />
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-bold text-[#F3CF68]">
@@ -1555,13 +1548,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               {ctx.chat.map((m, i) => (
                 <div key={`${m.at}-${i}`} className="flex items-start gap-2">
                   <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
-                    {m.username ? (
-                      <img src={usernameAvatarUrl(m.username)} alt={m.name} className="h-full w-full object-cover" />
-                    ) : (
-                      <span className="grid h-full w-full place-items-center text-[10px] font-bold text-[#F3CF68]">
-                        {initials(m.name)}
-                      </span>
-                    )}
+                    <RoomAvatar
+                      src={m.username ? usernameAvatarUrl(m.username) : ''}
+                      name={m.name}
+                      fallbackClass="text-[10px] font-bold text-[#F3CF68]"
+                    />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] font-bold text-[#F3CF68]">
@@ -1659,13 +1650,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           >
             <div className="flex items-center gap-3">
               <span className="h-14 w-14 overflow-hidden rounded-full bg-[#064E42] ring-2 ring-[#E5B94F]">
-                {avatarFor(selectedPeer) ? (
-                  <img src={avatarFor(selectedPeer)} alt={selectedPeer.name} className="h-full w-full object-cover" />
-                ) : (
-                  <span className="grid h-full w-full place-items-center text-lg font-extrabold text-[#F3CF68]">
-                    {initials(selectedPeer.name)}
-                  </span>
-                )}
+                <RoomAvatar
+                  src={avatarFor(selectedPeer)}
+                  name={selectedPeer.name}
+                  fallbackClass="text-lg font-extrabold text-[#F3CF68]"
+                />
               </span>
               <div className="min-w-0 flex-1">
                 <h4 className="truncate text-base font-extrabold text-[#071C2B] dark:text-white">{selectedPeer.name}</h4>
@@ -1894,11 +1883,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     key={f.userId}
                     className="flex items-center gap-2.5 rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2"
                   >
-                    <img
-                      src={usernameAvatarUrl(f.username, f.avatarV)}
-                      alt={f.displayName}
-                      className="h-9 w-9 rounded-full object-cover bg-[#064E42]"
-                    />
+                    <span className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
+                      <RoomAvatar src={usernameAvatarUrl(f.username, f.avatarV)} name={f.displayName} />
+                    </span>
                     <span className="min-w-0 flex-1 truncate text-xs font-extrabold text-[#071C2B] dark:text-white">
                       {f.displayName}
                     </span>

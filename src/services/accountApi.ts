@@ -26,6 +26,7 @@ export interface AccountProfile {
   coins: number;
   profile_complete: boolean;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface AccountMeResponse {

@@ -39,7 +39,12 @@ import {
   type SpeakingHistoryResponse,
 } from '../../services/liveCommunityApi';
 import { avatarUrl, fetchAccountMe, usernameAvatarUrl, type AccountProfile } from '../../services/accountApi';
+import { useAuth } from '../../context/AuthContext';
 import type { UILanguage } from '../../types/media';
+import tileLiveRooms from '../../assets/images/tile_live_rooms_1796859253477.jpg';
+import tileFindPartner from '../../assets/images/tile_find_partner_1796859252950.jpg';
+import tileMyFriends from '../../assets/images/tile_my_friends_1796859253962.jpg';
+import tileMyClasses from '../../assets/images/tile_my_classes_1796859253413.jpg';
 import { RoomsDiscovery } from './RoomsDiscovery';
 import { PartnerDiscovery, FriendsTab } from './PartnerDiscovery';
 import { ClassesTab } from './ClassesTab';
@@ -185,6 +190,7 @@ export const LiveCommunitySection: React.FC<{
 }> = ({ lang, onBack, initialTab = 'landing', deepLinkRoomId, onRoomConsumed }) => {
   const t = T[lang];
   const ctx = useLiveRoom();
+  const { profileVersion } = useAuth();
   const [tab, setTab] = useState<CommunityTab>(initialTab);
   const [openCreateOnRooms, setOpenCreateOnRooms] = useState(false);
   const [capabilitiesOk, setCapabilitiesOk] = useState(true);
@@ -193,6 +199,7 @@ export const LiveCommunitySection: React.FC<{
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [history, setHistory] = useState<SpeakingHistoryResponse | null>(null);
   const [me, setMe] = useState<AccountProfile | null>(null);
+  const [meAvatarFailed, setMeAvatarFailed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [wsInviteToast, setWsInviteToast] = useState<string>('');
 
@@ -210,7 +217,10 @@ export const LiveCommunitySection: React.FC<{
         setInvites(inv.incoming);
         setRooms(rms.rooms.slice(0, 4));
         if (hist) setHistory(hist);
-        if (acct?.profile) setMe(acct.profile);
+        if (acct?.profile) {
+          setMe(acct.profile);
+          setMeAvatarFailed(false);
+        }
       }
     } catch {
       setCapabilitiesOk(false);
@@ -233,15 +243,29 @@ export const LiveCommunitySection: React.FC<{
     const poll = window.setInterval(() => void loadLanding(), 20_000);
     return () => window.clearInterval(poll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadLanding, deepLinkRoomId, refreshKey]);
+  }, [loadLanding, deepLinkRoomId, refreshKey, profileVersion]);
+
+  useEffect(() => {
+    const bumpRefresh = () => {
+      setRefreshKey((k) => k + 1);
+      void loadLanding();
+    };
+    window.addEventListener('deutschflow:profile-updated', bumpRefresh);
+    window.addEventListener('deutschflow:friends-changed', bumpRefresh);
+    return () => {
+      window.removeEventListener('deutschflow:profile-updated', bumpRefresh);
+      window.removeEventListener('deutschflow:friends-changed', bumpRefresh);
+    };
+  }, [loadLanding]);
 
   useEffect(() => {
     if (ctx.lastInvitation) {
       setWsInviteToast(ctx.lastInvitation.from);
-      const timer = window.setTimeout(() => setWsInviteToast(''), 6000);
+      void loadLanding();
+      const timer = window.setTimeout(() => setWsInviteToast(''), 8000);
       return () => window.clearTimeout(timer);
     }
-  }, [ctx.lastInvitation]);
+  }, [ctx.lastInvitation, loadLanding]);
 
   const respond = async (id: string, decision: 'accepted' | 'declined') => {
     try {
@@ -314,14 +338,25 @@ export const LiveCommunitySection: React.FC<{
               </div>
               <div className="flex items-center gap-2">
                 {me ? (
-                  <span className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#E5B94F]/60 bg-[#064E42]">
-                    {me.has_avatar ? (
-                      <img src={avatarUrl(me.user_id)} alt={me.display_name || me.username} className="h-full w-full object-cover" />
-                    ) : (
-                      <span className="text-xs font-extrabold text-[#F3CF68]">
-                        {(me.display_name || me.username || 'D')[0].toUpperCase()}
-                      </span>
-                    )}
+                  <span
+                    title={me.display_name || me.username}
+                    className="relative flex h-9 w-9 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#E5B94F]/70 bg-[#064E42]"
+                  >
+                    <span className="text-xs font-extrabold text-[#F3CF68]">
+                      {(me.display_name || me.username || 'D')[0].toUpperCase()}
+                    </span>
+                    {me.has_avatar && !meAvatarFailed ? (
+                      <img
+                        src={avatarUrl(
+                          me.user_id,
+                          (Date.parse(String(me.updated_at || '')) || 0) + profileVersion
+                        )}
+                        alt={me.display_name || me.username}
+                        referrerPolicy="no-referrer"
+                        onError={() => setMeAvatarFailed(true)}
+                        className="absolute inset-0 h-full w-full object-cover"
+                      />
+                    ) : null}
                   </span>
                 ) : null}
               </div>
@@ -365,7 +400,7 @@ export const LiveCommunitySection: React.FC<{
                 <ArrowRight className="h-4 w-4 rtl:-scale-x-100" />
               </button>
 
-              {/* 4 Feature Navigation Cards inside dark hero surface (matching IMG_738f3cbe) */}
+              {/* 4 Feature Navigation Cards with real thematic photography backgrounds */}
               <div className="mt-6 grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
                   {
@@ -373,28 +408,32 @@ export const LiveCommunitySection: React.FC<{
                     icon: <Radio className="h-6 w-6 text-[#3EF2DF]" />,
                     title: t.liveRooms,
                     sub: t.liveRoomsSub,
-                    accent: 'from-[#0B5A50]/85 to-[#072B2E]/95 border-[#3EF2DF]/25',
+                    bg: tileLiveRooms,
+                    accent: 'from-[#064E42]/60 via-[#032F2A]/75 to-[#021917]/95 border-[#3EF2DF]/30',
                   },
                   {
                     id: 'partner' as CommunityTab,
                     icon: <Handshake className="h-6 w-6 text-[#F3CF68]" />,
                     title: t.findPartner,
                     sub: t.findPartnerSub,
-                    accent: 'from-[#0A3142]/85 to-[#071C2B]/95 border-[#E5B94F]/25',
+                    bg: tileFindPartner,
+                    accent: 'from-[#071C2B]/55 via-[#032F2A]/75 to-[#021917]/95 border-[#E5B94F]/30',
                   },
                   {
                     id: 'friends' as CommunityTab,
                     icon: <Users className="h-6 w-6 text-[#F3CF68]" />,
                     title: t.myFriends,
                     sub: t.myFriendsSub,
-                    accent: 'from-[#064E42]/85 to-[#032F2A]/95 border-[#3EF2DF]/20',
+                    bg: tileMyFriends,
+                    accent: 'from-[#064E42]/55 via-[#032F2A]/75 to-[#021917]/95 border-[#3EF2DF]/25',
                   },
                   {
                     id: 'classes' as CommunityTab,
                     icon: <GraduationCap className="h-6 w-6 text-[#F3CF68]" />,
                     title: t.myClasses,
                     sub: t.myClassesSub,
-                    accent: 'from-[#083F39]/85 to-[#041F21]/95 border-[#E5B94F]/25',
+                    bg: tileMyClasses,
+                    accent: 'from-[#071C2B]/55 via-[#042420]/75 to-[#021917]/95 border-[#E5B94F]/30',
                   },
                 ].map((card) => (
                   <button
@@ -404,13 +443,28 @@ export const LiveCommunitySection: React.FC<{
                       setOpenCreateOnRooms(false);
                       setTab(card.id);
                     }}
-                    className={`group flex flex-col items-center justify-center rounded-2xl border bg-gradient-to-b ${card.accent} px-3 py-4 text-center shadow-lg transition hover:-translate-y-0.5 hover:border-[#E5B94F]/60 active:scale-[0.98]`}
+                    className="group relative flex min-h-[124px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-[#032F2A] px-3 py-4 text-center shadow-lg transition hover:-translate-y-0.5 hover:border-[#E5B94F]/70 active:scale-[0.98]"
                   >
-                    <span className="mb-2 grid h-11 w-11 place-items-center rounded-2xl bg-white/8 transition group-hover:scale-105">
+                    <img
+                      src={card.bg}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55 transition-transform duration-500 group-hover:scale-105"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${card.accent}`}
+                    />
+                    <span className="relative z-10 mb-2 grid h-11 w-11 place-items-center rounded-2xl border border-white/15 bg-[#041B18]/65 backdrop-blur-sm shadow-sm transition group-hover:scale-105">
                       {card.icon}
                     </span>
-                    <span className="text-sm font-extrabold text-white">{card.title}</span>
-                    <span className="mt-0.5 line-clamp-1 text-[11px] font-medium text-white/65">{card.sub}</span>
+                    <span className="relative z-10 text-sm font-extrabold text-white drop-shadow-sm">
+                      {card.title}
+                    </span>
+                    <span className="relative z-10 mt-0.5 line-clamp-1 text-[11px] font-medium text-white/80 drop-shadow-sm">
+                      {card.sub}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -682,10 +736,32 @@ export const LiveCommunitySection: React.FC<{
         <ClassesTab lang={lang} onBack={() => setTab('landing')} refreshKey={refreshKey} />
       )}
 
-      {/* Real-time WS invitation nudge */}
-      {wsInviteToast && !ctx.active ? (
-        <div className="fixed top-16 inset-x-3 z-[75] mx-auto max-w-sm rounded-2xl border border-[#E5B94F]/60 bg-[#032F2A]/95 px-4 py-3 text-center text-xs font-bold text-[#F3CF68] shadow-2xl">
-          {t.invites.split('—')[0].trim()} — {wsInviteToast}
+      {/* Real-time WS invitation prompt (interactive even across tabs) */}
+      {wsInviteToast && !ctx.active && ctx.lastInvitation ? (
+        <div className="fixed top-16 inset-x-3 z-[75] mx-auto max-w-sm rounded-2xl border border-[#E5B94F]/70 bg-[#032F2A]/98 p-3.5 text-white shadow-2xl backdrop-blur-md">
+          <p className="text-xs font-extrabold text-[#F3CF68]">
+            {t.invites.split('—')[0].trim()} · {wsInviteToast}
+          </p>
+          <div className="mt-2.5 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void respond(ctx.lastInvitation!.invitationId, 'accepted')}
+              className="flex-1 rounded-xl bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] py-1.5 text-xs font-extrabold text-[#041B18]"
+            >
+              {t.accept}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void respond(ctx.lastInvitation!.invitationId, 'declined');
+                ctx.clearLastInvitation();
+                setWsInviteToast('');
+              }}
+              className="rounded-xl border border-white/20 px-3 py-1.5 text-xs font-bold text-white/85"
+            >
+              {t.decline}
+            </button>
+          </div>
         </div>
       ) : null}
     </div>

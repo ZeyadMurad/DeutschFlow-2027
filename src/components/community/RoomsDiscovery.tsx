@@ -682,7 +682,7 @@ const CreateRoomPanel: React.FC<{
       if (res.ok && res.room) {
         setCreatedRoom(res.room);
         onCreated(res.room);
-        void fetchPartnerCandidates({})
+        void fetchPartnerCandidates({ onlyFriends: true })
           .then((r) => setFriends(r.partners.filter((p) => p.isFriend)))
           .catch(() => setFriends([]));
       } else {

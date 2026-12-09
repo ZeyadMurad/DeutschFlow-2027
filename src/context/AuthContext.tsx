@@ -179,6 +179,8 @@ interface AuthContextValue {
   completeOnboarding: (payload: OnboardingPayload) => Promise<void>;
   /** update permitted profile fields (username is immutable) */
   updateProfile: (patch: { display_name?: string; country?: string; german_level?: string; avatarDataUrl?: string }) => Promise<void>;
+  /** increments whenever profile name/level/country/avatar changes so every view syncs immediately */
+  profileVersion: number;
   /** re-read the session + profile from the server */
   refreshSession: () => Promise<void>;
   /** begin the Google OAuth redirect (sign-in or, when signed in, link mode) */
@@ -218,6 +220,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    *  merely *restored* session (stored token) never unlocks automatically:
    *  the biometric gate stays the intended entry. */
   const [googleJustSignedIn, setGoogleJustSignedIn] = useState(false);
+  const [profileVersion, setProfileVersion] = useState(0);
 
   useEffect(() => {
     setHasLocalHint(readLocalHint());
@@ -406,6 +409,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setBiometricFlag(null);
   }, []);
 
+  const notifyProfileUpdated = useCallback(() => {
+    setProfileVersion((v) => v + 1);
+    try {
+      window.dispatchEvent(new CustomEvent('deutschflow:profile-updated'));
+    } catch {
+      // Ignore outside browser
+    }
+  }, []);
+
   const completeOnboarding = useCallback(
     async (payload: OnboardingPayload) => {
       if (!session) throw new Error('لا توجد جلسة نشطة.');
@@ -420,8 +432,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           : prev
       );
+      notifyProfileUpdated();
     },
-    [session]
+    [session, notifyProfileUpdated]
   );
 
   const updateProfile = useCallback(
@@ -453,8 +466,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           prev ? { ...prev, displayName: updatedDisplayName || prev.displayName } : prev
         );
       }
+      notifyProfileUpdated();
     },
-    [session]
+    [session, notifyProfileUpdated]
   );
 
   const refreshSession = useCallback(async () => {
@@ -462,7 +476,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!token) return;
     const restored = await checkAuthSession(token);
     setSession(restored);
-  }, []);
+    notifyProfileUpdated();
+  }, [notifyProfileUpdated]);
 
   const startGoogleSignIn = useCallback((mode: 'signin' | 'link' = 'signin') => {
     window.location.href = mode === 'link' ? '/api/auth/google/start?mode=link' : '/api/auth/google/start';
@@ -505,6 +520,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       forgetBiometricFlag,
       completeOnboarding,
       updateProfile,
+      profileVersion,
       refreshSession,
       startGoogleSignIn,
       signOut,
@@ -526,6 +542,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       forgetBiometricFlag,
       completeOnboarding,
       updateProfile,
+      profileVersion,
       refreshSession,
       startGoogleSignIn,
       signOut,

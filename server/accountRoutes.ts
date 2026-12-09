@@ -22,6 +22,7 @@ import { validateProfilePatch, GERMAN_LEVELS, COUNTRIES } from './profileValidat
 import { registerPasswordAuthRoutes } from './passwordAuth.js';
 import { googleOAuthConfigured, handleGoogleStart, handleGoogleCallback } from './googleOAuth.js';
 import { bootstrapDatabase } from './db/migrate.js';
+import { refreshUserProfileInRooms } from './liveSignaling.js';
 import type { LearnerProfileState } from '../src/types/media.js';
 
 interface RouterRequest extends express.Request {
@@ -205,6 +206,12 @@ export function createAccountRouter(): express.Router {
         res.status(404).json({ error: 'الحساب غير موجود.' });
         return;
       }
+      refreshUserProfileInRooms(
+        session.sub,
+        updated.display_name,
+        updated.username,
+        Date.parse(String(updated.updated_at || '')) || Date.now()
+      );
       res.json({ ok: true, profile: updated });
     } catch {
       res.status(502).json({ error: 'تعذر تحديث الملف الشخصي.' });
@@ -233,7 +240,10 @@ export function createAccountRouter(): express.Router {
     }
     try {
       await setAvatar(session.sub, mime, base64);
-      res.json({ ok: true });
+      const avatarV = Date.now();
+      const profile = await getProfile(session.sub).catch(() => null);
+      refreshUserProfileInRooms(session.sub, profile?.display_name, profile?.username, avatarV);
+      res.json({ ok: true, avatarV });
     } catch {
       res.status(502).json({ error: 'تعذر حفظ الصورة.' });
     }
@@ -247,7 +257,7 @@ export function createAccountRouter(): express.Router {
         return;
       }
       res.setHeader('Content-Type', avatar.mime);
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', req.query.v ? 'private, max-age=3600' : 'no-cache');
       res.end(Buffer.from(avatar.data, 'base64'));
     } catch {
       res.status(404).end();

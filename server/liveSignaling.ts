@@ -27,6 +27,7 @@ interface Client {
   audioTimes: number[];
   displayName: string;
   username: string;
+  avatarV: number;
   lastSeen: number;
   chatTimes: number[];
 }
@@ -99,6 +100,7 @@ function participantsPayload(roomId: string): Array<{
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
   micMuted: boolean;
+  avatarV: number;
   live: true;
 }> {
   const bucket = rooms.get(roomId);
@@ -110,6 +112,7 @@ function participantsPayload(roomId: string): Array<{
     role: c.role,
     isModerator: c.role === 'host' ? true : c.isModerator,
     micMuted: c.role === 'listener' ? true : c.micMuted,
+    avatarV: c.avatarV,
     live: true,
   }));
 }
@@ -319,6 +322,21 @@ export function getRoomLiveCount(roomId: string): number {
   return rooms.get(roomId)?.size || 0;
 }
 
+/** Sync display name / avatar updates into any active Live Audio Room immediately. */
+export function refreshUserProfileInRooms(
+  userId: string,
+  displayName?: string | null,
+  username?: string | null,
+  avatarV?: number
+): void {
+  const client = byUser.get(userId);
+  if (!client) return;
+  if (displayName && displayName.trim()) client.displayName = displayName.trim();
+  if (username && username.trim()) client.username = username.trim();
+  client.avatarV = avatarV || Date.now();
+  broadcastPresence(client.roomId);
+}
+
 // ---------------------------------------------------------------------------
 // attach
 // ---------------------------------------------------------------------------
@@ -354,6 +372,7 @@ export function attachLiveSignaling(server: http.Server): void {
               audioTimes: [],
               displayName: '',
               username: '',
+              avatarV: 0,
               lastSeen: 0,
               chatTimes: [],
             },
@@ -378,12 +397,13 @@ export function attachLiveSignaling(server: http.Server): void {
               ws.close(1008, 'room-not-live');
               return;
             }
-            const prof = await query<{ display_name: string | null; username: string }>(
-              `SELECT display_name, username FROM user_profiles WHERE user_id = $1`,
+            const prof = await query<{ display_name: string | null; username: string; updated_at: string | null }>(
+              `SELECT display_name, username, updated_at FROM user_profiles WHERE user_id = $1`,
               [payload.userId]
             );
             const displayName = prof.rows[0]?.display_name || prof.rows[0]?.username || 'مستخدم';
             const username = prof.rows[0]?.username || '';
+            const avatarV = Date.parse(String(prof.rows[0]?.updated_at || '')) || 0;
 
             // Sync authoritative role + moderator status from DB when participant row exists
             let role = payload.role;
@@ -423,6 +443,7 @@ export function attachLiveSignaling(server: http.Server): void {
               audioTimes: [],
               displayName,
               username,
+              avatarV,
               lastSeen: Date.now(),
               chatTimes: [],
             };

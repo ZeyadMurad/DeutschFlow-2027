@@ -18,6 +18,7 @@ import { isDatabaseConfigured } from './db/pool.js';
 import { query, tryQuery } from './db/pool.js';
 import { getProfileByUsername } from './db/accountsRepo.js';
 import { pushToUser } from './pushRoutes.js';
+import { isUserLiveNow } from './liveSignaling.js';
 import type { RouterRequest } from './routerTypes.js';
 
 const PERIODS = new Set(['daily', 'weekly', 'monthly']);
@@ -130,7 +131,8 @@ export function createSocialRouter(): express.Router {
         [userId]
       );
       const friendCount = await query<{ n: string }>(
-        `SELECT COUNT(*)::text AS n FROM friendships WHERE user_id = $1`,
+        `SELECT COUNT(DISTINCT CASE WHEN user_id = $1 THEN friend_id ELSE user_id END)::text AS n
+         FROM friendships WHERE user_id = $1 OR friend_id = $1`,
         [userId]
       );
       const pendingCount = await query<{ n: string }>(
@@ -264,15 +266,38 @@ export function createSocialRouter(): express.Router {
     if (!dbConfigured(res)) return;
     const userId = req.userSession!.sub;
     try {
+      // Self-heal any one-sided friendship rows or accepted friend_requests so
+      // Main App and Live Community always see the exact same mutual friends list.
+      await tryQuery(
+        `INSERT INTO friendships (user_id, friend_id)
+         SELECT requester_id, addressee_id FROM friend_requests
+         WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)
+         ON CONFLICT DO NOTHING`,
+        [userId]
+      );
+      await tryQuery(
+        `INSERT INTO friendships (user_id, friend_id)
+         SELECT addressee_id, requester_id FROM friend_requests
+         WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)
+         ON CONFLICT DO NOTHING`,
+        [userId]
+      );
+      await tryQuery(
+        `INSERT INTO friendships (user_id, friend_id)
+         SELECT friend_id, user_id FROM friendships WHERE friend_id = $1
+         ON CONFLICT DO NOTHING`,
+        [userId]
+      );
+
       const friends = await query<{
         friend_id: string; username: string; display_name: string; german_level: string | null;
-        streak_current: number; created_at: string; week_xp: number; updated_at: string;
+        country: string | null; streak_current: number; created_at: string; week_xp: number; updated_at: string;
       }>(
         `WITH week AS (
            SELECT user_id, COALESCE(SUM(xp),0)::int AS xp FROM daily_activity
            WHERE activity_date >= date_trunc('week', CURRENT_DATE) GROUP BY user_id
          )
-         SELECT up.user_id AS friend_id, up.username, up.display_name, up.german_level,
+         SELECT up.user_id AS friend_id, up.username, up.display_name, up.german_level, up.country,
                 up.streak_current, fr.created_at, COALESCE(w.xp,0) AS week_xp, up.updated_at
          FROM friendships fr
          JOIN user_profiles up ON up.user_id = fr.friend_id
@@ -294,15 +319,22 @@ export function createSocialRouter(): express.Router {
         [userId]
       );
       res.json({
-        friends: friends.rows.map((f) => ({
-          username: f.username,
-          displayName: f.display_name,
-          avatarUrl: `/api/social/avatar/${encodeURIComponent(f.username)}?v=${Date.parse(String(f.updated_at || '')) || 0}`,
-          level: f.german_level,
-          streak: f.streak_current,
-          weekXp: f.week_xp,
-          friendsSince: f.created_at,
-        })),
+        friends: friends.rows.map((f) => {
+          const avatarV = Date.parse(String(f.updated_at || '')) || 0;
+          return {
+            userId: f.friend_id,
+            username: f.username,
+            displayName: f.display_name || f.username,
+            avatarUrl: `/api/social/avatar/${encodeURIComponent(f.username)}?v=${avatarV}`,
+            avatarV,
+            level: f.german_level,
+            country: f.country || '',
+            streak: f.streak_current,
+            weekXp: f.week_xp,
+            liveNow: isUserLiveNow(f.friend_id),
+            friendsSince: f.created_at,
+          };
+        }),
         incomingRequests: incoming.rows,
         outgoingRequests: outgoing.rows,
       });
@@ -536,7 +568,7 @@ export function createSocialRouter(): express.Router {
       }
       const buf = Buffer.from(row.avatar_data, 'base64');
       res.setHeader('Content-Type', row.avatar_mime);
-      res.setHeader('Cache-Control', 'public, max-age=3600'); // versioned URLs (?v=updated_at) keep this safe
+      res.setHeader('Cache-Control', req.query.v ? 'public, max-age=3600' : 'no-cache');
       res.send(buf);
     } catch {
       res.status(404).end();

@@ -1287,46 +1287,84 @@ export function createLiveCommunityRouter(): express.Router {
     }
     const session = req.userSession!;
     const cefr = sanitize(req.query.cefr, 8).toUpperCase();
+    const onlyFriends = sanitize(req.query.onlyFriends, 6) === '1';
     const friendsFirst = sanitize(req.query.friendsFirst, 6) === '1';
+    const timeFilter = sanitize(req.query.time, 12).toLowerCase();
     const interest = sanitize(req.query.interest, 40);
     const q = sanitize(req.query.q, 40);
-    const rows = await query<Record<string, unknown>>(
-      `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at, up.interests,
-              sp.show_level, sp.show_display_name, sp.friend_requests_enabled,
-              (SELECT max(ls.last_seen_at) FROM learning_sessions ls WHERE ls.user_id = up.user_id) AS last_seen_at,
-              EXISTS (SELECT 1 FROM friendships f WHERE (f.user_id = $1 AND f.friend_id = up.user_id) OR (f.user_id = up.user_id AND f.friend_id = $1)) AS is_friend
-       FROM user_profiles up
-       LEFT JOIN social_prefs sp ON sp.user_id = up.user_id
-       WHERE up.user_id <> $1
-         AND coalesce(sp.friend_requests_enabled, true) = true
-         AND ($2 = '' OR up.username ILIKE '%' || $2 || '%' OR up.display_name ILIKE '%' || $2 || '%' OR up.interests ILIKE '%' || $2 || '%')
-         AND ($3 = '' OR up.interests ILIKE '%' || $3 || '%')
-       ORDER BY is_friend DESC, up.total_xp DESC
-       LIMIT 60`,
-      [session.sub, q, interest]
-    );
-    let partners = rows.rows.map((r) => {
-      const showLevel = r.show_level !== false;
-      const showName = r.show_display_name !== false;
-      const userId = String(r.user_id);
-      return {
-        userId,
-        username: String(r.username),
-        displayName: showName ? String(r.display_name || r.username) : String(r.username),
-        country: String(r.country || ''),
-        germanLevel: showLevel ? String(r.german_level || '') : '',
-        totalXp: Number(r.total_xp) || 0,
-        streak: Number(r.streak_current) || 0,
-        isFriend: r.is_friend === true,
-        avatarV: Date.parse(String(r.updated_at || '')) || 0,
-        interests: String(r.interests || ''),
-        liveNow: isUserLiveNow(userId),
-        lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : null,
-      };
-    });
-    if (cefr && CEFR_LEVELS.has(cefr) && cefr !== 'mixed') partners = partners.filter((p) => p.germanLevel === cefr);
-    if (friendsFirst) partners = partners.filter((p) => p.isFriend);
-    res.json({ partners });
+    try {
+      const rows = await query<Record<string, unknown>>(
+        `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at, up.interests,
+                coalesce((sp.prefs->>'showLevel')::boolean, true) AS show_level,
+                coalesce((sp.prefs->>'showDisplayName')::boolean, true) AS show_display_name,
+                coalesce((sp.prefs->>'friendRequestsEnabled')::boolean, true) AS friend_requests_enabled,
+                (SELECT max(ls.last_seen_at) FROM learning_sessions ls WHERE ls.user_id = up.user_id) AS last_seen_at,
+                EXISTS (
+                  SELECT 1 FROM friendships f
+                  WHERE (f.user_id = $1 AND f.friend_id = up.user_id)
+                     OR (f.user_id = up.user_id AND f.friend_id = $1)
+                ) AS is_friend
+         FROM user_profiles up
+         LEFT JOIN social_prefs sp ON sp.user_id = up.user_id
+         WHERE up.user_id <> $1
+           AND coalesce((sp.prefs->>'friendRequestsEnabled')::boolean, true) = true
+           AND ($2 = ''
+             OR up.username ILIKE '%' || $2 || '%'
+             OR coalesce(up.display_name, '') ILIKE '%' || $2 || '%'
+             OR coalesce(up.country, '') ILIKE '%' || $2 || '%'
+             OR coalesce(up.interests, '') ILIKE '%' || $2 || '%')
+           AND ($3 = '' OR coalesce(up.interests, '') ILIKE '%' || $3 || '%')
+         ORDER BY up.total_xp DESC, up.updated_at DESC
+         LIMIT 80`,
+        [session.sub, q, interest]
+      );
+      let partners = rows.rows.map((r) => {
+        const showLevel = r.show_level !== false;
+        const showName = r.show_display_name !== false;
+        const userId = String(r.user_id);
+        return {
+          userId,
+          username: String(r.username),
+          displayName: showName ? String(r.display_name || r.username) : String(r.username),
+          country: String(r.country || ''),
+          germanLevel: showLevel ? String(r.german_level || '') : '',
+          totalXp: Number(r.total_xp) || 0,
+          streak: Number(r.streak_current) || 0,
+          isFriend: r.is_friend === true,
+          avatarV: Date.parse(String(r.updated_at || '')) || 0,
+          interests: String(r.interests || ''),
+          liveNow: isUserLiveNow(userId),
+          lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : null,
+        };
+      });
+      if (cefr && CEFR_LEVELS.has(cefr) && cefr !== 'mixed') {
+        partners = partners.filter((p) => p.germanLevel === cefr);
+      }
+      if (onlyFriends) {
+        partners = partners.filter((p) => p.isFriend);
+      }
+      if (timeFilter === 'online') {
+        partners = partners.filter((p) => p.liveNow);
+      } else if (timeFilter === 'today') {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        partners = partners.filter((p) => p.liveNow || (p.lastSeenAt && Date.parse(p.lastSeenAt) >= cutoff));
+      } else if (timeFilter === 'week') {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        partners = partners.filter((p) => p.liveNow || (p.lastSeenAt && Date.parse(p.lastSeenAt) >= cutoff));
+      }
+      partners.sort((a, b) => {
+        if (friendsFirst && a.isFriend !== b.isFriend) return a.isFriend ? -1 : 1;
+        if (a.liveNow !== b.liveNow) return a.liveNow ? -1 : 1;
+        const aSeen = a.lastSeenAt ? Date.parse(a.lastSeenAt) : 0;
+        const bSeen = b.lastSeenAt ? Date.parse(b.lastSeenAt) : 0;
+        if (aSeen !== bSeen) return bSeen - aSeen;
+        return b.totalXp - a.totalXp;
+      });
+      res.json({ partners });
+    } catch (err) {
+      console.warn('[live] /api/live/partners failed:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'تعذر تحميل قائمة المتعلمين.', partners: [] });
+    }
   });
 
   // §8 interests: user-editable comma tags shown on partner cards.

@@ -335,12 +335,16 @@ export function decideSpeakingRequest(roomId: string, requestId: number, decisio
 export function fetchPartnerCandidates(filters: {
   cefr?: string;
   friendsFirst?: boolean;
+  onlyFriends?: boolean;
+  time?: 'online' | 'today' | 'week' | '';
   q?: string;
   interest?: string;
 } = {}): Promise<{ partners: PartnerCandidate[] }> {
   const q = new URLSearchParams();
   if (filters.cefr) q.set('cefr', filters.cefr);
   if (filters.friendsFirst) q.set('friendsFirst', '1');
+  if (filters.onlyFriends) q.set('onlyFriends', '1');
+  if (filters.time) q.set('time', filters.time);
   if (filters.q) q.set('q', filters.q);
   if (filters.interest) q.set('interest', filters.interest);
   const qs = q.toString();
