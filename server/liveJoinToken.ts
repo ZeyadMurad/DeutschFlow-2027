@@ -12,6 +12,7 @@ export interface LiveJoinPayload {
   roomId: string;
   userId: string;
   role: 'host' | 'speaker' | 'listener';
+  isModerator?: boolean;
   exp: number; // epoch ms
 }
 
@@ -21,11 +22,17 @@ function hmac(payloadB64: string): string {
   return crypto.createHmac('sha256', getAuthSigningSecret()).update(payloadB64).digest('base64url');
 }
 
-export function signLiveJoinToken(params: { roomId: string; userId: string; role: LiveJoinPayload['role'] }): string {
+export function signLiveJoinToken(params: {
+  roomId: string;
+  userId: string;
+  role: LiveJoinPayload['role'];
+  isModerator?: boolean;
+}): string {
   const payload: LiveJoinPayload = {
     roomId: params.roomId,
     userId: params.userId,
     role: params.role,
+    isModerator: params.role === 'host' ? true : Boolean(params.isModerator),
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');

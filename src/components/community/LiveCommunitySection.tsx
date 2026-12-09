@@ -1,27 +1,29 @@
-// DeutschFlow Live Community — premium landing (§4 + owner mockups #2/#3).
+// DeutschFlow Live Community — reference-faithful Home & Hub (§4 + IMG_738f3cbe).
 //
-// A. Premium hero: golden microphone artwork over a Berlin skyline
-//    silhouette + German-flag ribbon, "Speak. Connect. Improve.", and the
-//    Enter Community action. Pure CSS/SVG — no external assets.
-// B. Four feature cards: Live Rooms · Find a Partner · My Friends · My Classes.
-// C. Live rooms preview: real database rooms with cover visuals, host,
-//    level, topic, participant counts, live badge and Join.
-// D. Recent Speaking Activity: real participation history (§14) — no
-//    invented statistics.
-// E. In a live room? The immersive stage renders here; leaving the section
-//    keeps the session alive via LiveRoomProvider.
+// Composition:
+// - Dark emerald/midnight hero with Berlin skyline artwork (/assets/illustrations/culture.webp),
+//   German flag ribbon, luminous golden microphone orb (/assets/illustrations/community.webp),
+//   "DeutschFlow Live Community", "Speak. Connect. Improve.", and Champagne Gold CTA.
+// - 4 Feature Navigation cards: Live Rooms · Find a Partner · My Friends · My Classes.
+// - Live Invitations banner when incoming invitations exist.
+// - Available Live Rooms preview with square covers, participant avatars, real online counts, and Join.
+// - Speaking Activity & Progress stats (real backend counts only — zero invented stats).
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   CalendarClock,
+  Clock,
   Crown,
   GraduationCap,
   Handshake,
   Loader2,
   Mic,
+  Plus,
   Radio,
   RefreshCw,
+  Sparkles,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -31,13 +33,12 @@ import {
   fetchLiveRooms,
   fetchMyInvitations,
   fetchSpeakingHistory,
-  joinLiveRoom,
   respondToInvitation,
   type LiveRoom,
   type PartnerInvitation,
-  type SpeakingHistoryEntry,
+  type SpeakingHistoryResponse,
 } from '../../services/liveCommunityApi';
-import { usernameAvatarUrl } from '../../services/accountApi';
+import { avatarUrl, fetchAccountMe, usernameAvatarUrl, type AccountProfile } from '../../services/accountApi';
 import type { UILanguage } from '../../types/media';
 import { RoomsDiscovery } from './RoomsDiscovery';
 import { PartnerDiscovery, FriendsTab } from './PartnerDiscovery';
@@ -46,94 +47,134 @@ import { RoomScreen } from './RoomScreen';
 
 const T = {
   ar: {
+    brand: 'DeutschFlow',
     heroTitle: 'DeutschFlow Live Community',
     heroSub: 'تحدث. تواصل. تقدّم.',
-    heroLine: 'تدرّب على الألمانية مع أصدقائك وزملائك ومعلميك — صوتياً وفي الغرف الحية.',
-    enter: 'استكشف الغرف الحية',
-    liveRooms: 'الغرف الحية', liveRoomsSub: 'انضم وتحدث الآن',
-    findPartner: 'ابحث عن شريك', findPartnerSub: 'دردشة وتحدث ثنائي 1-to-1',
-    myFriends: 'أصدقائي', myFriendsSub: 'تواصلوا معاً',
-    myClasses: 'فصولي', myClassesSub: 'تدرّب مباشرة مع معلمك',
-    availableRooms: 'الغرف المتاحة', viewAll: 'عرض الكل',
-    join: 'دخول', online: 'متصل', live: 'مباشر', scheduled: 'مجدولة',
-    invites: 'دعوات تحدث واردة — تنتهي بعد 5 دقائق', accept: 'قبول', decline: 'رفض',
-    activity: 'نشاط التحدث الأخير', minutes: 'دقيقة', asHost: 'مضيفاً', asSpeaker: 'متحدثاً', asListener: 'مستمعاً',
+    heroLine: 'تدرّب على الألمانية مع أصدقائك وزملائك ومعلميك — في غرف صوتية حية.',
+    enter: 'دخول المجتمع',
+    liveRooms: 'الغرف الحية',
+    liveRoomsSub: 'انضم وتحدث الآن',
+    findPartner: 'ابحث عن شريك',
+    findPartnerSub: 'تحدث ثنائي 1-to-1',
+    myFriends: 'أصدقائي',
+    myFriendsSub: 'تواصلوا معاً',
+    myClasses: 'فصولي',
+    myClassesSub: 'تدرّب مباشرة مع معلمك',
+    availableRooms: 'الغرف المتاحة',
+    viewAll: 'عرض الكل',
+    createRoom: 'أنشئ غرفة',
+    join: 'دخول',
+    online: 'متصل',
+    speakers: 'متحدث',
+    live: 'مباشر',
+    scheduled: 'مجدولة',
+    noRooms: 'لا توجد غرف مفتوحة حالياً — كن أول من يفتح غرفة!',
+    invites: 'دعوات تحدث واردة — تنتهي خلال 5 دقائق',
+    accept: 'قبول',
+    decline: 'رفض',
+    activity: 'نشاط التحدث والتقدم',
+    minutes: 'دقيقة',
+    asHost: 'مضيفاً',
+    asSpeaker: 'متحدثاً',
+    asListener: 'مستمعاً',
     noActivity: 'لا جلسات بعد — أول غرفة تبدأها تكتب أول سطر في سجلك.',
-    totalSessions: 'جلسة', feedbackCount: 'تقييم معلم',
-    back: 'عودة', offline: 'خدمة المجتمع غير متاحة — تحقق من اتصالك.',
+    totalSessions: 'جلسة تحدث',
+    totalMinutes: 'دقائق التحدث',
+    roomsAttended: 'غرفة حضرتها',
+    feedbackCount: 'تقييمات المعلم',
+    topicsPracticed: 'مواضيع تدربت عليها',
+    back: 'عودة',
+    offline: 'خدمة المجتمع غير متاحة مؤقتاً — تحقق من الاتصال.',
   },
   en: {
+    brand: 'DeutschFlow',
     heroTitle: 'DeutschFlow Live Community',
     heroSub: 'Speak. Connect. Improve.',
-    heroLine: 'Practice German with friends, classmates and teachers — live audio rooms.',
-    enter: 'Explore live rooms',
-    liveRooms: 'Live Rooms', liveRoomsSub: 'Join & Speak',
-    findPartner: 'Find a Partner', findPartnerSub: 'Chat 1-to-1',
-    myFriends: 'My Friends', myFriendsSub: 'Connect together',
-    myClasses: 'My Classes', myClassesSub: 'Practice live',
-    availableRooms: 'Available rooms', viewAll: 'View all',
-    join: 'Join', online: 'online', live: 'Live', scheduled: 'Scheduled',
-    invites: 'Incoming speaking invitations — expire in 5 minutes', accept: 'Accept', decline: 'Decline',
-    activity: 'Recent speaking activity', minutes: 'min', asHost: 'as host', asSpeaker: 'as speaker', asListener: 'as listener',
-    noActivity: 'No sessions yet — your first room starts your record.',
-    totalSessions: 'sessions', feedbackCount: 'teacher feedback',
-    back: 'Back', offline: 'Community service unavailable — check your connection.',
+    heroLine: 'Practice German with friends, classmates, and teachers in live audio rooms.',
+    enter: 'Enter Community',
+    liveRooms: 'Live Rooms',
+    liveRoomsSub: 'Join & Speak',
+    findPartner: 'Find a Partner',
+    findPartnerSub: 'Chat 1-to-1',
+    myFriends: 'My Friends',
+    myFriendsSub: 'Connect Together',
+    myClasses: 'My Classes',
+    myClassesSub: 'Practice Live',
+    availableRooms: 'Available Rooms',
+    viewAll: 'View All',
+    createRoom: 'Create Room',
+    join: 'Join',
+    online: 'online',
+    speakers: 'speakers',
+    live: 'Live',
+    scheduled: 'Scheduled',
+    noRooms: 'No live rooms open right now — open the first room!',
+    invites: 'Incoming speaking invitations — expire in 5 minutes',
+    accept: 'Accept',
+    decline: 'Decline',
+    activity: 'Speaking Activity & Progress',
+    minutes: 'min',
+    asHost: 'as host',
+    asSpeaker: 'as speaker',
+    asListener: 'as listener',
+    noActivity: 'No sessions yet — joining your first room starts your speaking log.',
+    totalSessions: 'Sessions',
+    totalMinutes: 'Speaking min',
+    roomsAttended: 'Rooms',
+    feedbackCount: 'Feedback',
+    topicsPracticed: 'Topics practiced',
+    back: 'Back',
+    offline: 'Community service is currently unavailable — check your connection.',
   },
   de: {
+    brand: 'DeutschFlow',
     heroTitle: 'DeutschFlow Live Community',
     heroSub: 'Sprechen. Verbinden. Verbessern.',
-    heroLine: 'Deutsch üben mit Freunden, Klasse und Lehrkraft — live Audioräume.',
-    enter: 'Live-Räume entdecken',
-    liveRooms: 'Live-Räume', liveRoomsSub: 'Beitreten & Sprechen',
-    findPartner: 'Partner finden', findPartnerSub: '1-zu-1 chatten',
-    myFriends: 'Meine Freunde', myFriendsSub: 'Gemeinsam verbinden',
-    myClasses: 'Meine Klassen', myClassesSub: 'Live üben',
-    availableRooms: 'Verfügbare Räume', viewAll: 'Alle ansehen',
-    join: 'Beitreten', online: 'online', live: 'Live', scheduled: 'Terminiert',
-    invites: 'Eingegangene Sprecheinladungen — laufen in 5 Minuten ab', accept: 'Annehmen', decline: 'Ablehnen',
-    activity: 'Letzte Sprechaktivität', minutes: 'Min.', asHost: 'als Gastgeber', asSpeaker: 'als Sprecher', asListener: 'als Zuhörer',
+    heroLine: 'Übe Deutsch mit Freunden, Mitschülern und Lehrkräften in Live-Audioräumen.',
+    enter: 'Community betreten',
+    liveRooms: 'Live-Räume',
+    liveRoomsSub: 'Beitreten & Sprechen',
+    findPartner: 'Partner finden',
+    findPartnerSub: '1-zu-1 sprechen',
+    myFriends: 'Meine Freunde',
+    myFriendsSub: 'Gemeinsam üben',
+    myClasses: 'Meine Klassen',
+    myClassesSub: 'Live unterrichtet',
+    availableRooms: 'Verfügbare Räume',
+    viewAll: 'Alle ansehen',
+    createRoom: 'Raum erstellen',
+    join: 'Beitreten',
+    online: 'online',
+    speakers: 'Sprecher',
+    live: 'Live',
+    scheduled: 'Geplant',
+    noRooms: 'Gerade keine Live-Räume offen — starte den ersten Raum!',
+    invites: 'Eingegangene Sprecheinladungen — laufen in 5 Min. ab',
+    accept: 'Annehmen',
+    decline: 'Ablehnen',
+    activity: 'Sprechaktivität & Fortschritt',
+    minutes: 'Min.',
+    asHost: 'als Gastgeber',
+    asSpeaker: 'als Sprecher',
+    asListener: 'als Zuhörer',
     noActivity: 'Noch keine Sitzungen — dein erster Raum startet deinen Verlauf.',
-    totalSessions: 'Sitzungen', feedbackCount: 'Lehrer-Feedback',
-    back: 'Zurück', offline: 'Community-Dienst nicht erreichbar — Verbindung prüfen.',
+    totalSessions: 'Sitzungen',
+    totalMinutes: 'Sprechmin.',
+    roomsAttended: 'Räume',
+    feedbackCount: 'Feedback',
+    topicsPracticed: 'Geübte Themen',
+    back: 'Zurück',
+    offline: 'Community-Dienst vorübergehend nicht erreichbar.',
   },
 } as const;
 
 type CommunityTab = 'landing' | 'rooms' | 'partner' | 'friends' | 'classes';
 
-/** Golden microphone hero — pure SVG/CSS artwork per mockup #2. */
-const CommunityHero: React.FC<{ t: (typeof T)['ar'] | (typeof T)['en'] | (typeof T)['de']; onEnter: () => void }> = ({ t, onEnter }) => (
-  <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#032F2A] via-[#071C2B] to-[#062924] text-white shadow-xl">
-    {/* skyline silhouette */}
-    <svg viewBox="0 0 400 120" preserveAspectRatio="none" className="absolute bottom-0 left-0 h-24 w-full opacity-30" aria-hidden="true">
-      <path d="M0 120 L0 96 L28 96 L28 78 L44 78 L44 96 L70 96 L70 60 L76 60 L76 52 L82 52 L82 60 L88 60 L88 96 L118 96 L118 70 L126 62 L134 70 L134 96 L160 96 L160 84 L168 84 L168 96 L200 96 L200 40 L204 32 L208 40 L208 96 L238 96 L238 66 L252 66 L252 96 L278 96 L278 80 L292 80 L292 96 L320 96 L320 72 L330 64 L340 72 L340 96 L366 96 L366 86 L380 86 L380 96 L400 96 L400 120 Z" fill="#041B18" />
-      <circle cx="204" cy="26" r="3" fill="#E5B94F" />
-    </svg>
-    {/* flag ribbon */}
-    <div className="absolute -left-6 top-10 h-4 w-28 -rotate-45 rounded-full bg-gradient-to-r from-black via-red-600 to-yellow-400 opacity-80 shadow" aria-hidden="true" />
-    {/* halo */}
-    <div className="absolute -top-20 left-1/2 h-56 w-72 -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(229,185,79,0.22),transparent_70%)]" aria-hidden="true" />
-    <div className="relative flex flex-col items-center px-5 pb-7 pt-8 text-center">
-      {/* golden stage microphone */}
-      <div className="relative mb-4">
-        <span className="absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.35),transparent_65%)] blur-[2px]" aria-hidden="true" />
-        <span className="relative grid h-24 w-24 place-items-center rounded-full bg-gradient-to-b from-[#E5B94F] to-[#C8962E] shadow-[0_10px_40px_rgba(229,185,79,0.4)] ring-4 ring-[#041B18]/40">
-          <Mic className="h-11 w-11 text-[#041B18]" strokeWidth={1.8} />
-        </span>
-        <span className="absolute -bottom-3 left-1/2 h-4 w-24 -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse,rgba(229,185,79,0.45),transparent_70%)]" aria-hidden="true" />
-      </div>
-      <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">{t.heroTitle}</h1>
-      <p className="mt-1 text-sm font-bold text-[#F3CF68]">{t.heroSub}</p>
-      <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-white/65">{t.heroLine}</p>
-      <button
-        type="button"
-        onClick={onEnter}
-        className="mt-4 inline-flex items-center gap-2 rounded-full bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-6 py-3 text-sm font-extrabold text-[#041B18] shadow-lg transition-transform hover:scale-[1.03] active:scale-95"
-      >
-        {t.enter} <ArrowRight className="h-4 w-4 rtl:-scale-x-100" />
-      </button>
-    </div>
-  </div>
-);
+function roomFallbackCover(room: LiveRoom): string {
+  if (room.roomType === 'class') return '/assets/illustrations/podcasts.webp';
+  if (room.roomType === 'friends') return '/assets/illustrations/community.webp';
+  return '/assets/illustrations/culture.webp';
+}
 
 export const LiveCommunitySection: React.FC<{
   lang: UILanguage;
@@ -145,11 +186,13 @@ export const LiveCommunitySection: React.FC<{
   const t = T[lang];
   const ctx = useLiveRoom();
   const [tab, setTab] = useState<CommunityTab>(initialTab);
+  const [openCreateOnRooms, setOpenCreateOnRooms] = useState(false);
   const [capabilitiesOk, setCapabilitiesOk] = useState(true);
   const [invites, setInvites] = useState<PartnerInvitation[]>([]);
   const [rooms, setRooms] = useState<LiveRoom[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
-  const [history, setHistory] = useState<{ sessions: SpeakingHistoryEntry[]; totalSessions: number; feedbackCount: number } | null>(null);
+  const [history, setHistory] = useState<SpeakingHistoryResponse | null>(null);
+  const [me, setMe] = useState<AccountProfile | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [wsInviteToast, setWsInviteToast] = useState<string>('');
 
@@ -158,22 +201,24 @@ export const LiveCommunitySection: React.FC<{
       const cap = await fetchLiveCapabilities();
       setCapabilitiesOk(cap.enabled);
       if (cap.enabled) {
-        const [inv, rms, hist] = await Promise.all([
-          fetchMyInvitations(),
+        const [inv, rms, hist, acct] = await Promise.all([
+          fetchMyInvitations().catch(() => ({ incoming: [], outgoing: [] })),
           fetchLiveRooms({}),
           fetchSpeakingHistory().catch(() => null),
+          fetchAccountMe().catch(() => null),
         ]);
         setInvites(inv.incoming);
-        setRooms(rms.rooms.filter((r) => r.status === 'live').slice(0, 4));
+        setRooms(rms.rooms.slice(0, 4));
         if (hist) setHistory(hist);
+        if (acct?.profile) setMe(acct.profile);
       }
     } catch {
       setCapabilitiesOk(false);
+    } finally {
+      setRoomsLoading(false);
     }
   }, []);
 
-  // Leaving the community area (any navigation) keeps the ROOM ALIVE but
-  // closes the stage view — the provider's floating room bar takes over (§5).
   useEffect(() => {
     return () => ctx.setRoomViewOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -190,7 +235,6 @@ export const LiveCommunitySection: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadLanding, deepLinkRoomId, refreshKey]);
 
-  // Real-time invitation nudge from the room socket (§6 in-app surface)
   useEffect(() => {
     if (ctx.lastInvitation) {
       setWsInviteToast(ctx.lastInvitation.from);
@@ -208,14 +252,14 @@ export const LiveCommunitySection: React.FC<{
         return;
       }
     } catch {
-      // handled/expired invitations disappear on the next poll
+      // handled/expired invitations clear on next fetch
     }
     void loadLanding();
   };
 
   const roomsPreview = useMemo(() => rooms, [rooms]);
 
-  // ---- IN-ROOM VIEW: the immersive stage (session lives in the provider) ----
+  // Immersive Audio Stage view when in a room
   if (ctx.active && ctx.roomViewOpen) {
     return (
       <div className="space-y-3">
@@ -224,55 +268,189 @@ export const LiveCommunitySection: React.FC<{
     );
   }
 
-  const Destinations = () => (
-    <div className="grid grid-cols-2 gap-3">
-      {([
-        { id: 'rooms' as CommunityTab, icon: <Radio className="h-6 w-6" />, title: t.liveRooms, sub: t.liveRoomsSub, primary: true },
-        { id: 'partner' as CommunityTab, icon: <Handshake className="h-6 w-6" />, title: t.findPartner, sub: t.findPartnerSub, primary: false },
-        { id: 'friends' as CommunityTab, icon: <Users className="h-6 w-6" />, title: t.myFriends, sub: t.myFriendsSub, primary: false },
-        { id: 'classes' as CommunityTab, icon: <GraduationCap className="h-6 w-6" />, title: t.myClasses, sub: t.myClassesSub, primary: false },
-      ]).map((d) => (
-        <button
-          key={d.id}
-          type="button"
-          onClick={() => setTab(d.id)}
-          className={`df-module-card group rounded-2xl p-4 text-start transition-shadow hover:shadow-lg ${d.primary ? 'ring-2 ring-[#C8962E]/60' : ''}`}
-        >
-          <span className={`mb-2.5 grid h-11 w-11 place-items-center rounded-2xl transition-transform group-hover:scale-105 ${d.primary ? 'bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18]' : 'bg-[#0D4A42]/10 text-[#0D4A42] dark:bg-[#3EF2DF]/10 dark:text-[#3EF2DF]'}`}>
-            {d.icon}
-          </span>
-          <h3 className="text-sm font-bold text-[#093D38] dark:text-white">{d.title}</h3>
-          <p className="mt-0.5 line-clamp-2 text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{d.sub}</p>
-        </button>
-      ))}
-    </div>
-  );
-
   return (
     <div className="space-y-5">
       {tab === 'landing' ? (
         <>
-          <CommunityHero t={t} onEnter={() => setTab('rooms')} />
+          {/* ======== HERO SECTION + 4 FEATURE TILES (IMG_738f3cbe) ======== */}
+          <div className="relative overflow-hidden rounded-[28px] bg-gradient-to-b from-[#071C2B] via-[#032F2A] to-[#064E42] text-white shadow-2xl border border-[#3EF2DF]/15">
+            {/* Berlin Gate backdrop */}
+            <img
+              src="/assets/illustrations/culture.webp"
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-72 w-full object-cover opacity-35 mix-blend-lighten"
+            />
+            <div
+              className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#071C2B]/65 via-[#032F2A]/85 to-[#032F2A]"
+              aria-hidden="true"
+            />
+            {/* Warm golden halo behind mic */}
+            <div
+              className="pointer-events-none absolute left-1/2 top-12 h-48 w-64 -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(229,185,79,0.28),transparent_68%)]"
+              aria-hidden="true"
+            />
+            {/* Corner German-flag ribbon */}
+            <div
+              className="pointer-events-none absolute -start-7 top-12 h-3.5 w-28 -rotate-45 bg-gradient-to-r from-neutral-950 via-red-600 to-amber-400 opacity-90 shadow-md"
+              aria-hidden="true"
+            />
+
+            {/* Top bar */}
+            <div className="relative z-10 flex items-center justify-between px-4 pt-4">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20"
+                  aria-label={t.back}
+                >
+                  {lang === 'ar' ? <ArrowRight className="h-4 w-4" /> : <ArrowLeft className="h-4 w-4" />}
+                </button>
+                <span className="text-base font-extrabold tracking-tight">
+                  <span className="text-white">Deutsch</span>
+                  <span className="text-[#E5B94F]">Flow</span>
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {me ? (
+                  <span className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full ring-2 ring-[#E5B94F]/60 bg-[#064E42]">
+                    {me.has_avatar ? (
+                      <img src={avatarUrl(me.user_id)} alt={me.display_name || me.username} className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="text-xs font-extrabold text-[#F3CF68]">
+                        {(me.display_name || me.username || 'D')[0].toUpperCase()}
+                      </span>
+                    )}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {/* Golden Microphone centerpiece + Title + CTA */}
+            <div className="relative z-10 flex flex-col items-center px-5 pt-4 pb-6 text-center">
+              <div className="relative mb-3">
+                <span
+                  className="absolute -inset-2 rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.4),transparent_70%)] blur-sm"
+                  aria-hidden="true"
+                />
+                <div className="relative h-24 w-24 overflow-hidden rounded-full border-2 border-[#E5B94F]/80 bg-[#071C2B] shadow-[0_12px_36px_rgba(229,185,79,0.35)]">
+                  <img
+                    src="/assets/illustrations/community.webp"
+                    alt=""
+                    className="h-full w-full object-cover scale-110"
+                  />
+                </div>
+                <span
+                  className="absolute -bottom-2 left-1/2 h-3 w-24 -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse,rgba(229,185,79,0.55),transparent_70%)]"
+                  aria-hidden="true"
+                />
+              </div>
+
+              <h1 className="text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+                <span className="text-[#F3CF68]">DeutschFlow</span> Live Community
+              </h1>
+              <p className="mt-1 text-sm font-bold text-[#F3CF68]">{t.heroSub}</p>
+              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-white/75">{t.heroLine}</p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenCreateOnRooms(false);
+                  setTab('rooms');
+                }}
+                className="mt-4 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#F3CF68] via-[#E5B94F] to-[#D4A238] px-7 py-3 text-sm font-extrabold text-[#041B18] shadow-[0_8px_24px_rgba(229,185,79,0.35)] transition hover:brightness-105 active:scale-[0.98]"
+              >
+                {t.enter}
+                <ArrowRight className="h-4 w-4 rtl:-scale-x-100" />
+              </button>
+
+              {/* 4 Feature Navigation Cards inside dark hero surface (matching IMG_738f3cbe) */}
+              <div className="mt-6 grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  {
+                    id: 'rooms' as CommunityTab,
+                    icon: <Radio className="h-6 w-6 text-[#3EF2DF]" />,
+                    title: t.liveRooms,
+                    sub: t.liveRoomsSub,
+                    accent: 'from-[#0B5A50]/85 to-[#072B2E]/95 border-[#3EF2DF]/25',
+                  },
+                  {
+                    id: 'partner' as CommunityTab,
+                    icon: <Handshake className="h-6 w-6 text-[#F3CF68]" />,
+                    title: t.findPartner,
+                    sub: t.findPartnerSub,
+                    accent: 'from-[#0A3142]/85 to-[#071C2B]/95 border-[#E5B94F]/25',
+                  },
+                  {
+                    id: 'friends' as CommunityTab,
+                    icon: <Users className="h-6 w-6 text-[#F3CF68]" />,
+                    title: t.myFriends,
+                    sub: t.myFriendsSub,
+                    accent: 'from-[#064E42]/85 to-[#032F2A]/95 border-[#3EF2DF]/20',
+                  },
+                  {
+                    id: 'classes' as CommunityTab,
+                    icon: <GraduationCap className="h-6 w-6 text-[#F3CF68]" />,
+                    title: t.myClasses,
+                    sub: t.myClassesSub,
+                    accent: 'from-[#083F39]/85 to-[#041F21]/95 border-[#E5B94F]/25',
+                  },
+                ].map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => {
+                      setOpenCreateOnRooms(false);
+                      setTab(card.id);
+                    }}
+                    className={`group flex flex-col items-center justify-center rounded-2xl border bg-gradient-to-b ${card.accent} px-3 py-4 text-center shadow-lg transition hover:-translate-y-0.5 hover:border-[#E5B94F]/60 active:scale-[0.98]`}
+                  >
+                    <span className="mb-2 grid h-11 w-11 place-items-center rounded-2xl bg-white/8 transition group-hover:scale-105">
+                      {card.icon}
+                    </span>
+                    <span className="text-sm font-extrabold text-white">{card.title}</span>
+                    <span className="mt-0.5 line-clamp-1 text-[11px] font-medium text-white/65">{card.sub}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
 
           {!capabilitiesOk ? (
-            <div className="rounded-2xl bg-red-50 dark:bg-red-900/25 px-4 py-3 text-xs font-semibold text-red-700 dark:text-red-300">
+            <div className="rounded-2xl border border-red-300/60 bg-red-50 dark:bg-red-950/30 px-4 py-3 text-xs font-semibold text-red-700 dark:text-red-300">
               {t.offline}
             </div>
           ) : null}
 
-          {/* pending speaking invitations (real, expiring — §5/§6) */}
+          {/* Real incoming speaking invitations banner */}
           {invites.length > 0 ? (
-            <div className="rounded-2xl border-2 border-[#C8962E]/50 bg-[#FFF8E6] dark:bg-[#2A2208] p-4">
-              <p className="mb-2 text-[11px] font-bold uppercase text-[#8A6A14] dark:text-[#F3CF68]">{t.invites}</p>
+            <div className="rounded-2xl border border-[#E5B94F]/50 bg-[#FFF8E6] dark:bg-[#231D08] p-4 shadow-sm">
+              <p className="mb-2.5 flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#8A6A14] dark:text-[#F3CF68]">
+                <Mic className="h-3.5 w-3.5" /> {t.invites}
+              </p>
               <div className="space-y-2">
                 {invites.map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-bold text-[#093D38] dark:text-white">{inv.name}</span>
-                    <span className="flex gap-1.5">
-                      <button type="button" onClick={() => void respond(inv.id, 'accepted')}
-                        className="rounded-lg bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-3 py-1.5 text-[11px] font-bold text-[#041B18]">{t.accept}</button>
-                      <button type="button" onClick={() => void respond(inv.id, 'declined')}
-                        className="rounded-lg border border-[#0D4A42]/20 bg-white px-3 py-1.5 text-[11px] font-bold text-[#52615D] dark:bg-[#062924] dark:text-[#A9C9C3]">{t.decline}</button>
+                  <div
+                    key={inv.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#062924] px-3 py-2 border border-[#E5B94F]/25"
+                  >
+                    <span className="truncate text-sm font-bold text-[#071C2B] dark:text-white">{inv.name}</span>
+                    <span className="flex gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void respond(inv.id, 'accepted')}
+                        className="rounded-xl bg-[#064E42] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#032F2A]"
+                      >
+                        {t.accept}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void respond(inv.id, 'declined')}
+                        className="rounded-xl border border-[#064E42]/20 bg-white dark:bg-[#041B18] px-3 py-1.5 text-xs font-bold text-[#52615D] dark:text-[#A9C9C3]"
+                      >
+                        {t.decline}
+                      </button>
                     </span>
                   </div>
                 ))}
@@ -280,96 +458,222 @@ export const LiveCommunitySection: React.FC<{
             </div>
           ) : null}
 
-          <Destinations />
-
-          {/* Live rooms preview (real DB rooms — §4C) */}
-          <div className="df-module-card rounded-2xl p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.availableRooms}</h3>
+          {/* ======== AVAILABLE LIVE ROOMS PREVIEW ======== */}
+          <div className="rounded-3xl bg-[#F8F6EF] dark:bg-[#062924]/80 border border-[#064E42]/12 dark:border-[#3EF2DF]/15 p-4 shadow-sm">
+            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setRefreshKey((k) => k + 1)} className="grid h-8 w-8 place-items-center rounded-lg border border-[#0D4A42]/15 bg-white dark:bg-[#062924]" aria-label="refresh">
-                  <RefreshCw className="h-3.5 w-3.5 text-[#0D4A42] dark:text-[#3EF2DF]" />
+                <h2 className="text-base font-extrabold text-[#071C2B] dark:text-white">{t.availableRooms}</h2>
+                <span className="rounded-full bg-[#064E42]/10 dark:bg-[#3EF2DF]/15 px-2.5 py-0.5 text-xs font-extrabold text-[#064E42] dark:text-[#3EF2DF]">
+                  {rooms.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenCreateOnRooms(true);
+                    setTab('rooms');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3 py-1.5 text-[11px] font-extrabold text-[#041B18] shadow-sm"
+                >
+                  <Plus className="h-3.5 w-3.5" /> {t.createRoom}
                 </button>
-                <button type="button" onClick={() => setTab('rooms')} className="text-[11px] font-bold text-[#C8962E]">{t.viewAll} →</button>
+                <button
+                  type="button"
+                  onClick={() => setRefreshKey((k) => k + 1)}
+                  className="grid h-8 w-8 place-items-center rounded-full border border-[#064E42]/15 bg-white dark:bg-[#041B18]"
+                  aria-label="refresh"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-[#064E42] dark:text-[#3EF2DF]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenCreateOnRooms(false);
+                    setTab('rooms');
+                  }}
+                  className="text-xs font-extrabold text-[#064E42] dark:text-[#F3CF68] hover:underline"
+                >
+                  {t.viewAll} →
+                </button>
               </div>
             </div>
+
             {roomsLoading ? (
-              <div className="grid place-items-center py-6"><Loader2 className="h-6 w-6 animate-spin text-[#C8962E]" /></div>
+              <div className="grid place-items-center py-8">
+                <Loader2 className="h-6 w-6 animate-spin text-[#E5B94F]" />
+              </div>
             ) : roomsPreview.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[#52615D] dark:text-[#A9C9C3]">—</p>
+              <div className="rounded-2xl bg-white dark:bg-[#041B18] border border-[#064E42]/10 p-6 text-center">
+                <Radio className="mx-auto mb-2 h-8 w-8 text-[#E5B94F]" />
+                <p className="text-xs font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.noRooms}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenCreateOnRooms(true);
+                    setTab('rooms');
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#064E42] px-4 py-2 text-xs font-bold text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> {t.createRoom}
+                </button>
+              </div>
             ) : (
               <div className="space-y-2.5">
-                {roomsPreview.map((r) => (
-                  <button key={r.id} type="button" onClick={() => void ctx.joinRoom(r.id)} disabled={(r.liveCount || 0) >= r.capacity && r.roomType !== 'class'}
-                    className="flex w-full items-center gap-3 rounded-2xl border border-[#0D4A42]/10 bg-white dark:bg-[#062924] p-2.5 text-start transition-colors hover:border-[#C8962E]/50 disabled:opacity-55">
-                    <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-xl bg-gradient-to-br from-[#0D4A42] to-[#041B18]">
-                      {r.hasCover ? (
-                        <img src={`/api/live/rooms/${encodeURIComponent(r.id)}/cover`} alt="" className="h-full w-full object-cover" loading="lazy" />
-                      ) : (
-                        <span className="grid h-full w-full place-items-center"><Radio className="h-5 w-5 text-[#F3CF68]/80" /></span>
-                      )}
-                      {r.status === 'live' ? (
-                        <span className="absolute right-1 top-1 rounded-full bg-red-600 px-1.5 py-0.5 text-[8px] font-extrabold text-white">{t.live}</span>
-                      ) : (
-                        <span className="absolute right-1 top-1 rounded-full bg-[#C8962E] px-1.5 py-0.5 text-[8px] font-extrabold text-[#041B18]"><CalendarClock className="inline h-2.5 w-2.5" /></span>
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-bold text-[#093D38] dark:text-white">{r.title}</span>
-                      <span className="mt-0.5 block truncate text-[11px] text-[#52615D] dark:text-[#A9C9C3]">
-                        <Crown className="me-0.5 inline h-3 w-3 text-[#C8962E]" />{r.hostName || r.hostUsername} · {r.cefr}
-                        {r.topic ? ` · ${r.topic}` : ''}
-                      </span>
-                      <span className="mt-1 flex items-center gap-2">
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">
-                          <Users className="h-3 w-3" /> {r.liveCount || 0}/{r.capacity} {t.online}
-                        </span>
-                      </span>
-                    </span>
-                    <span className="shrink-0 rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-4 py-2 text-xs font-extrabold text-[#041B18]">{t.join}</span>
-                  </button>
-                ))}
+                {roomsPreview.map((r) => {
+                  const isFull = (r.liveCount || 0) >= r.capacity && r.roomType !== 'class';
+                  const previews = r.participantPreviews || [];
+                  const countLive = r.liveCount || 0;
+                  return (
+                    <div
+                      key={r.id}
+                      className="flex items-center gap-3 rounded-2xl bg-white dark:bg-[#041B18] border border-[#064E42]/10 dark:border-[#3EF2DF]/15 p-2.5 shadow-sm transition hover:border-[#E5B94F]/60"
+                    >
+                      <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-[#032F2A]">
+                        <img
+                          src={r.hasCover ? `/api/live/rooms/${encodeURIComponent(r.id)}/cover` : roomFallbackCover(r)}
+                          alt={r.title}
+                          className="h-full w-full object-cover"
+                          loading="lazy"
+                        />
+                        {r.status === 'live' ? (
+                          <span className="absolute end-1 top-1 rounded-full bg-red-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white shadow">
+                            {t.live}
+                          </span>
+                        ) : (
+                          <span className="absolute end-1 top-1 inline-flex items-center gap-0.5 rounded-full bg-[#E5B94F] px-1.5 py-0.5 text-[9px] font-extrabold text-[#041B18]">
+                            <CalendarClock className="h-2.5 w-2.5" /> {t.scheduled}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate text-sm font-extrabold text-[#071C2B] dark:text-white">{r.title}</h3>
+                        <p className="mt-0.5 truncate text-[11px] font-medium text-[#77817E] dark:text-[#A9C9C3]">
+                          <Crown className="me-1 inline h-3 w-3 text-[#E5B94F]" />
+                          {r.hostName || r.hostUsername} · {r.cefr}
+                          {r.topic ? ` · ${r.topic}` : ''}
+                        </p>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          {previews.length > 0 ? (
+                            <span className="flex -space-x-1.5 rtl:space-x-reverse">
+                              {previews.slice(0, 3).map((pv) => (
+                                <img
+                                  key={pv.userId}
+                                  src={usernameAvatarUrl(pv.username, pv.avatarV)}
+                                  alt={pv.displayName}
+                                  className="h-5 w-5 rounded-full border border-white dark:border-[#041B18] object-cover bg-[#064E42]"
+                                />
+                              ))}
+                            </span>
+                          ) : null}
+                          <span className="text-[11px] font-bold text-[#064E42] dark:text-[#3EF2DF]">
+                            {countLive} {t.online}
+                          </span>
+                          {(r.speakerCount || 0) > 0 ? (
+                            <span className="text-[10px] font-semibold text-[#77817E] dark:text-[#A9C9C3]">
+                              · {r.speakerCount} {t.speakers}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => void ctx.joinRoom(r.id)}
+                        disabled={isFull || r.status !== 'live'}
+                        className="shrink-0 rounded-full bg-[#064E42] px-4 py-2 text-xs font-extrabold text-white shadow-sm transition hover:bg-[#032F2A] disabled:opacity-45"
+                      >
+                        {t.join}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Recent speaking activity (§14 — real data only) */}
-          <div className="df-module-card rounded-2xl p-4">
-            <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.activity}</h3>
+          {/* ======== RECENT SPEAKING ACTIVITY & PROGRESS (§14 — honest real data) ======== */}
+          <div className="rounded-3xl bg-white dark:bg-[#062924]/80 border border-[#064E42]/12 dark:border-[#3EF2DF]/15 p-4 shadow-sm">
+            <h3 className="mb-3 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#071C2B] dark:text-white">
+              <Sparkles className="h-4 w-4 text-[#E5B94F]" /> {t.activity}
+            </h3>
             {history && history.totalSessions > 0 ? (
               <>
-                <div className="mb-3 grid grid-cols-2 gap-2">
-                  <div className="rounded-2xl bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 p-3 text-center">
-                    <p className="text-xl font-extrabold text-[#0D4A42] dark:text-[#3EF2DF]">{history.totalSessions}</p>
-                    <p className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.totalSessions}</p>
+                <div className="mb-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3 text-center">
+                    <p className="text-xl font-extrabold text-[#064E42] dark:text-[#3EF2DF]">{history.totalSessions}</p>
+                    <p className="text-[10px] font-bold text-[#77817E] dark:text-[#A9C9C3]">{t.totalSessions}</p>
                   </div>
-                  <div className="rounded-2xl bg-[#C8962E]/10 p-3 text-center">
+                  <div className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3 text-center">
+                    <p className="text-xl font-extrabold text-[#064E42] dark:text-[#3EF2DF]">{history.totalMinutes}</p>
+                    <p className="text-[10px] font-bold text-[#77817E] dark:text-[#A9C9C3]">{t.totalMinutes}</p>
+                  </div>
+                  <div className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3 text-center">
+                    <p className="text-xl font-extrabold text-[#064E42] dark:text-[#3EF2DF]">{history.roomsAttended}</p>
+                    <p className="text-[10px] font-bold text-[#77817E] dark:text-[#A9C9C3]">{t.roomsAttended}</p>
+                  </div>
+                  <div className="rounded-2xl bg-[#FFF8E6] dark:bg-[#231D08] p-3 text-center">
                     <p className="text-xl font-extrabold text-[#C8962E]">{history.feedbackCount}</p>
-                    <p className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.feedbackCount}</p>
+                    <p className="text-[10px] font-bold text-[#77817E] dark:text-[#A9C9C3]">{t.feedbackCount}</p>
                   </div>
                 </div>
+
+                {history.topicsPracticed.length > 0 ? (
+                  <div className="mb-3">
+                    <p className="mb-1.5 text-[10px] font-bold uppercase text-[#77817E] dark:text-[#A9C9C3]">
+                      {t.topicsPracticed}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {history.topicsPracticed.slice(0, 6).map((tp) => (
+                        <span
+                          key={tp}
+                          className="rounded-full bg-[#064E42]/8 dark:bg-[#3EF2DF]/10 px-2.5 py-1 text-[11px] font-semibold text-[#064E42] dark:text-[#3EF2DF]"
+                        >
+                          {tp}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="space-y-2">
                   {history.sessions.slice(0, 4).map((s, i) => (
-                    <div key={`${s.roomId}-${i}`} className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/10 px-3 py-2">
+                    <div
+                      key={`${s.roomId}-${i}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2"
+                    >
                       <span className="min-w-0">
-                        <span className="block truncate text-xs font-bold text-[#093D38] dark:text-white">{s.title}</span>
-                        <span className="block text-[10px] text-[#52615D] dark:text-[#A9C9C3]">
-                          {s.role === 'host' ? t.asHost : s.role === 'speaker' ? t.asSpeaker : t.asListener}
-                          {s.durationMinutes ? ` · ${s.durationMinutes} ${t.minutes}` : ''}
+                        <span className="block truncate text-xs font-bold text-[#071C2B] dark:text-white">{s.title}</span>
+                        <span className="flex items-center gap-1.5 text-[10px] text-[#77817E] dark:text-[#A9C9C3]">
+                          <span>{s.role === 'host' ? t.asHost : s.role === 'speaker' ? t.asSpeaker : t.asListener}</span>
+                          {s.cefr ? <span>· {s.cefr}</span> : null}
+                          {s.durationMinutes !== null ? (
+                            <span className="inline-flex items-center gap-0.5">
+                              · <Clock className="h-2.5 w-2.5" /> {s.durationMinutes} {t.minutes}
+                            </span>
+                          ) : null}
                         </span>
                       </span>
-                      <UserRound className="h-4 w-4 shrink-0 text-[#C8962E]" />
+                      <UserRound className="h-4 w-4 shrink-0 text-[#E5B94F]" />
                     </div>
                   ))}
                 </div>
               </>
             ) : (
-              <p className="py-3 text-center text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.noActivity}</p>
+              <p className="py-3 text-center text-xs text-[#77817E] dark:text-[#A9C9C3]">{t.noActivity}</p>
             )}
           </div>
         </>
       ) : tab === 'rooms' ? (
-        <RoomsDiscovery lang={lang} onBack={() => setTab('landing')} />
+        <RoomsDiscovery
+          lang={lang}
+          onBack={() => {
+            setOpenCreateOnRooms(false);
+            setTab('landing');
+          }}
+          initialCreateOpen={openCreateOnRooms}
+        />
       ) : tab === 'partner' ? (
         <PartnerDiscovery lang={lang} onBack={() => setTab('landing')} refreshKey={refreshKey} />
       ) : tab === 'friends' ? (
@@ -378,9 +682,9 @@ export const LiveCommunitySection: React.FC<{
         <ClassesTab lang={lang} onBack={() => setTab('landing')} refreshKey={refreshKey} />
       )}
 
-      {/* real-time WS invitation toast */}
+      {/* Real-time WS invitation nudge */}
       {wsInviteToast && !ctx.active ? (
-        <div className="fixed top-16 inset-x-3 z-[75] mx-auto max-w-sm rounded-2xl border border-[#E5B94F]/50 bg-[#062924]/95 px-4 py-3 text-center text-xs font-bold text-[#F3CF68] shadow-xl">
+        <div className="fixed top-16 inset-x-3 z-[75] mx-auto max-w-sm rounded-2xl border border-[#E5B94F]/60 bg-[#032F2A]/95 px-4 py-3 text-center text-xs font-bold text-[#F3CF68] shadow-2xl">
           {t.invites.split('—')[0].trim()} — {wsInviteToast}
         </div>
       ) : null}

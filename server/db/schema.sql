@@ -471,23 +471,24 @@ CREATE TABLE IF NOT EXISTS live_class_students (
 );
 
 CREATE TABLE IF NOT EXISTS live_rooms (
-  id             text PRIMARY KEY,
-  owner_id       uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
-  title          text NOT NULL,
-  description    text NOT NULL DEFAULT '',
-  room_type      text NOT NULL DEFAULT 'public' CHECK (room_type IN ('public','friends','class')),
-  cefr           text NOT NULL DEFAULT 'mixed',
-  topic          text NOT NULL DEFAULT '',
-  language       text NOT NULL DEFAULT 'de',
-  capacity       integer NOT NULL DEFAULT 12 CHECK (capacity BETWEEN 2 AND 50),
-  allow_requests boolean NOT NULL DEFAULT true,
-  status         text NOT NULL DEFAULT 'live' CHECK (status IN ('live','scheduled','ended')),
-  class_id       bigint REFERENCES live_classes(id) ON DELETE SET NULL,
-  scheduled_at   timestamptz,
-  started_at     timestamptz,
-  ended_at       timestamptz,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now()
+  id               text PRIMARY KEY,
+  owner_id         uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  title            text NOT NULL,
+  description      text NOT NULL DEFAULT '',
+  room_type        text NOT NULL DEFAULT 'public' CHECK (room_type IN ('public','friends','class')),
+  cefr             text NOT NULL DEFAULT 'mixed',
+  topic            text NOT NULL DEFAULT '',
+  language         text NOT NULL DEFAULT 'de',
+  capacity         integer NOT NULL DEFAULT 12 CHECK (capacity BETWEEN 2 AND 50),
+  duration_minutes integer NOT NULL DEFAULT 60 CHECK (duration_minutes BETWEEN 10 AND 240),
+  allow_requests   boolean NOT NULL DEFAULT true,
+  status           text NOT NULL DEFAULT 'live' CHECK (status IN ('live','scheduled','ended')),
+  class_id         bigint REFERENCES live_classes(id) ON DELETE SET NULL,
+  scheduled_at     timestamptz,
+  started_at       timestamptz,
+  ended_at         timestamptz,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_live_rooms_status ON live_rooms(status, room_type);
 CREATE INDEX IF NOT EXISTS idx_live_rooms_owner ON live_rooms(owner_id);
@@ -496,6 +497,7 @@ CREATE TABLE IF NOT EXISTS live_room_participants (
   room_id      text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
   user_id      uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
   role         text NOT NULL DEFAULT 'listener' CHECK (role IN ('host','speaker','listener')),
+  is_moderator boolean NOT NULL DEFAULT false,
   joined_at    timestamptz NOT NULL DEFAULT now(),
   left_at      timestamptz,
   last_seen_at timestamptz NOT NULL DEFAULT now(),
@@ -507,7 +509,8 @@ CREATE TABLE IF NOT EXISTS live_speaking_requests (
   id         bigserial PRIMARY KEY,
   room_id    text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
   user_id    uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
-  status     text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined')),
+  status     text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','declined','cancelled')),
+  note       text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   handled_at timestamptz
 );
@@ -549,6 +552,7 @@ CREATE TABLE IF NOT EXISTS live_teacher_feedback (
   teacher_id       uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
   attended         boolean NOT NULL DEFAULT true,
   note             text NOT NULL DEFAULT '',
+  suggestions      text NOT NULL DEFAULT '',
   rubric           jsonb NOT NULL DEFAULT '{}'::jsonb,
   duration_minutes integer,
   created_at       timestamptz NOT NULL DEFAULT now(),

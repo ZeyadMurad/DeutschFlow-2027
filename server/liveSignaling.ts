@@ -13,7 +13,7 @@
 
 import type http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { verifyLiveJoinToken } from './liveJoinToken.js';
+import { signLiveJoinToken, verifyLiveJoinToken } from './liveJoinToken.js';
 import { isDatabaseConfigured, query, tryQuery } from './db/pool.js';
 
 interface Client {
@@ -21,17 +21,27 @@ interface Client {
   roomId: string;
   userId: string;
   role: 'host' | 'speaker' | 'listener';
+  isModerator: boolean;
   displayName: string;
   username: string;
   lastSeen: number;
   chatTimes: number[];
 }
 
+export interface RoomChatEntry {
+  from: string;
+  name: string;
+  username?: string;
+  text: string;
+  at: string;
+}
+
 const rooms = new Map<string, Map<string, Client>>();
 const byUser = new Map<string, Client>();
-// Owner request §5: a brief host network blip (or an app navigation) must NOT
-// destroy the room for everyone. On host socket loss the room survives this
-// grace window; a host rejoin (fresh join token) cancels the timer.
+const roomChatHistory = new Map<string, RoomChatEntry[]>();
+const MAX_CHAT_HISTORY = 60;
+
+// Brief host network blip grace window so quick reconnects do not tear down a live room.
 const HOST_GRACE_MS = 60_000;
 const hostGraceTimers = new Map<string, NodeJS.Timeout>();
 
@@ -50,6 +60,7 @@ function disarmHostGrace(roomId: string): void {
     hostGraceTimers.delete(roomId);
   }
 }
+
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;
 const STALE_MS = 45_000;
@@ -62,6 +73,12 @@ function safeText(raw: unknown, max: number): string {
     .slice(0, max);
 }
 
+/** Reject SDP offers/answers attempting to send audio when the peer is a listener. */
+export function sdpPublishesAudio(sdp: unknown): boolean {
+  if (typeof sdp !== 'string') return false;
+  return /^a=(sendrecv|sendonly)\b/im.test(sdp);
+}
+
 function sendTo(client: Client, msg: Record<string, unknown>): void {
   if (client.ws.readyState === WebSocket.OPEN) {
     try {
@@ -72,7 +89,14 @@ function sendTo(client: Client, msg: Record<string, unknown>): void {
   }
 }
 
-function participantsPayload(roomId: string): Array<{ userId: string; name: string; username: string; role: string; live: true }> {
+function participantsPayload(roomId: string): Array<{
+  userId: string;
+  name: string;
+  username: string;
+  role: 'host' | 'speaker' | 'listener';
+  isModerator: boolean;
+  live: true;
+}> {
   const bucket = rooms.get(roomId);
   if (!bucket) return [];
   return [...bucket.values()].map((c) => ({
@@ -80,6 +104,7 @@ function participantsPayload(roomId: string): Array<{ userId: string; name: stri
     name: c.displayName,
     username: c.username,
     role: c.role,
+    isModerator: c.role === 'host' ? true : c.isModerator,
     live: true,
   }));
 }
@@ -92,7 +117,10 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
   const bucket = rooms.get(client.roomId);
   if (bucket) {
     bucket.delete(client.userId);
-    if (bucket.size === 0) rooms.delete(client.roomId);
+    if (bucket.size === 0) {
+      rooms.delete(client.roomId);
+      roomChatHistory.delete(client.roomId);
+    }
   }
   if (byUser.get(client.userId) === client) byUser.delete(client.userId);
   if (opts.markLeft && isDatabaseConfigured()) {
@@ -104,10 +132,46 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
   }
 }
 
+async function fetchQueueItems(roomId: string): Promise<Array<{
+  id: number;
+  userId: string;
+  name: string;
+  username: string;
+  germanLevel: string;
+  note: string;
+}>> {
+  const pending = await tryQuery<{
+    id: number;
+    user_id: string;
+    display_name: string | null;
+    username: string;
+    german_level: string | null;
+    note: string;
+  }>(
+    `SELECT q.id, q.user_id, up.display_name, up.username, up.german_level, q.note
+     FROM live_speaking_requests q
+     JOIN user_profiles up ON up.user_id = q.user_id
+     WHERE q.room_id = $1 AND q.status = 'pending'
+     ORDER BY q.created_at ASC`,
+    [roomId]
+  );
+  return (pending?.rows || []).map((r) => ({
+    id: Number(r.id),
+    userId: r.user_id,
+    name: r.display_name || r.username,
+    username: r.username,
+    germanLevel: r.german_level || '',
+    note: r.note || '',
+  }));
+}
+
 async function endRoom(roomId: string, reason: string): Promise<void> {
   disarmHostGrace(roomId);
   try {
-    await query(`UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1 AND status = 'live'`, [roomId]);
+    await query(
+      `UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1 AND status = 'live'`,
+      [roomId]
+    );
   } catch {
     // room row may already be closed by the REST path
   }
@@ -124,6 +188,7 @@ async function endRoom(roomId: string, reason: string): Promise<void> {
     }
   }
   rooms.delete(roomId);
+  roomChatHistory.delete(roomId);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,10 +211,63 @@ export function broadcastRoom(roomId: string, msg: Record<string, unknown>, exce
   }
 }
 
+export function notifyModerators(roomId: string, msg: Record<string, unknown>): void {
+  const bucket = rooms.get(roomId);
+  if (!bucket) return;
+  for (const client of bucket.values()) {
+    if (client.role === 'host' || client.isModerator) {
+      sendTo(client, msg);
+    }
+  }
+}
+
 /** Cross-room notification (e.g. partner invitations, teacher sessions). */
 export function notifyUser(userId: string, msg: Record<string, unknown>): void {
   const client = byUser.get(userId);
   if (client) sendTo(client, msg);
+}
+
+/** Update live WS permissions + mint refreshed short-lived join token on role promotion/demotion. */
+export function updateClientRole(
+  roomId: string,
+  userId: string,
+  role: 'host' | 'speaker' | 'listener'
+): string | null {
+  const bucket = rooms.get(roomId);
+  const client = bucket?.get(userId);
+  const isModerator = role === 'host' ? true : Boolean(client?.isModerator);
+  const joinToken = signLiveJoinToken({ roomId, userId, role, isModerator });
+  if (client) {
+    client.role = role;
+    client.isModerator = isModerator;
+    sendTo(client, { type: 'token_refresh', joinToken, role, isModerator });
+    if (role === 'listener') {
+      broadcastRoom(roomId, { type: 'mic_state', userId, muted: true });
+    }
+  }
+  return joinToken;
+}
+
+/** Update moderator privilege on an active client and send refreshed join token + queue snapshot. */
+export async function updateClientModerator(
+  roomId: string,
+  userId: string,
+  isModerator: boolean
+): Promise<string | null> {
+  const bucket = rooms.get(roomId);
+  const client = bucket?.get(userId);
+  const effectiveMod = client?.role === 'host' ? true : Boolean(isModerator);
+  const role = client?.role || 'listener';
+  const joinToken = signLiveJoinToken({ roomId, userId, role, isModerator: effectiveMod });
+  if (client) {
+    client.isModerator = effectiveMod;
+    sendTo(client, { type: 'token_refresh', joinToken, role, isModerator: effectiveMod });
+    if (effectiveMod) {
+      const items = await fetchQueueItems(roomId);
+      sendTo(client, { type: 'queue', items });
+    }
+  }
+  return joinToken;
 }
 
 export function kickUser(roomId: string, userId: string, reason: string): void {
@@ -169,7 +287,7 @@ export function closeRoom(roomId: string, reason: string): void {
   void endRoom(roomId, reason).catch(() => undefined);
 }
 
-/** Real live presence (§5): users currently connected inside any room. */
+/** Real live presence: users currently connected inside any room. */
 export function isUserLiveNow(userId: string): boolean {
   return byUser.has(userId);
 }
@@ -201,7 +319,10 @@ export function attachLiveSignaling(server: http.Server): void {
       // refused until the token check admits the socket.
       if (!client) {
         if (type !== 'join') {
-          sendTo({ ws, roomId: '', userId: '', role: 'listener', displayName: '', username: '', lastSeen: 0, chatTimes: [] }, { type: 'error', message: 'انضم برمز غرفة صالح أولاً.' });
+          sendTo(
+            { ws, roomId: '', userId: '', role: 'listener', isModerator: false, displayName: '', username: '', lastSeen: 0, chatTimes: [] },
+            { type: 'error', message: 'انضم برمز غرفة صالح أولاً.' }
+          );
           return;
         }
         const payload = verifyLiveJoinToken(String(msg.token || ''));
@@ -227,6 +348,22 @@ export function attachLiveSignaling(server: http.Server): void {
             );
             const displayName = prof.rows[0]?.display_name || prof.rows[0]?.username || 'مستخدم';
             const username = prof.rows[0]?.username || '';
+
+            // Sync authoritative role + moderator status from DB when participant row exists
+            let role = payload.role;
+            let isModerator = role === 'host' ? true : Boolean(payload.isModerator);
+            const partRow = await tryQuery<{ role: string; is_moderator: boolean; left_at: string | null }>(
+              `SELECT role, is_moderator, left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
+              [payload.roomId, payload.userId]
+            );
+            if (partRow?.rows[0] && !partRow.rows[0].left_at) {
+              const dbRole = partRow.rows[0].role;
+              if (dbRole === 'host' || dbRole === 'speaker' || dbRole === 'listener') {
+                role = dbRole;
+              }
+              isModerator = role === 'host' ? true : Boolean(partRow.rows[0].is_moderator);
+            }
+
             // One live room per user: replace any previous session honestly.
             const previous = byUser.get(payload.userId);
             if (previous) {
@@ -239,7 +376,17 @@ export function attachLiveSignaling(server: http.Server): void {
               }
               broadcastPresence(previous.roomId);
             }
-            client = { ws, roomId: payload.roomId, userId: payload.userId, role: payload.role, displayName, username, lastSeen: Date.now(), chatTimes: [] };
+            client = {
+              ws,
+              roomId: payload.roomId,
+              userId: payload.userId,
+              role,
+              isModerator,
+              displayName,
+              username,
+              lastSeen: Date.now(),
+              chatTimes: [],
+            };
             if (client.role === 'host') disarmHostGrace(client.roomId);
             if (!rooms.has(client.roomId)) rooms.set(client.roomId, new Map());
             rooms.get(client.roomId)!.set(client.userId, client);
@@ -249,21 +396,14 @@ export function attachLiveSignaling(server: http.Server): void {
                WHERE room_id = $1 AND user_id = $2`,
               [client.roomId, client.userId]
             );
-            // Full honest state on admission
-            const pending = await tryQuery<{ id: number; user_id: string; display_name: string | null; username: string; note: string }>(
-              `SELECT q.id, q.user_id, up.display_name, up.username, q.note FROM live_speaking_requests q
-               JOIN user_profiles up ON up.user_id = q.user_id
-               WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
-              [client.roomId]
-            );
+            const queue = client.role === 'host' || client.isModerator ? await fetchQueueItems(client.roomId) : [];
             sendTo(client, {
               type: 'joined',
               roomId: client.roomId,
-              you: { userId: client.userId, role: client.role },
+              you: { userId: client.userId, role: client.role, isModerator: client.isModerator },
               participants: participantsPayload(client.roomId),
-              queue: client.role === 'host'
-                ? (pending?.rows || []).map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: r.note || '' }))
-                : [],
+              queue,
+              recentChat: roomChatHistory.get(client.roomId) || [],
             });
             broadcastPresence(client.roomId);
           } catch {
@@ -296,13 +436,24 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'signal': {
-          // WebRTC SDP/ICE relay — same-room only, capped payload
+          // WebRTC SDP/ICE relay — same-room only, capped payload, listener publish strictly blocked
           const to = String(msg.to || '');
           const bucket = rooms.get(client.roomId);
           const target = bucket?.get(to);
           if (!target) break;
-          let data: unknown = msg.data;
+          const data = msg.data;
           if (JSON.stringify(data ?? {}).length > 64 * 1024) break;
+          if (client.role === 'listener' && data && typeof data === 'object') {
+            const d = data as Record<string, unknown>;
+            if ((d.kind === 'offer' || d.kind === 'answer') && sdpPublishesAudio(d.sdp)) {
+              sendTo(client, {
+                type: 'error',
+                code: 'LISTENER_NO_PUBLISH',
+                message: 'المستمعون لا يمكنهم إرسال الصوت قبل موافقة المضيف.',
+              });
+              break;
+            }
+          }
           sendTo(target, { type: 'signal', from: client.userId, data });
           break;
         }
@@ -313,58 +464,98 @@ export function attachLiveSignaling(server: http.Server): void {
           client.chatTimes.push(now);
           const text = safeText(msg.text, 500);
           if (!text) break;
-          broadcastRoom(client.roomId, { type: 'chat', from: client.userId, name: client.displayName, text, at: new Date().toISOString() });
+          const entry: RoomChatEntry = {
+            from: client.userId,
+            name: client.displayName,
+            username: client.username,
+            text,
+            at: new Date().toISOString(),
+          };
+          const list = roomChatHistory.get(client.roomId) || [];
+          list.push(entry);
+          if (list.length > MAX_CHAT_HISTORY) list.splice(0, list.length - MAX_CHAT_HISTORY);
+          roomChatHistory.set(client.roomId, list);
+          broadcastRoom(client.roomId, { type: 'chat', ...entry });
           break;
         }
         case 'hand_raise': {
           if (client.role !== 'listener') break;
+          const note = safeText(msg.note, 140);
+          const activeClient = client;
           void (async () => {
             if (!isDatabaseConfigured()) return;
             const room = await tryQuery<{ allow_requests: boolean }>(
               `SELECT allow_requests FROM live_rooms WHERE id = $1 AND status = 'live'`,
-              [client!.roomId]
+              [activeClient.roomId]
             );
             if (!room?.rows[0]?.allow_requests) {
-              sendTo(client!, { type: 'error', message: 'هذه الغرفة لا تسمح بطلبات الكلام.' });
+              sendTo(activeClient, { type: 'error', message: 'هذه الغرفة لا تسمح بطلبات الكلام.' });
               return;
             }
-            const dup = await tryQuery(`SELECT 1 FROM live_speaking_requests WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`, [client!.roomId, client!.userId]);
+            const dup = await tryQuery(
+              `SELECT 1 FROM live_speaking_requests WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`,
+              [activeClient.roomId, activeClient.userId]
+            );
             if (!dup?.rows?.length) {
-              // §5 State 2/3: optional short introduction travels with the request.
-              const note = safeText(msg.note, 140);
-              await tryQuery(`INSERT INTO live_speaking_requests (room_id, user_id, note) VALUES ($1,$2,$3)`, [client!.roomId, client!.userId, note]);
+              await tryQuery(
+                `INSERT INTO live_speaking_requests (room_id, user_id, note) VALUES ($1,$2,$3)`,
+                [activeClient.roomId, activeClient.userId, note]
+              );
             }
-            broadcastRoom(client!.roomId, { type: 'queue_update', by: client!.userId, name: client!.displayName }, client!.userId);
-            const hostClient = [...(rooms.get(client!.roomId)?.values() || [])].find((c) => c.role === 'host');
-            if (hostClient) sendTo(hostClient, { type: 'hand_raised', userId: client!.userId, name: client!.displayName, note: safeText(msg.note, 140) });
+            const queue = await fetchQueueItems(activeClient.roomId);
+            broadcastRoom(activeClient.roomId, { type: 'queue_update', by: activeClient.userId, name: activeClient.displayName }, activeClient.userId);
+            notifyModerators(activeClient.roomId, { type: 'queue', items: queue });
+            notifyModerators(activeClient.roomId, {
+              type: 'hand_raised',
+              userId: activeClient.userId,
+              name: activeClient.displayName,
+              note,
+            });
+            // Confirm pending queue state to requester cleanly
+            sendTo(activeClient, {
+              type: 'queue',
+              items: queue.filter((q) => q.userId === activeClient.userId),
+            });
           })();
           break;
         }
         case 'mute_self': {
-          client.role = client.role; // role unchanged — mic state is client-side, honest signaling only
-          broadcastRoom(client.roomId, { type: 'mic_state', userId: client.userId, muted: msg.muted !== false });
+          const wantUnmute = msg.muted === false;
+          if (client.role === 'listener' && wantUnmute) {
+            sendTo(client, {
+              type: 'error',
+              code: 'LISTENER_NO_PUBLISH',
+              message: 'المستمعون لا يمكنهم فتح الميكروفون.',
+            });
+            broadcastRoom(client.roomId, { type: 'mic_state', userId: client.userId, muted: true });
+            break;
+          }
+          broadcastRoom(client.roomId, { type: 'mic_state', userId: client.userId, muted: !wantUnmute });
           break;
         }
         case 'mute_request': {
-          // Host-only: ask a speaker to mute (client honors + UI explains)
-          if (client.role !== 'host') break;
+          if (client.role !== 'host' && !client.isModerator) break;
           const bucket = rooms.get(client.roomId);
           const target = bucket?.get(String(msg.target || ''));
-          if (target) sendTo(target, { type: 'mute_request', by: client.displayName });
+          if (!target) break;
+          if (target.role === 'host' && client.role !== 'host') break;
+          sendTo(target, { type: 'mute_request', by: client.displayName });
           break;
         }
         case 'remove': {
-          // Host-only removal (server-enforced §4)
-          if (client.role !== 'host') break;
+          if (client.role !== 'host' && !client.isModerator) break;
           const targetId = String(msg.target || '');
           if (!targetId || targetId === client.userId) break;
+          const targetClient = rooms.get(client.roomId)?.get(targetId);
+          if (targetClient?.role === 'host') break;
+          const roomId = client.roomId;
           void (async () => {
             await tryQuery(
               `UPDATE live_room_participants SET left_at = now() WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
-              [client!.roomId, targetId]
+              [roomId, targetId]
             );
-            kickUser(client!.roomId, targetId, 'removed_by_host');
-            broadcastPresence(client!.roomId);
+            kickUser(roomId, targetId, 'removed_by_host');
+            broadcastPresence(roomId);
           })();
           break;
         }
@@ -385,8 +576,6 @@ export function attachLiveSignaling(server: http.Server): void {
       removeClient(client, { markLeft: true });
       broadcastPresence(roomId);
       if (wasHost) {
-        // The host's connection dropped (network blip / brief navigation) —
-        // give the room a grace window; an explicit host leave still ends it.
         armHostGrace(roomId, 'host_disconnected');
       }
     });
@@ -412,7 +601,7 @@ export function attachLiveSignaling(server: http.Server): void {
             }
             broadcastPresence(roomId);
             if (wasHost) armHostGrace(roomId, 'host_disconnected');
-            void userId; // logged via presence broadcast
+            void userId;
           }
         }
       }
@@ -422,3 +611,4 @@ export function attachLiveSignaling(server: http.Server): void {
 
   console.log('[live] signaling attached at /ws/live');
 }
+

@@ -1,14 +1,8 @@
-// DeutschFlow Live Community — HOISTED room-session provider (owner request §5:
-// "الغرفة تبقى شغالة ما دمت لم تغادرها، والمستخدم يبقى داخلها أثناء التنقل").
+// DeutschFlow Live Community — HOISTED room-session provider (§5 persistent session).
 //
-// The audio engine + WebSocket + participants/chat/vocab state live HERE, at
-// app level — NOT inside the community section. Navigating anywhere in the app
-// keeps the room fully alive: audio keeps playing, the session stays connected,
-// and a floating room bar (mockup §4 experience) offers Return / Mic / Leave.
-// Leaving is an explicit action only (Leave button or room end/removal).
-//
-// The hidden <audio> elements are rendered by this provider — so remote voices
-// keep playing even when the room stage is not on screen.
+// The audio engine + WebSocket + participants/chat/vocab state live HERE at
+// app level so navigating elsewhere in DeutschFlow keeps the audio live and
+// renders a floating mini-bar. Hidden <audio> elements play remote speaker audio.
 
 import React, {
   createContext,
@@ -24,6 +18,7 @@ import {
   LiveAudioSession,
   type LiveAudioConnectionState,
   type LivePeerInfo,
+  type SpeakingQueueItem,
 } from './liveAudioClient';
 import {
   addRoomVocab,
@@ -34,11 +29,13 @@ import {
   fetchRoomVocab,
   joinLiveRoom,
   leaveLiveRoom,
+  toggleModerator,
+  updateLiveRoom,
   type LiveRoom,
   type SharedVocabItem,
 } from './liveCommunityApi';
-import { upsertLearnerVocabulary } from './api';
-import type { UILanguage } from '../types/media';
+import { useUserData } from '../context/UserDataContext';
+import type { CEFRLevel, UILanguage } from '../types/media';
 
 export type RoomRequestState = 'idle' | 'pending' | 'stage';
 export type RoomClosedInfo = { reason: string } | null;
@@ -46,6 +43,7 @@ export type RoomClosedInfo = { reason: string } | null;
 export interface RoomChatMsg {
   from: string;
   name: string;
+  username?: string;
   text: string;
   at: string;
 }
@@ -62,9 +60,13 @@ interface LiveRoomContextValue {
   closed: RoomClosedInfo;
   myUserId: string;
   myRole: 'host' | 'speaker' | 'listener';
+  myIsModerator: boolean;
+  canModerate: boolean;
   participants: LivePeerInfo[];
-  queue: Array<{ id: number; userId: string; name: string; note?: string }>;
+  queue: SpeakingQueueItem[];
   chat: RoomChatMsg[];
+  unreadChatCount: number;
+  clearUnreadChat: () => void;
   micState: 'off' | 'on' | 'requesting' | 'error';
   micError: string;
   micMutedPeers: Record<string, boolean>;
@@ -88,12 +90,23 @@ interface LiveRoomContextValue {
   sendChat: (text: string) => void;
   hostPromote: (userId: string) => Promise<void>;
   hostDemote: (userId: string) => Promise<void>;
+  hostToggleModerator: (userId: string, isModerator: boolean) => Promise<void>;
   hostRemove: (userId: string) => void;
   hostMute: (userId: string) => void;
   hostEnd: () => Promise<void>;
+  updateRoomSettings: (patch: {
+    title?: string;
+    topic?: string;
+    description?: string;
+    cefr?: string;
+    capacity?: number;
+    durationMinutes?: number;
+    allowRequests?: boolean;
+  }) => Promise<boolean>;
   decideRequest: (requestId: number, decision: 'approved' | 'declined') => Promise<void>;
   addVocab: (item: { phrase: string; meaning?: string; article?: string; plural?: string; example?: string; note?: string }) => Promise<boolean>;
   saveVocabToDictionary: (item: SharedVocabItem) => Promise<'added' | 'merged' | 'error'>;
+  saveAllVocabToDictionary: () => Promise<{ added: number; merged: number }>;
   localLevel: () => number;
 }
 
@@ -107,41 +120,63 @@ export function useLiveRoom(): LiveRoomContextValue {
 
 const M = {
   ar: {
-    inRoom: 'أنت الآن في غرفة', back: 'عودة للغرفة', leaveBar: 'مغادرة',
-    inviteToast: 'دعوة تحدث جديدة من', reqSent: 'أُرسل طلبك — انتظر موافقة المضيف',
-    stageWelcome: 'تمت دعوتك إلى المسرح! 🎤', declined: 'اعتذر المضيف عن طلبك الآن — يمكنك المحاولة لاحقاً.',
-    reconnect: 'اتصال الغرفة ضعيف — إعادة الاتصال…', leftRoom: 'غادرت الغرفة.',
+    inRoom: 'أنت الآن في غرفة',
+    back: 'عودة للغرفة',
+    leaveBar: 'مغادرة',
+    reconnect: 'اتصال الغرفة ضعيف — إعادة الاتصال…',
+    noMicPerm: 'رُفض إذن الميكروفون — فعّله من إعدادات المتصفح.',
+    noMicDev: 'لا يوجد ميكروفون على هذا الجهاز.',
+    noMicAuth: 'الميكروفون متاح فقط بعد موافقة المضيف.',
+    noMicUnavail: 'الميكروفون غير متاح الآن.',
   },
   en: {
-    inRoom: 'You are in', back: 'Return to room', leaveBar: 'Leave',
-    inviteToast: 'New speaking invitation from', reqSent: 'Request sent — waiting for the host',
-    stageWelcome: "You're invited to the stage! 🎤", declined: 'The host declined for now — you can ask again later.',
-    reconnect: 'Room connection unstable — reconnecting…', leftRoom: 'You left the room.',
+    inRoom: 'You are in',
+    back: 'Return to room',
+    leaveBar: 'Leave',
+    reconnect: 'Room connection unstable — reconnecting…',
+    noMicPerm: 'Microphone permission was denied — allow it in browser settings.',
+    noMicDev: 'No microphone was found on this device.',
+    noMicAuth: 'Microphone is available only after host approval.',
+    noMicUnavail: 'Microphone is currently unavailable.',
   },
   de: {
-    inRoom: 'Du bist im Raum', back: 'Zurück zum Raum', leaveBar: 'Verlassen',
-    inviteToast: 'Neue Sprecheinladung von', reqSent: 'Anfrage gesendet — warte auf den Gastgeber',
-    stageWelcome: 'Du bist auf die Bühne eingeladen! 🎤', declined: 'Der Gastgeber hat abgelehnt — versuche es später erneut.',
-    reconnect: 'Raumverbindung instabil — Neuverbindung…', leftRoom: 'Du hast den Raum verlassen.',
+    inRoom: 'Du bist im Raum',
+    back: 'Zurück zum Raum',
+    leaveBar: 'Verlassen',
+    reconnect: 'Raumverbindung instabil — Neuverbindung…',
+    noMicPerm: 'Mikrofonberechtigung verweigert — bitte im Browser erlauben.',
+    noMicDev: 'Kein Mikrofon auf diesem Gerät gefunden.',
+    noMicAuth: 'Mikrofon erst nach Freigabe durch den Gastgeber verfügbar.',
+    noMicUnavail: 'Mikrofon ist derzeit nicht verfügbar.',
   },
 } as const;
+
+function normalizePhrase(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(der|die|das)\s+/i, '')
+    .trim();
+}
 
 export const LiveRoomProvider: React.FC<{
   lang: UILanguage;
   children: React.ReactNode;
-  /** App hook: surface the room stage again (navigate to the community tab). */
   onReturnToRoom?: () => void;
 }> = ({ lang, children, onReturnToRoom }) => {
   const t = M[lang];
+  const { data: userData, addRichVocabItems } = useUserData();
   const [active, setActive] = useState<ActiveRoom | null>(null);
   const [entering, setEntering] = useState(false);
   const [connState, setConnState] = useState<LiveAudioConnectionState>('idle');
   const [closed, setClosed] = useState<RoomClosedInfo>(null);
   const [myUserId, setMyUserId] = useState('');
   const [myRole, setMyRole] = useState<'host' | 'speaker' | 'listener'>('listener');
+  const [myIsModerator, setMyIsModerator] = useState(false);
   const [participants, setParticipants] = useState<LivePeerInfo[]>([]);
-  const [queue, setQueue] = useState<Array<{ id: number; userId: string; name: string; note?: string }>>([]);
+  const [queue, setQueue] = useState<SpeakingQueueItem[]>([]);
   const [chat, setChat] = useState<RoomChatMsg[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [micState, setMicState] = useState<'off' | 'on' | 'requesting' | 'error'>('off');
   const [micError, setMicError] = useState('');
   const [micMutedPeers, setMicMutedPeers] = useState<Record<string, boolean>>({});
@@ -150,38 +185,87 @@ export const LiveRoomProvider: React.FC<{
   const [peerFailToast, setPeerFailToast] = useState(false);
   const [muteReqToast, setMuteReqToast] = useState('');
   const [vocab, setVocab] = useState<SharedVocabItem[]>([]);
-  const [dictSaved, setDictSaved] = useState<Record<number, string>>({});
+  const [manualDictSaved, setManualDictSaved] = useState<Record<number, string>>({});
   const [lastInvitation, setLastInvitation] = useState<{ invitationId: string; from: string; senderId: string } | null>(null);
   const [roomViewOpen, setRoomViewOpen] = useState(false);
-  const [audioTick, setAudioTick] = useState(0); // forces <audio> mounts when streams arrive
+  const [audioTick, setAudioTick] = useState(0);
 
   const sessionRef = useRef<LiveAudioSession | null>(null);
   const activeRef = useRef<ActiveRoom | null>(null);
   const rejoinTimerRef = useRef<number | null>(null);
   const rejoinAttemptsRef = useRef(0);
-  const wasPendingRef = useRef(false);
   const autoMicDoneRef = useRef(false);
   const myRoleRef = useRef<'host' | 'speaker' | 'listener'>('listener');
 
-  // --- stable handler closures (session is built once per join) ------------
+  // Pre-mark any room vocabulary words already inside the user's Smart Dictionary
+  const dictSaved = useMemo(() => {
+    const existingSet = new Set(
+      (userData?.vocabulary || []).map((v) => normalizePhrase(v.word))
+    );
+    const out: Record<number, string> = { ...manualDictSaved };
+    for (const item of vocab) {
+      if (!out[item.id] && existingSet.has(normalizePhrase(item.phrase))) {
+        out[item.id] = 'existing';
+      }
+    }
+    return out;
+  }, [userData?.vocabulary, vocab, manualDictSaved]);
+
+  const clearUnreadChat = useCallback(() => setUnreadChatCount(0), []);
+
+  /** Stop the engine WITHOUT the goodbye (used after removed/room-ended). */
+  const finishSession = useCallback((sendLeave: boolean) => {
+    if (rejoinTimerRef.current) {
+      window.clearTimeout(rejoinTimerRef.current);
+      rejoinTimerRef.current = null;
+    }
+    const s = sessionRef.current;
+    if (s) {
+      if (sendLeave) s.leave();
+      else s.destroy();
+    }
+    sessionRef.current = null;
+  }, []);
+
+  /** Fresh REST join token + reconnect if socket fails to self-heal. */
+  const scheduleRejoin = useCallback(() => {
+    if (rejoinTimerRef.current) return;
+    rejoinTimerRef.current = window.setTimeout(async () => {
+      rejoinTimerRef.current = null;
+      const act = activeRef.current;
+      const s = sessionRef.current;
+      if (!act || !s || rejoinAttemptsRef.current >= 5) return;
+      if (s.connectionState === 'connected') return;
+      rejoinAttemptsRef.current += 1;
+      try {
+        const res = await joinLiveRoom(act.room.id);
+        s.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId: act.room.id });
+      } catch {
+        // room ended / removed while offline — close state will surface
+      }
+    }, 3200);
+  }, []);
+
   const buildSession = useCallback((): LiveAudioSession => {
     return new LiveAudioSession({
-      onJoined: ({ you, participants: ps, queue: q }) => {
+      onJoined: ({ you, participants: ps, queue: q, recentChat }) => {
         setMyUserId(you.userId);
         setMyRole(you.role);
         myRoleRef.current = you.role;
+        setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
         setParticipants(ps);
         setQueue(q);
+        if (Array.isArray(recentChat) && recentChat.length > 0) {
+          setChat(recentChat);
+        }
         rejoinAttemptsRef.current = 0;
-        wasPendingRef.current = false;
-        // Host (and pre-approved speakers) start with an open mic — the room
-        // was created to speak. Listeners stay silent until promoted (§5).
+        // Host / pre-authorized speaker can open mic cleanly after join; listeners stay receive-only.
         if (!autoMicDoneRef.current && you.role !== 'listener') {
           autoMicDoneRef.current = true;
           window.setTimeout(() => {
             void sessionRef.current?.enableMic().then((r) => {
               if (r.ok) setMicState('on');
-              else setMicState('error');
+              else setMicState('off');
             });
           }, 350);
         }
@@ -191,37 +275,70 @@ export const LiveRoomProvider: React.FC<{
         setParticipants(ps);
         setAudioTick((k) => k + 1);
       },
-      onChat: (m) => setChat((prev) => [...prev.slice(-199), m]),
-      onQueue: (items) => {
-        const stillPending = items.some((q) => q.userId === myUserIdOf());
-        const wasPending = wasPendingRef.current;
-        wasPendingRef.current = stillPending;
-        if (wasPending && !stillPending && myRoleRef.current === 'listener') {
-          // my request vanished from the queue WITHOUT a role promotion → polite decline
-          setDeclineToast(true);
-          window.setTimeout(() => setDeclineToast(false), 6500);
+      onChat: (m) => {
+        setChat((prev) => [...prev.slice(-199), m]);
+        if (m.from !== myUserIdOf()) {
+          setUnreadChatCount((c) => c + 1);
         }
+      },
+      onQueue: (items) => {
         setQueue(items);
       },
       onQueueUpdate: () => undefined,
-      onRoleChange: (userId, role) => {
+      onRequestResult: ({ status }) => {
+        if (status === 'declined') {
+          setDeclineToast(true);
+          window.setTimeout(() => setDeclineToast(false), 6500);
+        } else if (status === 'cancelled') {
+          setDeclineToast(false);
+        }
+      },
+      onRoleChange: (userId, role, isMod) => {
         if (userId === myUserIdOf() && role !== 'listener' && myRoleRef.current === 'listener') {
-          // State 4 — the stage invitation (§5): a rewarding golden transition
-          wasPendingRef.current = false;
           setStageWelcome(true);
+          setDeclineToast(false);
           window.setTimeout(() => setStageWelcome(false), 4200);
           window.setTimeout(() => {
             void sessionRef.current?.enableMic().then((r) => {
               if (r.ok) setMicState('on');
-              else setMicState('error');
+              else setMicState('off');
             });
-          }, 600);
+          }, 550);
         }
         if (userId === myUserIdOf()) {
           setMyRole(role);
           myRoleRef.current = role;
+          if (role === 'listener') setMicState('off');
+          if (typeof isMod === 'boolean' || role === 'host') {
+            setMyIsModerator(role === 'host' || Boolean(isMod));
+          }
         }
         setParticipants((prev) => prev.map((p) => (p.userId === userId ? { ...p, role } : p)));
+      },
+      onModeratorChange: (userId, isMod) => {
+        if (userId === myUserIdOf()) {
+          setMyIsModerator(myRoleRef.current === 'host' || isMod);
+        }
+        setParticipants((prev) =>
+          prev.map((p) => (p.userId === userId ? { ...p, isModerator: isMod } : p))
+        );
+      },
+      onTokenRefresh: ({ role, isModerator }) => {
+        setMyRole(role);
+        myRoleRef.current = role;
+        setMyIsModerator(role === 'host' || isModerator);
+        if (role === 'listener') setMicState('off');
+      },
+      onRoomUpdated: (updatedRoom) => {
+        setActive((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, room: { ...prev.room, ...updatedRoom } };
+          activeRef.current = next;
+          return next;
+        });
+      },
+      onVocabNew: (item) => {
+        setVocab((prev) => [item, ...prev.filter((v) => v.id !== item.id)]);
       },
       onMicState: (userId, muted) => {
         setMicMutedPeers((prev) => ({ ...prev, [userId]: muted }));
@@ -243,7 +360,6 @@ export const LiveRoomProvider: React.FC<{
       onHandRaised: () => undefined,
       onError: (m) => setMicError(m),
       onPeerAudio: () => {
-        // Remote track arrived AFTER the last presence render (v1 silence bug)
         setAudioTick((k) => k + 1);
       },
       onPeerFailed: () => {
@@ -254,11 +370,9 @@ export const LiveRoomProvider: React.FC<{
       onConnectionState: (s) => {
         setConnState(s);
         if (s === 'reconnecting') scheduleRejoin();
-        if (s === 'connected') {
-          if (rejoinTimerRef.current) {
-            window.clearTimeout(rejoinTimerRef.current);
-            rejoinTimerRef.current = null;
-          }
+        if (s === 'connected' && rejoinTimerRef.current) {
+          window.clearTimeout(rejoinTimerRef.current);
+          rejoinTimerRef.current = null;
         }
       },
       onLiveInvitation: (info) => setLastInvitation(info),
@@ -269,73 +383,45 @@ export const LiveRoomProvider: React.FC<{
     function myUserIdOf(): string {
       return sessionRef.current?.myId || '';
     }
-  }, []);
-
-  /** Stop the engine WITHOUT the goodbye (used after removed/room-ended). */
-  const finishSession = useCallback((sendLeave: boolean) => {
-    if (rejoinTimerRef.current) {
-      window.clearTimeout(rejoinTimerRef.current);
-      rejoinTimerRef.current = null;
-    }
-    const s = sessionRef.current;
-    if (s) {
-      if (sendLeave) s.leave();
-      else s.destroy();
-    }
-    sessionRef.current = null;
-  }, []);
-
-  /** Fresh join token + reconnect while the room is still active (§8 §). */
-  const scheduleRejoin = useCallback(() => {
-    if (rejoinTimerRef.current) return;
-    rejoinTimerRef.current = window.setTimeout(async () => {
-      rejoinTimerRef.current = null;
-      const act = activeRef.current;
-      const s = sessionRef.current;
-      if (!act || !s || rejoinAttemptsRef.current >= 5) return;
-      rejoinAttemptsRef.current += 1;
-      try {
-        const res = await joinLiveRoom(act.room.id);
-        s.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId: act.room.id });
-      } catch {
-        // room ended / kicked while offline — the overlay path will surface it
-      }
-    }, 2200);
-  }, []);
+  }, [finishSession, scheduleRejoin]);
 
   // --- actions -------------------------------------------------------------
 
-  const joinRoom = useCallback(async (roomId: string): Promise<boolean> => {
-    setEntering(true);
-    try {
-      // leaving any previous session first (server enforces one room per user)
-      finishSession(true);
-      const res = await joinLiveRoom(roomId);
-      autoMicDoneRef.current = false;
-      wasPendingRef.current = false;
-      setActive({ room: res.room, joinedRole: res.role });
-      activeRef.current = { room: res.room, joinedRole: res.role };
-      setMyRole(res.role);
-      myRoleRef.current = res.role;
-      setClosed(null);
-      setChat([]);
-      setQueue([]);
-      setParticipants([]);
-      setMicState('off');
-      setMicError('');
-      setDictSaved({});
-      setRoomViewOpen(true);
-      void fetchRoomVocab(roomId).then((r) => setVocab(r.items)).catch(() => undefined);
-      const session = buildSession();
-      sessionRef.current = session;
-      session.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId });
-      return true;
-    } catch {
-      return false;
-    } finally {
-      setEntering(false);
-    }
-  }, [buildSession, finishSession]);
+  const joinRoom = useCallback(
+    async (roomId: string): Promise<boolean> => {
+      setEntering(true);
+      try {
+        finishSession(true);
+        const res = await joinLiveRoom(roomId);
+        autoMicDoneRef.current = false;
+        setActive({ room: res.room, joinedRole: res.role });
+        activeRef.current = { room: res.room, joinedRole: res.role };
+        setMyRole(res.role);
+        myRoleRef.current = res.role;
+        setMyIsModerator(res.role === 'host' || Boolean(res.isModerator));
+        setClosed(null);
+        setChat([]);
+        setUnreadChatCount(0);
+        setQueue([]);
+        setParticipants([]);
+        setMicState('off');
+        setMicError('');
+        setManualDictSaved({});
+        setDeclineToast(false);
+        setRoomViewOpen(true);
+        void fetchRoomVocab(roomId).then((r) => setVocab(r.items)).catch(() => undefined);
+        const session = buildSession();
+        sessionRef.current = session;
+        session.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        setEntering(false);
+      }
+    },
+    [buildSession, finishSession]
+  );
 
   const leaveRoom = useCallback(async () => {
     const act = activeRef.current;
@@ -344,11 +430,13 @@ export const LiveRoomProvider: React.FC<{
     setActive(null);
     setRoomViewOpen(false);
     setClosed(null);
+    setMyIsModerator(false);
+    setUnreadChatCount(0);
     if (act) {
       try {
         await leaveLiveRoom(act.room.id);
       } catch {
-        // best-effort — the socket goodbye already told the server
+        // best-effort
       }
     }
   }, [finishSession]);
@@ -358,11 +446,12 @@ export const LiveRoomProvider: React.FC<{
     setActive(null);
     setRoomViewOpen(false);
     setClosed(null);
+    setMyIsModerator(false);
   }, []);
 
   const toggleMic = useCallback(async () => {
     const s = sessionRef.current;
-    if (!s) return;
+    if (!s || myRoleRef.current === 'listener') return;
     if (micState === 'on') {
       s.disableMic();
       setMicState('off');
@@ -372,34 +461,42 @@ export const LiveRoomProvider: React.FC<{
     const r = await s.enableMic();
     setMicState(r.ok ? 'on' : 'error');
     if (!r.ok) {
-      setMicError(r.reason === 'permission'
-        ? 'رُفض إذن الميكروفون — فعّله من إعدادات المتصفح.'
-        : r.reason === 'no-device' ? 'لا يوجد ميكروفون على هذا الجهاز.' : 'الميكروفون غير متاح الآن.');
+      setMicError(
+        r.reason === 'permission'
+          ? t.noMicPerm
+          : r.reason === 'no-device'
+            ? t.noMicDev
+            : r.reason === 'unauthorized'
+              ? t.noMicAuth
+              : t.noMicUnavail
+      );
     } else {
       setMicError('');
     }
-  }, [micState]);
+  }, [micState, t.noMicAuth, t.noMicDev, t.noMicPerm, t.noMicUnavail]);
 
   const requestToSpeak = useCallback((note?: string) => {
     const s = sessionRef.current;
     if (!s || myRoleRef.current !== 'listener') return;
+    setDeclineToast(false);
     s.raiseHand(note);
-    wasPendingRef.current = true; // optimistic — the queue confirms it
   }, []);
 
   const cancelRequest = useCallback(async () => {
     const act = activeRef.current;
     if (!act) return;
-    wasPendingRef.current = false;
     try {
       await cancelSpeakingRequest(act.room.id);
+      setQueue((prev) => prev.filter((q) => q.userId !== (sessionRef.current?.myId || '')));
     } catch {
       // request may already be handled
     }
   }, []);
 
   const sendChat = useCallback((text: string) => {
-    sessionRef.current?.sendChat(text);
+    const clean = text.trim();
+    if (!clean) return;
+    sessionRef.current?.sendChat(clean);
   }, []);
 
   const hostPromote = useCallback(async (userId: string) => {
@@ -408,7 +505,7 @@ export const LiveRoomProvider: React.FC<{
     try {
       await changeParticipantRole(act.room.id, userId, 'speaker');
     } catch {
-      // authorization failures surface via WS errors
+      // authorization failures stay silent / via WS
     }
   }, []);
 
@@ -417,6 +514,16 @@ export const LiveRoomProvider: React.FC<{
     if (!act) return;
     try {
       await changeParticipantRole(act.room.id, userId, 'listener');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const hostToggleModerator = useCallback(async (userId: string, isModerator: boolean) => {
+    const act = activeRef.current;
+    if (!act) return;
+    try {
+      await toggleModerator(act.room.id, userId, isModerator);
     } catch {
       // ignore
     }
@@ -440,7 +547,38 @@ export const LiveRoomProvider: React.FC<{
     activeRef.current = null;
     setActive(null);
     setRoomViewOpen(false);
+    setMyIsModerator(false);
   }, [finishSession]);
+
+  const updateRoomSettings = useCallback(
+    async (patch: {
+      title?: string;
+      topic?: string;
+      description?: string;
+      cefr?: string;
+      capacity?: number;
+      durationMinutes?: number;
+      allowRequests?: boolean;
+    }): Promise<boolean> => {
+      const act = activeRef.current;
+      if (!act) return false;
+      try {
+        const res = await updateLiveRoom(act.room.id, patch);
+        if (res.room) {
+          setActive((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, room: { ...prev.room, ...res.room } };
+            activeRef.current = next;
+            return next;
+          });
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
 
   const decideRequest = useCallback(async (requestId: number, decision: 'approved' | 'declined') => {
     const act = activeRef.current;
@@ -448,48 +586,92 @@ export const LiveRoomProvider: React.FC<{
     try {
       await decideSpeakingRequest(act.room.id, requestId, decision);
     } catch {
-      // already handled by another moderator
+      // already handled
     }
   }, []);
 
-  const addVocab = useCallback(async (item: { phrase: string; meaning?: string; article?: string; plural?: string; example?: string; note?: string }): Promise<boolean> => {
-    const act = activeRef.current;
-    if (!act) return false;
-    try {
-      const res = await addRoomVocab(act.room.id, item);
-      if (res.item) {
-        setVocab((prev) => [{ ...res.item!, creator: '' }, ...prev.filter((v) => v.id !== res.item!.id)]);
-        return true;
+  const addVocab = useCallback(
+    async (item: {
+      phrase: string;
+      meaning?: string;
+      article?: string;
+      plural?: string;
+      example?: string;
+      note?: string;
+    }): Promise<boolean> => {
+      const act = activeRef.current;
+      if (!act) return false;
+      try {
+        const res = await addRoomVocab(act.room.id, item);
+        if (res.item) {
+          setVocab((prev) => [res.item!, ...prev.filter((v) => v.id !== res.item!.id)]);
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
       }
-      return false;
-    } catch {
-      return false;
-    }
-  }, []);
+    },
+    []
+  );
 
-  const saveVocabToDictionary = useCallback(async (item: SharedVocabItem): Promise<'added' | 'merged' | 'error'> => {
+  const buildSmartDictItem = useCallback(
+    (item: SharedVocabItem) => {
+      const act = activeRef.current;
+      const roomCefr = act?.room.cefr && act.room.cefr !== 'mixed' ? (act.room.cefr as CEFRLevel) : undefined;
+      return {
+        word: item.phrase,
+        translation: item.meaning || '—',
+        article: item.article || undefined,
+        plural: item.plural || undefined,
+        sentence: item.example || '',
+        sourceTitle: act?.room.title || 'Live Community',
+        wordCategory: (item.article ? 'noun' : 'other') as 'noun' | 'other',
+        cefrLevel: roomCefr,
+        note: item.note || (item.creator ? `Live Community — ${item.creator}` : 'Live Community'),
+        collections: ['Live Community'],
+      };
+    },
+    []
+  );
+
+  const saveVocabToDictionary = useCallback(
+    async (item: SharedVocabItem): Promise<'added' | 'merged' | 'error'> => {
+      try {
+        const res = await addRichVocabItems([buildSmartDictItem(item)]);
+        const status = res.addedCount > 0 ? 'added' : 'merged';
+        setManualDictSaved((prev) => ({ ...prev, [item.id]: status }));
+        return status;
+      } catch {
+        return 'error';
+      }
+    },
+    [addRichVocabItems, buildSmartDictItem]
+  );
+
+  const saveAllVocabToDictionary = useCallback(async (): Promise<{ added: number; merged: number }> => {
+    const unsaved = vocab.filter((item) => !dictSaved[item.id]);
+    if (unsaved.length === 0) return { added: 0, merged: 0 };
     try {
-      const res = await upsertLearnerVocabulary([
-        {
-          word: item.phrase,
-          translation: item.meaning,
-          article: item.article || undefined,
-          note: item.note || (item.creator ? `Live Community — ${item.creator}` : 'Live Community'),
-        } as never,
-      ]);
-      const status = res.addedCount > 0 ? 'added' : 'merged';
-      setDictSaved((prev) => ({ ...prev, [item.id]: status }));
-      return status;
+      const res = await addRichVocabItems(unsaved.map((item) => buildSmartDictItem(item)));
+      setManualDictSaved((prev) => {
+        const next = { ...prev };
+        for (const item of unsaved) {
+          next[item.id] = 'added';
+        }
+        return next;
+      });
+      return { added: res.addedCount, merged: res.mergedCount };
     } catch {
-      return 'error';
+      return { added: 0, merged: 0 };
     }
-  }, []);
+  }, [vocab, dictSaved, addRichVocabItems, buildSmartDictItem]);
 
   const localLevel = useCallback(() => sessionRef.current?.localLevel() || 0, []);
 
   const clearLastInvitation = useCallback(() => setLastInvitation(null), []);
 
-  // Remote voices keep playing no matter where the user navigates.
+  // Remote voices keep playing while browsing elsewhere in DeutschFlow
   const audioEls = useMemo(() => {
     if (!active) return null;
     void audioTick;
@@ -513,6 +695,8 @@ export const LiveRoomProvider: React.FC<{
       ));
   }, [active, audioTick, participants, myUserId]);
 
+  const canModerate = myRole === 'host' || myIsModerator;
+
   const value: LiveRoomContextValue = {
     active,
     entering,
@@ -520,9 +704,13 @@ export const LiveRoomProvider: React.FC<{
     closed,
     myUserId,
     myRole,
+    myIsModerator,
+    canModerate,
     participants,
     queue,
     chat,
+    unreadChatCount,
+    clearUnreadChat,
     micState,
     micError,
     micMutedPeers,
@@ -546,21 +734,23 @@ export const LiveRoomProvider: React.FC<{
     sendChat,
     hostPromote,
     hostDemote,
+    hostToggleModerator,
     hostRemove,
     hostMute,
     hostEnd,
+    updateRoomSettings,
     decideRequest,
     addVocab,
     saveVocabToDictionary,
+    saveAllVocabToDictionary,
     localLevel,
   };
 
   return (
     <Ctx.Provider value={value}>
       {children}
-      {/* Hidden audio mounts — room audio survives ANY navigation (§5) */}
       {audioEls}
-      {/* Floating room bar: visible while in a room and browsing elsewhere */}
+      {/* Floating mini-bar when user browses away from an active live room */}
       {active && !roomViewOpen && !closed ? (
         <div className="fixed bottom-[76px] inset-x-3 z-[70] mx-auto max-w-md">
           <div className="flex items-center gap-2.5 rounded-2xl bg-gradient-to-br from-[#062924] to-[#0D4A42] text-white shadow-2xl border border-[#C8962E]/40 px-3.5 py-2.5">
@@ -572,14 +762,18 @@ export const LiveRoomProvider: React.FC<{
               <span className="block text-[10px] font-bold uppercase tracking-wider text-[#F3CF68]">{t.inRoom}</span>
               <span className="block text-xs font-bold truncate">{active.room.title}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => void toggleMic()}
-              title="mic"
-              className={`w-9 h-9 rounded-full flex items-center justify-center ${micState === 'on' ? 'bg-[#3EF2DF] text-[#041B18]' : 'bg-white/10 text-white'}`}
-            >
-              {micState === 'on' ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-            </button>
+            {myRole !== 'listener' ? (
+              <button
+                type="button"
+                onClick={() => void toggleMic()}
+                title="mic"
+                className={`w-9 h-9 rounded-full flex items-center justify-center ${
+                  micState === 'on' ? 'bg-[#3EF2DF] text-[#041B18]' : 'bg-white/10 text-white'
+                }`}
+              >
+                {micState === 'on' ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => {
@@ -590,7 +784,12 @@ export const LiveRoomProvider: React.FC<{
             >
               {t.back}
             </button>
-            <button type="button" onClick={() => void leaveRoom()} title={t.leaveBar} className="w-9 h-9 rounded-full bg-red-600 text-white flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => void leaveRoom()}
+              title={t.leaveBar}
+              className="w-9 h-9 rounded-full bg-red-600 text-white flex items-center justify-center"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>

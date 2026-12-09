@@ -831,14 +831,14 @@ const DeutschFlowWorkspace: React.FC = () => {
             onNavigate={(sec) => navigateTo(sec)}
           />
         ) : activeSection === 'community' ? (
-          <SectionShell sectionId="community" lang={lang} onBack={() => navigateTo('home')}>
+          <div className="mx-auto max-w-5xl px-3 sm:px-6 pt-2 pb-24 sm:pb-12">
             <LiveCommunitySection
               lang={lang}
               onBack={() => navigateTo('home')}
               deepLinkRoomId={communityRoomId}
               onRoomConsumed={() => setCommunityRoomId(undefined)}
             />
-          </SectionShell>
+          </div>
         ) : activeSection === 'social' ? (
           <SocialSection lang={lang} onBack={() => navigateTo('home')} />
         ) : activeSection === 'notifications' ? (

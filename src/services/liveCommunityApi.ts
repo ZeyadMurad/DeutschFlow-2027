@@ -1,6 +1,6 @@
 // DeutschFlow Live Community — typed REST client (brief §9 backend contract).
-// Every call carries the standard session token via authHeaders-style helper
-// from accountApi; all authorization happens server-side.
+// Every call carries the standard session token via Bearer header;
+// all authorization happens server-side.
 
 import type { CEFRLevel, UILanguage } from '../types/media';
 
@@ -9,8 +9,18 @@ export interface LiveRoomParticipant {
   username?: string;
   name: string;
   role: 'host' | 'speaker' | 'listener';
+  isModerator?: boolean;
+  avatarV?: number;
   live?: boolean;
   joinedAt?: string;
+}
+
+export interface RoomParticipantPreview {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: string;
+  avatarV: number;
 }
 
 export interface LiveRoom {
@@ -23,6 +33,7 @@ export interface LiveRoom {
   topic: string;
   language: string;
   capacity: number;
+  durationMinutes?: number;
   allowRequests: boolean;
   status: 'live' | 'scheduled' | 'ended';
   classId?: number | null;
@@ -32,9 +43,12 @@ export interface LiveRoom {
   createdAt: string;
   hostName?: string;
   hostUsername?: string;
+  hostAvatarV?: number;
   participants?: number;
+  speakerCount?: number;
   liveCount?: number;
   hasCover?: boolean;
+  participantPreviews?: RoomParticipantPreview[];
   participantList?: LiveRoomParticipant[];
 }
 
@@ -56,6 +70,7 @@ export interface PartnerCandidate {
   streak: number;
   isFriend: boolean;
   liveNow: boolean;
+  lastSeenAt?: string | null;
   /** Profile updated_at epoch — changes whenever avatar/name/level change. */
   avatarV: number;
   /** §8 comma tags shown on the partner card (user-editable). */
@@ -83,6 +98,18 @@ export interface SharedVocabItem {
   creator: string;
 }
 
+export interface ClassStudentPreview {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarV: number;
+}
+
+export interface ClassRosterStudent extends ClassStudentPreview {
+  germanLevel: string;
+  addedAt: string;
+}
+
 export interface TeacherClass {
   id: number;
   title: string;
@@ -91,6 +118,18 @@ export interface TeacherClass {
   student_count?: string;
   teacher_username?: string;
   teacher_name?: string;
+  teacher_avatar_v?: number;
+  student_previews?: ClassStudentPreview[];
+  active_room?: {
+    id: string;
+    title: string;
+    topic: string;
+    cefr: string;
+    status: 'live' | 'scheduled';
+    scheduledAt?: string | null;
+    startedAt?: string | null;
+    durationMinutes?: number;
+  } | null;
 }
 
 export interface TeacherFeedbackEntry {
@@ -100,6 +139,7 @@ export interface TeacherFeedbackEntry {
   topic: string;
   attended: boolean;
   note: string;
+  suggestions?: string;
   rubric: Record<string, number>;
   durationMinutes: number | null;
   teacher: string;
@@ -118,6 +158,15 @@ export interface SpeakingHistoryEntry {
   classTitle: string | null;
   joinedAt: string;
   durationMinutes: number | null;
+}
+
+export interface SpeakingHistoryResponse {
+  sessions: SpeakingHistoryEntry[];
+  totalSessions: number;
+  totalMinutes: number;
+  roomsAttended: number;
+  topicsPracticed: string[];
+  feedbackCount: number;
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -148,10 +197,11 @@ export function fetchLiveTopics(cefr: string): Promise<{ topics: LiveTopic[] }> 
 
 // --- rooms ---
 
-export function fetchLiveRooms(filters: { cefr?: string; type?: string } = {}): Promise<{ rooms: LiveRoom[] }> {
+export function fetchLiveRooms(filters: { cefr?: string; type?: string; q?: string } = {}): Promise<{ rooms: LiveRoom[] }> {
   const q = new URLSearchParams();
   if (filters.cefr) q.set('cefr', filters.cefr);
   if (filters.type) q.set('type', filters.type);
+  if (filters.q) q.set('q', filters.q);
   const qs = q.toString();
   return jsonFetch(`/api/live/rooms${qs ? `?${qs}` : ''}`);
 }
@@ -167,6 +217,7 @@ export function createLiveRoom(params: {
   cefr?: string;
   topic?: string;
   capacity?: number;
+  durationMinutes?: number;
   allowRequests?: boolean;
   classId?: number;
   scheduledAt?: string;
@@ -175,10 +226,29 @@ export function createLiveRoom(params: {
   return jsonFetch('/api/live/rooms', { method: 'POST', body: JSON.stringify(params) });
 }
 
+export function updateLiveRoom(
+  roomId: string,
+  patch: {
+    title?: string;
+    topic?: string;
+    description?: string;
+    cefr?: string;
+    capacity?: number;
+    durationMinutes?: number;
+    allowRequests?: boolean;
+  }
+): Promise<{ ok: boolean; room?: LiveRoom }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
 export function joinLiveRoom(roomId: string): Promise<{
   ok: boolean;
   joinToken: string;
   role: 'host' | 'speaker' | 'listener';
+  isModerator: boolean;
   wsPath: string;
   room: LiveRoom;
 }> {
@@ -197,6 +267,13 @@ export function changeParticipantRole(roomId: string, target: string, role: 'spe
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/role`, { method: 'POST', body: JSON.stringify({ target, role }) });
 }
 
+export function toggleModerator(roomId: string, target: string, isModerator: boolean): Promise<{ ok: boolean; isModerator: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/moderator`, {
+    method: 'POST',
+    body: JSON.stringify({ target, isModerator }),
+  });
+}
+
 export function removeParticipant(roomId: string, target: string): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/remove`, { method: 'POST', body: JSON.stringify({ target }) });
 }
@@ -209,7 +286,9 @@ export function saveMyInterests(interests: string): Promise<{ ok: boolean; inter
   return jsonFetch('/api/live/interests', { method: 'POST', body: JSON.stringify({ interests }) });
 }
 
-export function fetchSpeakingQueue(roomId: string): Promise<{ queue: Array<{ id: number; userId: string; name: string; note?: string; createdAt: string }> }> {
+export function fetchSpeakingQueue(roomId: string): Promise<{
+  queue: Array<{ id: number; userId: string; name: string; username?: string; germanLevel?: string; note?: string; createdAt: string }>;
+}> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/queue`);
 }
 
@@ -219,11 +298,17 @@ export function decideSpeakingRequest(roomId: string, requestId: number, decisio
 
 // --- partners + invitations ---
 
-export function fetchPartnerCandidates(filters: { cefr?: string; friendsFirst?: boolean; q?: string } = {}): Promise<{ partners: PartnerCandidate[] }> {
+export function fetchPartnerCandidates(filters: {
+  cefr?: string;
+  friendsFirst?: boolean;
+  q?: string;
+  interest?: string;
+} = {}): Promise<{ partners: PartnerCandidate[] }> {
   const q = new URLSearchParams();
   if (filters.cefr) q.set('cefr', filters.cefr);
   if (filters.friendsFirst) q.set('friendsFirst', '1');
   if (filters.q) q.set('q', filters.q);
+  if (filters.interest) q.set('interest', filters.interest);
   const qs = q.toString();
   return jsonFetch(`/api/live/partners${qs ? `?${qs}` : ''}`);
 }
@@ -250,6 +335,10 @@ export function fetchMyClasses(): Promise<{ teaching: TeacherClass[]; attending:
   return jsonFetch('/api/live/classes');
 }
 
+export function fetchClassRoster(classId: number): Promise<{ isTeacher: boolean; students: ClassRosterStudent[] }> {
+  return jsonFetch(`/api/live/classes/${classId}/roster`);
+}
+
 export function createTeacherClass(params: { title: string; description?: string }): Promise<{ ok: boolean; classId: number }> {
   return jsonFetch('/api/live/classes', { method: 'POST', body: JSON.stringify(params) });
 }
@@ -262,12 +351,16 @@ export function removeClassStudent(classId: number, studentId: string): Promise<
   return jsonFetch(`/api/live/classes/${classId}/students/${encodeURIComponent(studentId)}`, { method: 'DELETE' });
 }
 
-export function createClassSession(classId: number, params: {
-  title?: string;
-  cefr?: string;
-  topic?: string;
-  scheduledAt?: string;
-}): Promise<{ ok: boolean; room: LiveRoom | null; notified: number }> {
+export function createClassSession(
+  classId: number,
+  params: {
+    title?: string;
+    cefr?: string;
+    topic?: string;
+    scheduledAt?: string;
+    durationMinutes?: number;
+  }
+): Promise<{ ok: boolean; room: LiveRoom | null; notified: number }> {
   return jsonFetch(`/api/live/classes/${classId}/sessions`, { method: 'POST', body: JSON.stringify(params) });
 }
 
@@ -291,25 +384,32 @@ export function fetchRoomVocab(roomId: string): Promise<{ items: SharedVocabItem
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/vocab`);
 }
 
-export function addRoomVocab(roomId: string, item: {
-  phrase: string;
-  meaning?: string;
-  article?: string;
-  plural?: string;
-  example?: string;
-  note?: string;
-}): Promise<{ ok: boolean; created: boolean; duplicate: boolean; item: SharedVocabItem | null }> {
+export function addRoomVocab(
+  roomId: string,
+  item: {
+    phrase: string;
+    meaning?: string;
+    article?: string;
+    plural?: string;
+    example?: string;
+    note?: string;
+  }
+): Promise<{ ok: boolean; created: boolean; duplicate: boolean; item: SharedVocabItem | null }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/vocab`, { method: 'POST', body: JSON.stringify(item) });
 }
 
 // --- teacher feedback ---
 
-export function saveRoomFeedback(roomId: string, params: {
-  studentId: string;
-  attended: boolean;
-  note?: string;
-  rubric?: Record<string, number>;
-}): Promise<{ ok: boolean }> {
+export function saveRoomFeedback(
+  roomId: string,
+  params: {
+    studentId: string;
+    attended: boolean;
+    note?: string;
+    suggestions?: string;
+    rubric?: Record<string, number>;
+  }
+): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/feedback`, { method: 'POST', body: JSON.stringify(params) });
 }
 
@@ -319,7 +419,7 @@ export function fetchMyFeedback(): Promise<{ feedback: TeacherFeedbackEntry[] }>
 
 // --- history ---
 
-export function fetchSpeakingHistory(): Promise<{ sessions: SpeakingHistoryEntry[]; totalSessions: number; feedbackCount: number }> {
+export function fetchSpeakingHistory(): Promise<SpeakingHistoryResponse> {
   return jsonFetch('/api/live/history');
 }
 

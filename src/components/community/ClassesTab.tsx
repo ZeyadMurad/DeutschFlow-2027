@@ -1,88 +1,243 @@
-// DeutschFlow Live Community — My Classes (brief §6). Teacher workflow:
-// create a class, add students by username, open/schedule a speaking room
-// for the class (students get in-app + push notification), manage the room
-// like any host, and leave short manual feedback per student after the
-// session (attendance, note, optional rubric — teacher-entered, never
-// AI-generated). Students see sessions and their own feedback only.
-// This is NOT an LMS — a lightweight speaking-practice extension (§6).
+// DeutschFlow Live Community — Teacher Room / My Classes (IMG_a457c1bb + §11 & §12)
+// and Speaking Activity History (§14).
+//
+// - Card styling faithfully matches IMG_a457c1bb: dark emerald header, square teacher
+//   portrait with verified checkmark, active topic pill, overlapping Students (N) avatar
+//   stack + "View All ->" roster modal, full-width emerald "Join Classroom" CTA, and clean
+//   Session Info block (time / duration / CEFR level).
+// - Full 6-metric teacher rubric (Confidence, Vocabulary, Grammar, Pronunciation, Fluency,
+//   Participation) + General Comments + Improvement Suggestions (teacher-entered, never AI).
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, BadgeCheck, Mic } from 'lucide-react';
-import { GraduationCap, Loader2, Plus, RefreshCw, UserPlus, Users, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BadgeCheck,
+  Calendar,
+  Clock,
+  GraduationCap,
+  Loader2,
+  MessageSquare,
+  Play,
+  Plus,
+  RefreshCw,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   addClassStudent,
   createClassSession,
   createTeacherClass,
   fetchClassRooms,
+  fetchClassRoster,
   fetchMyClasses,
   fetchMyFeedback,
   fetchSpeakingHistory,
   removeClassStudent,
   saveRoomFeedback,
   type ClassRoomRecord,
+  type ClassRosterStudent,
+  type SpeakingHistoryResponse,
   type TeacherClass,
   type TeacherFeedbackEntry,
-  type SpeakingHistoryEntry,
 } from '../../services/liveCommunityApi';
+import { usernameAvatarUrl } from '../../services/accountApi';
 import { useLiveRoom } from '../../services/liveRoomContext';
 import type { UILanguage } from '../../types/media';
 
 const T = {
   ar: {
     back: 'عودة',
+    title: 'فصولي التعليمية',
+    subtitle: 'فصول المحادثة المباشرة والتقييم',
+    teacherRole: 'معلم الألمانية',
     liveSession: 'انضم للفصل الحي',
-    title: 'فصولي التعليمية', subtitle: 'كمعلم: أنشئ فصلاً، أضف طلابك، وافتح غرف تحدث صفية',
+    startSessionBtn: 'افتح جلسة تحدث الآن',
     createClass: 'أنشئ فصلاً',
-    feedbackBtn: 'التغذية الراجعة بعد الجلسة', noStudents: 'لم ينضم طلاب لهذه الغرفة.',
-    className: 'اسم الفصل *', desc: 'وصف (اختياري)', create: 'إنشاء',
-    students: 'الطلاب', addStudent: 'أضف طالباً بالاسم', add: 'إضافة', remove: 'إزالة',
-    newSession: 'جلسة تحدث الآن', schedule: 'جدولة', sessionTitle: 'عنوان الجلسة', topic: 'الموضوع/الأسئلة',
-    start: 'ابدأ الجلسة', notify: 'سيصلك الطلاب إشعار فوري', cancel: 'إلغاء',
-    empty: 'لا فصول بعد — أنشئ فصلك الأول.',
-    studentTitle: 'فصولي', studentEmpty: 'لم يضفك أي معلم إلى فصل بعد.',
-    feedback: 'تغذية راجعة من معلمك', noFeedback: 'لا تغذية راجعة بعد.',
-    history: 'سجل نشاط التحدث', total: 'جلسة', minutes: 'دقيقة', noHistory: 'لا جلسات بعد — انضم لغرفة أو دعوة.',
-    joined: 'حضر', absent: 'غائب', note: 'ملاحظة قصيرة عن مشاركة الطالب', save: 'حفظ التغذية الراجعة',
-    saved: 'حُفظت ✓', rubric: 'التقييم (اختياري 1–5)', confidence: 'الثقة', vocabUse: 'المفردات', grammar: 'القواعد', interaction: 'التفاعل',
-    err: 'حدث خطأ — أعد المحاولة.',
+    className: 'اسم الفصل *',
+    desc: 'وصف الفصل (اختياري)',
+    create: 'إنشاء الفصل',
+    students: 'الطلاب',
+    viewAll: 'عرض الكل',
+    rosterTitle: 'قائمة طلاب الفصل',
+    addStudent: 'أضف طالباً باسم المستخدم',
+    add: 'إضافة',
+    remove: 'إزالة',
+    newSession: 'جلسة جديدة',
+    schedule: 'جدولة جلسة',
+    sessionTitle: 'عنوان الجلسة',
+    topic: 'موضوع الجلسة / الأسئلة',
+    level: 'المستوى',
+    duration: 'المدة (د)',
+    start: 'ابدأ الآن',
+    notify: 'سيصل الطلاب إشعار فوري عند بدء الجلسة',
+    cancel: 'إلغاء',
+    sessionInfo: 'معلومات الجلسة',
+    liveNow: 'جارية الآن',
+    noSessionYet: 'لا توجد جلسة نشطة الآن',
+    min: 'دقيقة',
+    feedbackBtn: 'التغذية الراجعة بعد الجلسة',
+    noStudents: 'لم ينضم طلاب لهذه الجلسة بعد.',
+    empty: 'لا توجد فصول حالياً — أنشئ فصلك الأول أو اطلب من معلمك إضافتك.',
+    feedback: 'تغذية راجعة من معلمك',
+    suggestionsLbl: 'مقترحات التحسين',
+    suggestionsPh: 'مقترحات عملية للتدريب في الجلسة القادمة',
+    joined: 'حضر الجلسة',
+    absent: 'غائب',
+    note: 'تعليق عام عن مشاركة الطالب',
+    save: 'حفظ التغذية الراجعة',
+    saved: 'حُفظت ✓',
+    rubric: 'معايير التقييم (1–5)',
+    confidence: 'الثقة',
+    vocabUse: 'المفردات',
+    grammar: 'القواعد',
+    pronunciation: 'النطق',
+    fluency: 'الطلاقة',
+    participation: 'المشاركة',
+    history: 'سجل نشاط التحدث',
+    total: 'جلسة',
+    totalMin: 'دقيقة تحدث',
+    roomsCount: 'غرفة',
+    noHistory: 'لا جلسات بعد — انضم لفصل أو غرفة حية.',
+    err: 'حدث خطأ — يرجى المحاولة مجدداً.',
   },
   en: {
     back: 'Back',
+    title: 'Teacher Room',
+    subtitle: 'Live classrooms & structured teacher feedback',
+    teacherRole: 'German Teacher',
     liveSession: 'Join Classroom',
-    title: 'My Classes', subtitle: 'As a teacher: create a class, add students, open class speaking rooms',
-    createClass: 'Create a class',
-    feedbackBtn: 'Post-session feedback', noStudents: 'No students joined this room.',
-    className: 'Class name *', desc: 'Description (optional)', create: 'Create',
-    students: 'Students', addStudent: 'Add a student by username', add: 'Add', remove: 'Remove',
-    newSession: 'Start a speaking session now', schedule: 'Schedule', sessionTitle: 'Session title', topic: 'Topic / questions',
-    start: 'Start session', notify: 'Students get an instant notification', cancel: 'Cancel',
-    empty: 'No classes yet — create your first one.',
-    studentTitle: 'My classes', studentEmpty: 'No teacher added you to a class yet.',
-    feedback: 'Feedback from your teacher', noFeedback: 'No feedback yet.',
-    history: 'Speaking activity history', total: 'sessions', minutes: 'min', noHistory: 'No sessions yet — join a room or an invitation.',
-    joined: 'Attended', absent: 'Absent', note: 'Short note about the student', save: 'Save feedback',
-    saved: 'Saved ✓', rubric: 'Rubric (optional 1–5)', confidence: 'Confidence', vocabUse: 'Vocabulary', grammar: 'Grammar', interaction: 'Interaction',
-    err: 'Something went wrong — retry.',
+    startSessionBtn: 'Open Class Session',
+    createClass: 'Create Class',
+    className: 'Class title *',
+    desc: 'Description (optional)',
+    create: 'Create Class',
+    students: 'Students',
+    viewAll: 'View All',
+    rosterTitle: 'Class Roster',
+    addStudent: 'Add student by username',
+    add: 'Add',
+    remove: 'Remove',
+    newSession: 'New Session',
+    schedule: 'Schedule',
+    sessionTitle: 'Session title',
+    topic: 'Topic / prompts',
+    level: 'Level',
+    duration: 'Duration (min)',
+    start: 'Start Session',
+    notify: 'Enrolled students receive an instant notification',
+    cancel: 'Cancel',
+    sessionInfo: 'Session Info',
+    liveNow: 'Live now',
+    noSessionYet: 'No active session scheduled',
+    min: 'min',
+    feedbackBtn: 'Post-Session Feedback',
+    noStudents: 'No students joined this room yet.',
+    empty: 'No classes yet — create your first class or join one via your teacher.',
+    feedback: 'Feedback from Your Teacher',
+    suggestionsLbl: 'Improvement suggestions',
+    suggestionsPh: 'Concrete suggestions for next practice session',
+    joined: 'Attended',
+    absent: 'Absent',
+    note: 'General comments on participation',
+    save: 'Save Feedback',
+    saved: 'Saved ✓',
+    rubric: 'Rubric (1–5)',
+    confidence: 'Confidence',
+    vocabUse: 'Vocabulary',
+    grammar: 'Grammar',
+    pronunciation: 'Pronunciation',
+    fluency: 'Fluency',
+    participation: 'Participation',
+    history: 'Speaking Activity History',
+    total: 'sessions',
+    totalMin: 'speaking min',
+    roomsCount: 'rooms',
+    noHistory: 'No sessions yet — join a classroom or speaking room.',
+    err: 'Something went wrong — please retry.',
   },
   de: {
     back: 'Zurück',
+    title: 'Lehrerzimmer',
+    subtitle: 'Live-Klassenzimmer & strukturiertes Feedback',
+    teacherRole: 'Deutsch-Lehrkraft',
     liveSession: 'Klassenzimmer beitreten',
-    title: 'Meine Klassen', subtitle: 'Als Lehrkraft: Klasse erstellen, Schüler hinzufügen, Klassen-Sprechräume öffnen',
+    startSessionBtn: 'Sitzung starten',
     createClass: 'Klasse erstellen',
-    feedbackBtn: 'Rückmeldung nach der Sitzung', noStudents: 'Keine Schüler sind diesem Raum beigetreten.',
-    className: 'Klassenname *', desc: 'Beschreibung (optional)', create: 'Erstellen',
-    students: 'Schüler', addStudent: 'Schüler per Name hinzufügen', add: 'Hinzufügen', remove: 'Entfernen',
-    newSession: 'Jetzt eine Sprechstunde starten', schedule: 'Terminieren', sessionTitle: 'Titel der Sitzung', topic: 'Thema / Fragen',
-    start: 'Sitzung starten', notify: 'Schüler erhalten sofort eine Mitteilung', cancel: 'Abbrechen',
-    empty: 'Noch keine Klassen — erstelle deine erste.',
-    studentTitle: 'Meine Klassen', studentEmpty: 'Noch keine Klasse beigetreten.',
-    feedback: 'Rückmeldung deiner Lehrkraft', noFeedback: 'Noch keine Rückmeldung.',
-    history: 'Sprech-Aktivitätsverlauf', total: 'Sitzungen', minutes: 'Min', noHistory: 'Noch keine Sitzungen — tritt einem Raum bei.',
-    joined: 'Anwesend', absent: 'Abwesend', note: 'Kurze Notiz zum Schüler', save: 'Rückmeldung speichern',
-    saved: 'Gespeichert ✓', rubric: 'Rubrik (optional 1–5)', confidence: 'Sicherheit', vocabUse: 'Wortschatz', grammar: 'Grammatik', interaction: 'Interaktion',
+    className: 'Klassenname *',
+    desc: 'Beschreibung (optional)',
+    create: 'Klasse erstellen',
+    students: 'Schüler',
+    viewAll: 'Alle ansehen',
+    rosterTitle: 'Klassenliste',
+    addStudent: 'Schüler per Benutzername hinzufügen',
+    add: 'Hinzufügen',
+    remove: 'Entfernen',
+    newSession: 'Neue Sitzung',
+    schedule: 'Planen',
+    sessionTitle: 'Sitzungstitel',
+    topic: 'Thema / Fragen',
+    level: 'Niveau',
+    duration: 'Dauer (Min.)',
+    start: 'Sitzung starten',
+    notify: 'Schüler erhalten sofort eine Benachrichtigung',
+    cancel: 'Abbrechen',
+    sessionInfo: 'Sitzungsinfo',
+    liveNow: 'Jetzt live',
+    noSessionYet: 'Keine aktive Sitzung geplant',
+    min: 'Min.',
+    feedbackBtn: 'Feedback nach der Sitzung',
+    noStudents: 'Noch keine Schüler in diesem Raum.',
+    empty: 'Noch keine Klassen — erstelle deine erste Klasse.',
+    feedback: 'Rückmeldung deiner Lehrkraft',
+    suggestionsLbl: 'Verbesserungsvorschläge',
+    suggestionsPh: 'Konkrete Tipps für die nächste Sitzung',
+    joined: 'Anwesend',
+    absent: 'Abwesend',
+    note: 'Allgemeine Kommentare zur Teilnahme',
+    save: 'Feedback speichern',
+    saved: 'Gespeichert ✓',
+    rubric: 'Bewertung (1–5)',
+    confidence: 'Sicherheit',
+    vocabUse: 'Wortschatz',
+    grammar: 'Grammatik',
+    pronunciation: 'Aussprache',
+    fluency: 'Flüssigkeit',
+    participation: 'Beteiligung',
+    history: 'Sprech-Aktivitätsverlauf',
+    total: 'Sitzungen',
+    totalMin: 'Sprechmin.',
+    roomsCount: 'Räume',
+    noHistory: 'Noch keine Sitzungen — tritt einem Raum bei.',
     err: 'Etwas ist schiefgelaufen — erneut versuchen.',
   },
 } as const;
+
+type FbDraft = {
+  attended: boolean;
+  note: string;
+  suggestions: string;
+  confidence: number;
+  vocabulary: number;
+  grammar: number;
+  pronunciation: number;
+  fluency: number;
+  participation: number;
+};
+
+const EMPTY_DRAFT: FbDraft = {
+  attended: true,
+  note: '',
+  suggestions: '',
+  confidence: 0,
+  vocabulary: 0,
+  grammar: 0,
+  pronunciation: 0,
+  fluency: 0,
+  participation: 0,
+};
 
 export const ClassesTab: React.FC<{
   lang: UILanguage;
@@ -94,36 +249,47 @@ export const ClassesTab: React.FC<{
   const [teaching, setTeaching] = useState<TeacherClass[]>([]);
   const [attending, setAttending] = useState<TeacherClass[]>([]);
   const [feedback, setFeedback] = useState<TeacherFeedbackEntry[]>([]);
-  const [history, setHistory] = useState<SpeakingHistoryEntry[]>([]);
+  const [history, setHistory] = useState<SpeakingHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newClass, setNewClass] = useState({ title: '', description: '' });
   const [studentDraft, setStudentDraft] = useState<Record<number, string>>({});
-  const [sessionForm, setSessionForm] = useState<Record<number, { open: boolean; title: string; topic: string; scheduledAt: string }>>({});
+  const [sessionForm, setSessionForm] = useState<
+    Record<number, { open: boolean; title: string; topic: string; cefr: string; durationMinutes: number; scheduledAt: string }>
+  >({});
   const [fbOpen, setFbOpen] = useState<Record<number, boolean>>({});
   const [classRooms, setClassRooms] = useState<Record<number, ClassRoomRecord[]>>({});
-  const [fbDraft, setFbDraft] = useState<Record<string, { attended: boolean; note: string; confidence: number; vocabulary: number; grammar: number; interaction: number }>>({});
+  const [fbDraft, setFbDraft] = useState<Record<string, FbDraft>>({});
+  const [rosterModal, setRosterModal] = useState<{
+    classId: number;
+    title: string;
+    isTeacher: boolean;
+    students: ClassRosterStudent[];
+  } | null>(null);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [cls, fb, hist] = await Promise.all([fetchMyClasses(), fetchMyFeedback().catch(() => ({ feedback: [] as TeacherFeedbackEntry[] })), fetchSpeakingHistory().catch(() => ({ sessions: [], totalSessions: 0, feedbackCount: 0 }))]);
+      const [cls, fb, hist] = await Promise.all([
+        fetchMyClasses(),
+        fetchMyFeedback().catch(() => ({ feedback: [] as TeacherFeedbackEntry[] })),
+        fetchSpeakingHistory().catch(() => null),
+      ]);
       setTeaching(cls.teaching);
       setAttending(cls.attending);
       setFeedback(fb.feedback);
-      setHistory(hist.sessions);
+      setHistory(hist);
     } catch {
       setError(t.err);
     } finally {
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lang, refreshKey]);
+  }, [t.err]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const addClass = async () => {
     if (!newClass.title.trim()) return;
@@ -149,6 +315,27 @@ export const ClassesTab: React.FC<{
     }
   };
 
+  const openRoster = async (c: TeacherClass) => {
+    try {
+      const res = await fetchClassRoster(c.id);
+      setRosterModal({ classId: c.id, title: c.title, isTeacher: res.isTeacher, students: res.students });
+    } catch {
+      setError(t.err);
+    }
+  };
+
+  const handleRemoveRosterStudent = async (classId: number, studentId: string) => {
+    try {
+      await removeClassStudent(classId, studentId);
+      setRosterModal((prev) =>
+        prev ? { ...prev, students: prev.students.filter((s) => s.userId !== studentId) } : prev
+      );
+      void load();
+    } catch {
+      setError(t.err);
+    }
+  };
+
   const toggleFeedback = async (classId: number) => {
     setFbOpen((prev) => ({ ...prev, [classId]: !prev[classId] }));
     if (!classRooms[classId]) {
@@ -161,19 +348,32 @@ export const ClassesTab: React.FC<{
     }
   };
 
-  const saveFeedback = async (roomId: string, studentId: string, draft: { attended: boolean; note: string; confidence: number; vocabulary: number; grammar: number; interaction: number }) => {
+  const saveFeedback = async (roomId: string, studentId: string, draft: FbDraft) => {
     const rubric: Record<string, number> = {};
-    for (const k of ['confidence', 'vocabulary', 'grammar', 'interaction'] as const) {
+    for (const k of ['confidence', 'vocabulary', 'grammar', 'pronunciation', 'fluency', 'participation'] as const) {
       if (draft[k] >= 1) rubric[k] = draft[k];
     }
     try {
-      await saveRoomFeedback(roomId, { studentId, attended: draft.attended, note: draft.note, rubric });
+      await saveRoomFeedback(roomId, {
+        studentId,
+        attended: draft.attended,
+        note: draft.note,
+        suggestions: draft.suggestions,
+        rubric,
+      });
       setClassRooms((prev) => {
         const next: Record<number, ClassRoomRecord[]> = {};
         for (const [cid, rooms] of Object.entries(prev)) {
-          next[Number(cid)] = rooms.map((r) => (r.id === roomId
-            ? { ...r, participants: r.participants.map((pt) => (pt.userId === studentId ? { ...pt, feedbackSaved: true } : pt)) }
-            : r));
+          next[Number(cid)] = rooms.map((r) =>
+            r.id === roomId
+              ? {
+                  ...r,
+                  participants: r.participants.map((pt) =>
+                    pt.userId === studentId ? { ...pt, feedbackSaved: true } : pt
+                  ),
+                }
+              : r
+          );
         }
         return next;
       });
@@ -183,12 +383,21 @@ export const ClassesTab: React.FC<{
   };
 
   const startSession = async (classId: number) => {
-    const form = sessionForm[classId] || { open: false, title: '', topic: '', scheduledAt: '' };
+    const form = sessionForm[classId] || {
+      open: false,
+      title: '',
+      topic: '',
+      cefr: 'B1',
+      durationMinutes: 60,
+      scheduledAt: '',
+    };
     try {
       const res = await createClassSession(classId, {
         title: form.title || undefined,
         topic: form.topic || undefined,
-        scheduledAt: form.scheduledAt || undefined,
+        cefr: form.cefr || 'B1',
+        durationMinutes: form.durationMinutes || 60,
+        scheduledAt: form.scheduledAt ? new Date(form.scheduledAt).toISOString() : undefined,
       });
       if (res.room && res.room.status === 'live') {
         void ctx.joinRoom(res.room.id);
@@ -201,218 +410,614 @@ export const ClassesTab: React.FC<{
     }
   };
 
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <button type="button" onClick={onBack} className="w-9 h-9 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 flex items-center justify-center" aria-label={t.back || 'back'}>
-            <ArrowRight className="w-4 h-4 rtl:-scale-x-100 text-[#0D4A42] dark:text-[#3EF2DF]" />
-          </button>
-          <div>
-            <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.title}</h2>
-            <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.subtitle}</p>
+  const formatSessionTime = (c: TeacherClass): string => {
+    const ar = c.active_room;
+    if (!ar) return t.noSessionYet;
+    if (ar.status === 'live') return t.liveNow;
+    if (ar.scheduledAt) {
+      return new Date(ar.scheduledAt).toLocaleString(lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-GB', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    return t.liveNow;
+  };
+
+  const renderClassCard = (c: TeacherClass, isTeacher: boolean) => {
+    const sf = sessionForm[c.id] || {
+      open: false,
+      title: '',
+      topic: '',
+      cefr: 'B1',
+      durationMinutes: 60,
+      scheduledAt: '',
+    };
+    const previews = c.student_previews || [];
+    const totalStudents = Number(c.student_count) || 0;
+    const ar = c.active_room;
+
+    return (
+      <div
+        key={`${isTeacher ? 't' : 's'}-${c.id}`}
+        className="rounded-3xl bg-white dark:bg-[#062924] border border-[#064E42]/12 dark:border-[#3EF2DF]/15 p-4 shadow-md space-y-4"
+      >
+        {/* Teacher Identity Card (matching IMG_a457c1bb) */}
+        <div className="flex items-start gap-3.5 rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3">
+          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl bg-[#064E42] ring-2 ring-[#E5B94F]/50">
+            {c.teacher_username ? (
+              <img
+                src={usernameAvatarUrl(c.teacher_username, c.teacher_avatar_v)}
+                alt={c.teacher_name || c.teacher_username}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="grid h-full w-full place-items-center text-xl font-extrabold text-[#F3CF68]">
+                <GraduationCap className="h-8 w-8" />
+              </span>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h3 className="flex items-center gap-1.5 truncate text-base font-extrabold text-[#071C2B] dark:text-white">
+              <span className="truncate">{c.teacher_name || c.teacher_username || c.title}</span>
+              <BadgeCheck className="h-4 w-4 shrink-0 text-sky-500" />
+            </h3>
+            <p className="text-xs font-semibold text-[#77817E] dark:text-[#A9C9C3]">
+              {c.title} · {t.teacherRole}
+            </p>
+            <div className="mt-2 rounded-xl bg-white dark:bg-[#062924] px-3 py-1.5 text-xs font-bold text-[#071C2B] dark:text-white border border-[#064E42]/10">
+              {ar?.topic || c.description || c.title}
+              {ar?.cefr ? ` (${ar.cefr})` : ''}
+            </div>
           </div>
         </div>
-        <div className="flex gap-2">
-          <button type="button" onClick={() => void load()} className="w-9 h-9 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 flex items-center justify-center" aria-label="refresh">
-            <RefreshCw className="w-4 h-4 text-[#0D4A42] dark:text-[#3EF2DF]" />
+
+        {/* Students (N) row + View All (IMG_a457c1bb) */}
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-xs font-extrabold text-[#071C2B] dark:text-white">
+              {t.students} ({totalStudents})
+            </p>
+            <button
+              type="button"
+              onClick={() => void openRoster(c)}
+              className="text-xs font-bold text-[#064E42] dark:text-[#F3CF68] hover:underline"
+            >
+              {t.viewAll} →
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            {previews.slice(0, 5).map((st) => (
+              <button
+                key={st.userId}
+                type="button"
+                onClick={() => void openRoster(c)}
+                title={st.displayName}
+                className="h-10 w-10 overflow-hidden rounded-full border-2 border-white dark:border-[#041B18] bg-[#064E42] shadow-sm"
+              >
+                <img
+                  src={usernameAvatarUrl(st.username, st.avatarV)}
+                  alt={st.displayName}
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            ))}
+            {totalStudents > 5 ? (
+              <button
+                type="button"
+                onClick={() => void openRoster(c)}
+                className="grid h-10 w-10 place-items-center rounded-full bg-[#F8F6EF] dark:bg-[#041B18] text-xs font-extrabold text-[#071C2B] dark:text-white border border-[#064E42]/15"
+              >
+                +{totalStudents - 5}
+              </button>
+            ) : null}
+            {totalStudents === 0 ? (
+              <span className="text-xs text-[#77817E] dark:text-[#A9C9C3]">—</span>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Primary Join Classroom CTA (IMG_a457c1bb) */}
+        {ar?.status === 'live' ? (
+          <button
+            type="button"
+            onClick={() => void ctx.joinRoom(ar.id)}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-[#064E42] py-3 text-sm font-extrabold text-white shadow-md transition hover:bg-[#032F2A]"
+          >
+            <Play className="h-4 w-4 fill-current" /> {t.liveSession}
           </button>
-          <button type="button" onClick={() => setCreating((v) => !v)} className="h-9 rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] px-4 flex items-center gap-1.5 text-xs font-bold">
-            <Plus className="w-4 h-4" /> {t.createClass}
+        ) : isTeacher ? (
+          <button
+            type="button"
+            onClick={() => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, open: !sf.open } }))}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-[#064E42] py-3 text-sm font-extrabold text-white shadow-md transition hover:bg-[#032F2A]"
+          >
+            <Play className="h-4 w-4 fill-current" /> {t.startSessionBtn}
           </button>
+        ) : null}
+
+        {/* Session Info block (IMG_a457c1bb) */}
+        <div className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3.5 space-y-2">
+          <p className="flex items-center gap-1.5 text-xs font-extrabold text-[#071C2B] dark:text-white">
+            <Users className="h-3.5 w-3.5 text-[#064E42] dark:text-[#3EF2DF]" /> {t.sessionInfo}
+          </p>
+          <div className="space-y-1.5 text-xs font-semibold text-[#52615D] dark:text-[#A9C9C3]">
+            <p className="flex items-center gap-2">
+              <Calendar className="h-3.5 w-3.5 text-[#77817E]" /> {formatSessionTime(c)}
+            </p>
+            <p className="flex items-center gap-2">
+              <Clock className="h-3.5 w-3.5 text-[#77817E]" /> {ar?.durationMinutes || 60} {t.min}
+            </p>
+            <p className="flex items-center gap-2">
+              <MessageSquare className="h-3.5 w-3.5 text-[#77817E]" />
+              <span className="rounded-full bg-white dark:bg-[#062924] border border-[#064E42]/15 px-2.5 py-0.5 text-[11px] font-extrabold text-[#071C2B] dark:text-white">
+                {ar?.cefr || 'B1'}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Teacher-only Class Management Controls */}
+        {isTeacher ? (
+          <div className="space-y-3 border-t border-[#064E42]/10 pt-3">
+            <div className="flex gap-2">
+              <input
+                value={studentDraft[c.id] || ''}
+                onChange={(e) => setStudentDraft((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void addStudent(c.id);
+                }}
+                placeholder={t.addStudent}
+                maxLength={40}
+                className="flex-1 rounded-xl border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2 text-xs text-[#071C2B] dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => void addStudent(c.id)}
+                className="rounded-xl bg-[#064E42] px-3.5 text-white flex items-center"
+                aria-label={t.add}
+              >
+                <UserPlus className="h-4 w-4" />
+              </button>
+            </div>
+
+            {sf.open ? (
+              <div className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3 space-y-2">
+                <input
+                  value={sf.title}
+                  onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, title: e.target.value } }))}
+                  placeholder={t.sessionTitle}
+                  maxLength={80}
+                  className="w-full rounded-xl border border-[#064E42]/15 bg-white dark:bg-[#062924] px-3 py-2 text-xs text-[#071C2B] dark:text-white"
+                />
+                <input
+                  value={sf.topic}
+                  onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, topic: e.target.value } }))}
+                  placeholder={t.topic}
+                  maxLength={160}
+                  className="w-full rounded-xl border border-[#064E42]/15 bg-white dark:bg-[#062924] px-3 py-2 text-xs text-[#071C2B] dark:text-white"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={sf.cefr}
+                    onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, cefr: e.target.value } }))}
+                    className="rounded-xl border border-[#064E42]/15 bg-white dark:bg-[#062924] px-2.5 py-2 text-xs font-bold text-[#071C2B] dark:text-white"
+                  >
+                    {['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((lvl) => (
+                      <option key={lvl} value={lvl}>{t.level}: {lvl}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={sf.durationMinutes}
+                    onChange={(e) =>
+                      setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, durationMinutes: Number(e.target.value) } }))
+                    }
+                    className="rounded-xl border border-[#064E42]/15 bg-white dark:bg-[#062924] px-2.5 py-2 text-xs font-bold text-[#071C2B] dark:text-white"
+                  >
+                    {[30, 45, 60, 90, 120].map((m) => (
+                      <option key={m} value={m}>{m} {t.min}</option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  type="datetime-local"
+                  value={sf.scheduledAt}
+                  onChange={(e) =>
+                    setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, scheduledAt: e.target.value } }))
+                  }
+                  className="w-full rounded-xl border border-[#064E42]/15 bg-white dark:bg-[#062924] px-3 py-2 text-xs text-[#071C2B] dark:text-white"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void startSession(c.id)}
+                    className="flex-1 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] py-2 text-xs font-extrabold text-[#041B18]"
+                  >
+                    {sf.scheduledAt ? t.schedule : t.start}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, open: false } }))}
+                    className="rounded-full border border-[#064E42]/20 px-4 py-2 text-xs font-bold text-[#77817E]"
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#77817E]">{t.notify}</p>
+              </div>
+            ) : null}
+
+            <div className="flex gap-2">
+              {ar?.status === 'live' ? (
+                <button
+                  type="button"
+                  onClick={() => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, open: !sf.open } }))}
+                  className="flex-1 rounded-full border border-[#064E42]/20 py-2 text-xs font-bold text-[#064E42] dark:text-[#3EF2DF]"
+                >
+                  {t.newSession}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void toggleFeedback(c.id)}
+                className="flex-1 rounded-full border border-[#064E42]/20 py-2 text-xs font-bold text-[#071C2B] dark:text-white"
+              >
+                {t.feedbackBtn}
+              </button>
+            </div>
+
+            {fbOpen[c.id] ? (
+              <div className="space-y-3 border-t border-[#064E42]/10 pt-3">
+                {(classRooms[c.id] || []).map((room) => (
+                  <div key={room.id} className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] p-3 space-y-2">
+                    <p className="text-xs font-extrabold text-[#071C2B] dark:text-white">
+                      {room.title} <span className="text-[10px] font-semibold text-[#77817E]">({room.status})</span>
+                    </p>
+                    {room.participants.filter((pt) => pt.role !== 'host').length === 0 ? (
+                      <p className="text-[11px] text-[#77817E]">{t.noStudents}</p>
+                    ) : (
+                      room.participants
+                        .filter((pt) => pt.role !== 'host')
+                        .map((st) => {
+                          const key = `${room.id}:${st.userId}`;
+                          const draft = fbDraft[key] || EMPTY_DRAFT;
+                          return (
+                            <div key={st.userId} className="rounded-xl bg-white dark:bg-[#062924] border border-[#064E42]/10 p-3 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-extrabold text-[#071C2B] dark:text-white">
+                                  {st.name}{' '}
+                                  {st.minutes !== null ? (
+                                    <span className="text-[10px] font-normal text-[#77817E]">
+                                      ({st.minutes} {t.min})
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {st.feedbackSaved ? <span className="text-[10px] font-bold text-emerald-600">{t.saved}</span> : null}
+                              </div>
+
+                              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.attended}
+                                  onChange={(e) =>
+                                    setFbDraft((prev) => ({ ...prev, [key]: { ...draft, attended: e.target.checked } }))
+                                  }
+                                  className="h-3.5 w-3.5 accent-[#064E42]"
+                                />
+                                {t.joined}
+                              </label>
+
+                              {/* 6-metric manual rubric (§12) */}
+                              <div className="grid grid-cols-3 gap-1.5">
+                                {([
+                                  ['confidence', t.confidence],
+                                  ['vocabulary', t.vocabUse],
+                                  ['grammar', t.grammar],
+                                  ['pronunciation', t.pronunciation],
+                                  ['fluency', t.fluency],
+                                  ['participation', t.participation],
+                                ] as const).map(([field, label]) => (
+                                  <label key={field} className="text-[9px] font-bold uppercase text-[#77817E]">
+                                    {label}
+                                    <select
+                                      value={draft[field]}
+                                      onChange={(e) =>
+                                        setFbDraft((prev) => ({
+                                          ...prev,
+                                          [key]: { ...draft, [field]: Number(e.target.value) },
+                                        }))
+                                      }
+                                      className="mt-0.5 w-full rounded-lg border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-1.5 py-1 text-xs font-bold text-[#071C2B] dark:text-white"
+                                    >
+                                      <option value={0}>—</option>
+                                      {[1, 2, 3, 4, 5].map((n) => (
+                                        <option key={n} value={n}>{n}/5</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                ))}
+                              </div>
+
+                              <textarea
+                                value={draft.note}
+                                onChange={(e) =>
+                                  setFbDraft((prev) => ({ ...prev, [key]: { ...draft, note: e.target.value } }))
+                                }
+                                placeholder={t.note}
+                                maxLength={600}
+                                rows={2}
+                                className="w-full rounded-xl border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-2.5 py-1.5 text-xs text-[#071C2B] dark:text-white"
+                              />
+                              <textarea
+                                value={draft.suggestions}
+                                onChange={(e) =>
+                                  setFbDraft((prev) => ({ ...prev, [key]: { ...draft, suggestions: e.target.value } }))
+                                }
+                                placeholder={t.suggestionsPh}
+                                maxLength={600}
+                                rows={2}
+                                className="w-full rounded-xl border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-2.5 py-1.5 text-xs text-[#071C2B] dark:text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void saveFeedback(room.id, st.userId, draft)}
+                                className="w-full rounded-full bg-[#064E42] py-2 text-xs font-extrabold text-white"
+                              >
+                                {t.save}
+                              </button>
+                            </div>
+                          );
+                        })
+                    )}
+                  </div>
+                ))}
+                {(classRooms[c.id] || []).length === 0 ? (
+                  <p className="text-[11px] text-[#77817E]">{t.noHistory}</p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <div className="overflow-hidden rounded-[28px] bg-[#071C2B] shadow-2xl border border-[#3EF2DF]/15">
+      {/* Dark Emerald Header matching IMG_a457c1bb */}
+      <div className="bg-gradient-to-b from-[#071C2B] via-[#032F2A] to-[#064E42] px-4 pt-4 pb-6 text-white">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20"
+            aria-label={t.back}
+          >
+            {lang === 'ar' ? <ArrowRight className="h-4 w-4" /> : <ArrowLeft className="h-4 w-4" />}
+          </button>
+          <div className="text-center">
+            <h2 className="text-lg font-extrabold tracking-tight">{t.title}</h2>
+            <p className="text-[11px] text-white/70">{t.subtitle}</p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20"
+              aria-label="refresh"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              className="inline-flex h-9 items-center gap-1 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3 text-xs font-extrabold text-[#041B18]"
+            >
+              <Plus className="h-3.5 w-3.5" /> {t.createClass}
+            </button>
+          </div>
         </div>
       </div>
 
-      {error ? <div className="rounded-xl bg-red-50 dark:bg-red-900/25 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">{error}</div> : null}
-
-      {creating ? (
-        <div className="df-module-card rounded-2xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-[#093D38] dark:text-white">{t.createClass}</h3>
-            <button type="button" onClick={() => setCreating(false)}><X className="w-4 h-4 text-[#52615D]" /></button>
+      {/* Main Content Sheet */}
+      <div className="-mt-3 rounded-t-[28px] bg-[#F8F6EF] dark:bg-[#041B18] px-4 pt-4 pb-6 space-y-4">
+        {error ? (
+          <div className="rounded-xl bg-red-50 dark:bg-red-900/25 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
+            {error}
           </div>
-          <input value={newClass.title} onChange={(e) => setNewClass((c) => ({ ...c, title: e.target.value }))} placeholder={t.className} maxLength={80}
-            className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2.5 text-sm" />
-          <input value={newClass.description} onChange={(e) => setNewClass((c) => ({ ...c, description: e.target.value }))} placeholder={t.desc} maxLength={300}
-            className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2.5 text-sm" />
-          <button type="button" onClick={() => void addClass()} disabled={!newClass.title.trim()}
-            className="w-full rounded-xl bg-[#0D4A42] text-white py-2.5 text-sm font-bold disabled:opacity-50">{t.create}</button>
-        </div>
-      ) : null}
+        ) : null}
 
-      {loading ? (
-        <div className="flex justify-center py-10"><Loader2 className="w-7 h-7 text-[#C8962E] animate-spin" /></div>
-      ) : (
-        <>
-          {teaching.length > 0 ? (
-            <div className="space-y-3">
-              {teaching.map((c) => {
-                const sf = sessionForm[c.id] || { open: false, title: '', topic: '', scheduledAt: '' };
-                return (
-                  <div key={c.id} className="df-module-card rounded-2xl p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <GraduationCap className="w-5 h-5 text-[#C8962E] shrink-0" />
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-[#093D38] dark:text-white truncate">
-                            {c.title}
-                            <BadgeCheck className="inline w-4 h-4 ms-1 text-[#C8962E]" />
-                          </h3>
-                          <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{t.students}: {Number(c.student_count) || 0}</p>
+        {creating ? (
+          <div className="rounded-3xl bg-white dark:bg-[#062924] border border-[#E5B94F]/40 p-4 shadow-md space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#071C2B] dark:text-white">{t.createClass}</h3>
+              <button type="button" onClick={() => setCreating(false)} className="text-[#77817E]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              value={newClass.title}
+              onChange={(e) => setNewClass((c) => ({ ...c, title: e.target.value }))}
+              placeholder={t.className}
+              maxLength={80}
+              className="w-full rounded-xl border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2.5 text-sm text-[#071C2B] dark:text-white"
+            />
+            <input
+              value={newClass.description}
+              onChange={(e) => setNewClass((c) => ({ ...c, description: e.target.value }))}
+              placeholder={t.desc}
+              maxLength={300}
+              className="w-full rounded-xl border border-[#064E42]/15 bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2.5 text-sm text-[#071C2B] dark:text-white"
+            />
+            <button
+              type="button"
+              onClick={() => void addClass()}
+              disabled={!newClass.title.trim()}
+              className="w-full rounded-full bg-[#064E42] py-2.5 text-sm font-extrabold text-white disabled:opacity-50"
+            >
+              {t.create}
+            </button>
+          </div>
+        ) : null}
+
+        {loading ? (
+          <div className="grid place-items-center py-10">
+            <Loader2 className="h-7 w-7 animate-spin text-[#E5B94F]" />
+          </div>
+        ) : (
+          <>
+            {teaching.length > 0 ? <div className="space-y-4">{teaching.map((c) => renderClassCard(c, true))}</div> : null}
+            {attending.length > 0 ? <div className="space-y-4">{attending.map((c) => renderClassCard(c, false))}</div> : null}
+
+            {teaching.length === 0 && attending.length === 0 ? (
+              <div className="rounded-3xl bg-white dark:bg-[#062924] border border-[#064E42]/12 p-8 text-center">
+                <GraduationCap className="mx-auto mb-3 h-10 w-10 text-[#E5B94F]" />
+                <p className="text-sm font-semibold text-[#77817E] dark:text-[#A9C9C3]">{t.empty}</p>
+              </div>
+            ) : null}
+
+            {/* Student Feedback History (§12) */}
+            {feedback.length > 0 ? (
+              <div className="rounded-3xl bg-white dark:bg-[#062924] border border-[#064E42]/12 p-4 shadow-sm space-y-2.5">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#071C2B] dark:text-white">
+                  {t.feedback}
+                </h3>
+                {feedback.map((f) => {
+                  const entries = Object.entries(f.rubric || {}).filter(([, val]) => Number(val) > 0);
+                  return (
+                    <div
+                      key={f.id}
+                      className="rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/10 p-3 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-extrabold text-[#071C2B] dark:text-white">{f.roomTitle}</p>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                            f.attended ? 'bg-emerald-500/15 text-emerald-700' : 'bg-red-500/15 text-red-700'
+                          }`}
+                        >
+                          {f.attended ? t.joined : t.absent}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-semibold text-[#77817E] dark:text-[#A9C9C3]">
+                        {f.teacher}
+                        {f.durationMinutes ? ` · ${f.durationMinutes} ${t.min}` : ''}
+                      </p>
+                      {entries.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {entries.map(([k, val]) => (
+                            <span
+                              key={k}
+                              className="rounded-full bg-white dark:bg-[#062924] border border-[#064E42]/10 px-2 py-0.5 text-[10px] font-bold text-[#064E42] dark:text-[#3EF2DF]"
+                            >
+                              {k}: {val}/5
+                            </span>
+                          ))}
                         </div>
-                      </div>
-                      <button type="button" onClick={() => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, open: !sf.open } }))}
-                        className="shrink-0 rounded-xl bg-[#0D4A42] text-white px-3 py-2 text-[11px] font-bold">
-                        {t.newSession}
-                      </button>
+                      ) : null}
+                      {f.note ? (
+                        <p className="text-xs text-[#071C2B] dark:text-[#E8F3F0]">{f.note}</p>
+                      ) : null}
+                      {f.suggestions ? (
+                        <p className="text-xs italic text-[#064E42] dark:text-[#F3CF68]">
+                          {t.suggestionsLbl}: {f.suggestions}
+                        </p>
+                      ) : null}
                     </div>
-                    {(classRooms[c.id] || []).some((r) => r.status === 'live') ? (
-                      <button type="button" onClick={() => { const live = (classRooms[c.id] || []).find((r) => r.status === 'live'); if (live) void ctx.joinRoom(live.id); }}
-                        className="mt-3 w-full rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] py-2.5 text-sm font-extrabold flex items-center justify-center gap-2">
-                        <Mic className="w-4 h-4" /> {t.liveSession || 'Join Classroom'}
-                      </button>
-                    ) : null}
-                    {sf.open ? (
-                      <div className="mt-3 space-y-2 border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/15 pt-3">
-                        <input value={sf.title} onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, title: e.target.value } }))} placeholder={t.sessionTitle} maxLength={80}
-                          className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm" />
-                        <input value={sf.topic} onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, topic: e.target.value } }))} placeholder={t.topic} maxLength={160}
-                          className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm" />
-                        <input type="datetime-local" value={sf.scheduledAt} onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, scheduledAt: e.target.value } }))}
-                          className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm" />
-                        <div className="flex gap-2">
-                          <button type="button" onClick={() => void startSession(c.id)} className="flex-1 rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] py-2.5 text-sm font-bold">
-                            {sf.scheduledAt ? t.schedule : t.start}
-                          </button>
-                          <button type="button" onClick={() => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, open: false } }))}
-                            className="rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 text-[#52615D] px-4 text-sm font-bold">{t.cancel}</button>
-                        </div>
-                        <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{t.notify}</p>
-                      </div>
-                    ) : null}
-                    <div className="mt-3 flex gap-2">
-                      <input value={studentDraft[c.id] || ''} onChange={(e) => setStudentDraft((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                        onKeyDown={(e) => { if (e.key === 'Enter') void addStudent(c.id); }}
-                        placeholder={t.addStudent} maxLength={40}
-                        className="flex-1 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm" />
-                      <button type="button" onClick={() => void addStudent(c.id)} className="rounded-xl bg-[#0D4A42] text-white px-3 flex items-center" aria-label={t.add}>
-                        <UserPlus className="w-4 h-4" />
-                      </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {/* Real Speaking Activity & Progress Summary (§14) */}
+            <div className="rounded-3xl bg-white dark:bg-[#062924] border border-[#064E42]/12 p-4 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-[#071C2B] dark:text-white">
+                  <Users className="h-4 w-4 text-[#E5B94F]" /> {t.history}
+                </h3>
+                {history ? (
+                  <span className="text-[11px] font-bold text-[#064E42] dark:text-[#3EF2DF]">
+                    {history.totalSessions} {t.total} · {history.totalMinutes} {t.totalMin} · {history.roomsAttended} {t.roomsCount}
+                  </span>
+                ) : null}
+              </div>
+
+              {!history || history.sessions.length === 0 ? (
+                <p className="text-xs text-[#77817E] dark:text-[#A9C9C3]">{t.noHistory}</p>
+              ) : (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                  {history.sessions.map((h) => (
+                    <div
+                      key={`${h.roomId}-${h.joinedAt}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2 text-xs"
+                    >
+                      <span className="min-w-0 truncate font-bold text-[#071C2B] dark:text-white">{h.title}</span>
+                      <span className="shrink-0 text-[#77817E] dark:text-[#A9C9C3]">
+                        {h.durationMinutes !== null ? `${h.durationMinutes} ${t.min}` : '—'} · {h.role}
+                      </span>
                     </div>
-                    <button type="button" onClick={() => toggleFeedback(c.id)}
-                      className="mt-3 w-full rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 text-[#52615D] dark:text-[#A9C9C3] py-2 text-[11px] font-bold">
-                      {t.feedbackBtn}
-                    </button>
-                    {fbOpen[c.id] ? (
-                      <div className="mt-3 space-y-3 border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/15 pt-3">
-                        {(classRooms[c.id] || []).map((room) => (
-                          <div key={room.id} className="rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 p-3">
-                            <p className="text-xs font-bold text-[#093D38] dark:text-white">
-                              {room.title} <span className="text-[10px] font-semibold text-[#52615D]">({room.status})</span>
-                            </p>
-                            {room.participants.filter((pt) => pt.role !== 'host').length === 0 ? (
-                              <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3] mt-1">{t.noStudents}</p>
-                            ) : (
-                              <div className="mt-2 space-y-2">
-                                {room.participants.filter((pt) => pt.role !== 'host').map((st) => {
-                                  const draft = fbDraft[`${room.id}:${st.userId}`] || { attended: true, note: '', confidence: 0, vocabulary: 0, grammar: 0, interaction: 0 };
-                                  return (
-                                    <div key={st.userId} className="rounded-lg border border-[#0D4A42]/10 dark:border-[#3EF2DF]/15 p-2.5">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="text-xs font-bold text-[#172320] dark:text-[#E8F3F0]">
-                                          {st.name} {st.minutes !== null ? <span className="text-[10px] text-[#52615D]">({st.minutes} {t.minutes})</span> : null}
-                                        </span>
-                                        {st.feedbackSaved ? <span className="text-[10px] font-bold text-emerald-600">{t.saved}</span> : null}
-                                      </div>
-                                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3] mt-1.5">
-                                        <input type="checkbox" checked={draft.attended} onChange={(e) => setFbDraft((prev) => ({ ...prev, [`${room.id}:${st.userId}`]: { ...draft, attended: e.target.checked } }))} className="w-3.5 h-3.5 accent-[#0D4A42]" />
-                                        {t.joined}
-                                      </label>
-                                      <textarea value={draft.note} onChange={(e) => setFbDraft((prev) => ({ ...prev, [`${room.id}:${st.userId}`]: { ...draft, note: e.target.value } }))}
-                                        placeholder={t.note} maxLength={600} rows={2}
-                                        className="mt-1.5 w-full rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
-                                      <div className="grid grid-cols-4 gap-1.5 mt-1.5">
-                                        {(['confidence', 'vocabulary', 'grammar', 'interaction'] as const).map((k) => (
-                                          <label key={k} className="text-[9px] font-bold uppercase text-[#52615D] dark:text-[#A9C9C3]">
-                                            {k === 'vocabulary' ? t.vocabUse : t[k]}
-                                            <select value={draft[k]} onChange={(e) => setFbDraft((prev) => ({ ...prev, [`${room.id}:${st.userId}`]: { ...draft, [k]: Number(e.target.value) } }))}
-                                              className="mt-0.5 w-full rounded-md border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-1 py-1 text-xs font-semibold">
-                                              <option value={0}>—</option>
-                                              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
-                                            </select>
-                                          </label>
-                                        ))}
-                                      </div>
-                                      <button type="button" onClick={() => void saveFeedback(room.id, st.userId, draft)}
-                                        className="mt-2 w-full rounded-lg bg-[#0D4A42] text-white py-1.5 text-[11px] font-bold">{t.save}</button>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                        {(classRooms[c.id] || []).length === 0 ? <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{t.noHistory}</p> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {attending.length > 0 ? (
-            <div className="df-module-card rounded-2xl p-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2">{t.studentTitle}</h3>
-              {attending.map((c) => (
-                <div key={c.id} className="py-1.5">
-                  <p className="text-sm font-bold text-[#093D38] dark:text-white">{c.title}</p>
-                  <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{c.teacher_name || c.teacher_username}</p>
+                  ))}
                 </div>
-              ))}
+              )}
             </div>
-          ) : null}
-          {teaching.length === 0 && attending.length === 0 ? (
-            <div className="df-module-card rounded-2xl p-8 text-center">
-              <GraduationCap className="w-10 h-10 text-[#C8962E] mx-auto mb-3" />
-              <p className="text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.empty}</p>
-            </div>
-          ) : null}
+          </>
+        )}
+      </div>
 
-          {feedback.length > 0 ? (
-            <div className="df-module-card rounded-2xl p-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2">{t.feedback}</h3>
-              {feedback.map((f) => (
-                <div key={f.id} className="rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 p-3 mb-2">
-                  <p className="text-sm font-bold text-[#093D38] dark:text-white">{f.roomTitle}</p>
-                  <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{f.teacher} · {f.attended ? t.joined : t.absent} {f.durationMinutes ? `· ${f.durationMinutes} ${t.minutes}` : ''}</p>
-                  {f.note ? <p className="text-xs text-[#172320] dark:text-[#E8F3F0] mt-1">{f.note}</p> : null}
-                </div>
-              ))}
+      {/* Class Roster Modal */}
+      {rosterModal ? (
+        <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/55 sm:items-center" onClick={() => setRosterModal(null)}>
+          <div
+            className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] bg-white dark:bg-[#062924] p-5 pb-7 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#071C2B] dark:text-white">
+                {t.rosterTitle} — {rosterModal.title}
+              </h3>
+              <button type="button" onClick={() => setRosterModal(null)} className="text-[#77817E]">
+                <X className="h-5 w-5" />
+              </button>
             </div>
-          ) : null}
-
-          <div className="df-module-card rounded-2xl p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2 flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#C8962E]" /> {t.history} · {history.length} {t.total}
-            </h3>
-            {history.length === 0 ? (
-              <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.noHistory}</p>
+            {rosterModal.students.length === 0 ? (
+              <p className="py-4 text-center text-xs text-[#77817E]">{t.noStudents}</p>
             ) : (
-              <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                {history.map((h) => (
-                  <div key={`${h.roomId}-${h.joinedAt}`} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-[#172320] dark:text-[#E8F3F0] truncate">{h.title}</span>
-                    <span className="text-[#52615D] dark:text-[#A9C9C3] shrink-0">
-                      {h.durationMinutes !== null ? `${h.durationMinutes} ${t.minutes}` : '—'} · {h.role}
-                    </span>
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {rosterModal.students.map((st) => (
+                  <div
+                    key={st.userId}
+                    className="flex items-center gap-2.5 rounded-2xl bg-[#F8F6EF] dark:bg-[#041B18] px-3 py-2"
+                  >
+                    <img
+                      src={usernameAvatarUrl(st.username, st.avatarV)}
+                      alt={st.displayName}
+                      className="h-9 w-9 rounded-full object-cover bg-[#064E42]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-extrabold text-[#071C2B] dark:text-white">{st.displayName}</p>
+                      <p className="text-[10px] text-[#77817E]">
+                        @{st.username} {st.germanLevel ? `· ${st.germanLevel}` : ''}
+                      </p>
+                    </div>
+                    {rosterModal.isTeacher ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveRosterStudent(rosterModal.classId, st.userId)}
+                        className="rounded-lg p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        aria-label={t.remove}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>
             )}
           </div>
-        </>
-      )}
+        </div>
+      ) : null}
     </div>
   );
 };

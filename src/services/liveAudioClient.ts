@@ -1,23 +1,13 @@
 // DeutschFlow Live Community — audio session engine (§2 audio foundation).
 //
-// Audio-only WebRTC mesh: every speaker publishes one microphone track to
-// every other participant; listeners join receive-only and publish nothing
-// until the host promotes them (§4 room experience). Signaling runs over a
-// single WebSocket to the DeutschFlow server (same origin) and is admitted
-// ONLY with the short-lived room-bound join token the server minted.
-//
-// v2 (owner report: "الصوت غير مسموع من الطرفين"):
-// • TURN relay added — mobile carrier networks are symmetric NATs; STUN-only
-//   mesh cannot traverse them, so ICE silently failed. Public OpenRelay TURN
-//   (UDP 80 / TCP 443) is embedded with an env-overridable URL list.
-// • Perfect negotiation (polite/impolite by userId order) replaces the one-way
-//   offer rule, so listener→speaker promotions renegotiate reliably in both
-//   directions, including double-mic glare.
-// • Mic enable flips the audio transceiver to sendrecv BEFORE replaceTrack —
-//   a recvonly transceiver never transmits, even with a track attached.
-// • ICE failures restart the connection once; a dead peer is recreated on the
-//   next presence cycle.
-// • Local voice activity via AudioContext analyser (speaking ring animation).
+// Audio-only WebRTC mesh: every authorized speaker/host publishes one microphone
+// track to other participants; listeners join strictly receive-only and cannot
+// capture or publish audio until promoted server-side with a refreshed join token.
+// Signaling runs over WebSocket (/ws/live) admitted ONLY with the short-lived
+// HMAC-signed room join token minted by /api/live/rooms/:id/join or refreshed
+// on role/moderator promotion.
+
+import type { LiveRoom, SharedVocabItem } from './liveCommunityApi';
 
 export type LiveAudioConnectionState =
   | 'idle'
@@ -32,22 +22,51 @@ export interface LivePeerInfo {
   name: string;
   username?: string;
   role: 'host' | 'speaker' | 'listener';
+  isModerator?: boolean;
+  avatarV?: number;
   live: boolean;
 }
 
+export interface SpeakingQueueItem {
+  id: number;
+  userId: string;
+  name: string;
+  username?: string;
+  germanLevel?: string;
+  note?: string;
+}
+
+export interface RoomChatPayload {
+  from: string;
+  name: string;
+  username?: string;
+  text: string;
+  at: string;
+}
+
 export interface LiveAudioHandlers {
-  onJoined?: (state: { you: { userId: string; role: 'host' | 'speaker' | 'listener' }; participants: LivePeerInfo[]; queue: Array<{ id: number; userId: string; name: string; note?: string }> }) => void;
+  onJoined?: (state: {
+    you: { userId: string; role: 'host' | 'speaker' | 'listener'; isModerator?: boolean };
+    participants: LivePeerInfo[];
+    queue: SpeakingQueueItem[];
+    recentChat?: RoomChatPayload[];
+  }) => void;
   onPresence?: (participants: LivePeerInfo[]) => void;
-  onChat?: (msg: { from: string; name: string; text: string; at: string }) => void;
-  onQueue?: (items: Array<{ id: number; userId: string; name: string; note?: string }>) => void;
+  onChat?: (msg: RoomChatPayload) => void;
+  onQueue?: (items: SpeakingQueueItem[]) => void;
   onQueueUpdate?: (info: { by: string; name: string }) => void;
-  onRoleChange?: (userId: string, role: 'host' | 'speaker' | 'listener') => void;
+  onRoleChange?: (userId: string, role: 'host' | 'speaker' | 'listener', isModerator?: boolean) => void;
+  onModeratorChange?: (userId: string, isModerator: boolean) => void;
+  onTokenRefresh?: (info: { role: 'host' | 'speaker' | 'listener'; isModerator: boolean }) => void;
+  onRoomUpdated?: (room: LiveRoom) => void;
+  onVocabNew?: (item: SharedVocabItem) => void;
+  onRequestResult?: (info: { status: 'approved' | 'declined' | 'cancelled'; roomId?: string }) => void;
   onMicState?: (userId: string, muted: boolean) => void;
   onMuteRequest?: (byName: string) => void;
   onRemoved?: (reason: string) => void;
   onRoomEnded?: (reason: string) => void;
   onHandRaised?: (userId: string, name: string, note?: string) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, code?: string) => void;
   onPeerAudio?: (userId: string, stream: MediaStream) => void;
   onPeerGone?: (userId: string) => void;
   onPeerFailed?: (userId: string) => void;
@@ -58,8 +77,8 @@ export interface LiveAudioHandlers {
 }
 
 // Public OpenRelay TURN (metered.ca free relay) — covers symmetric-NAT mobile
-// networks. Override with LIVE_TURN_URLS at build time when a private TURN
-// (coturn / Cloudflare) is configured; empty TURN list degrades to STUN only.
+// networks. Override with VITE_TURN_URLS at build time when a private TURN
+// (coturn / Cloudflare) is configured.
 const TURN_URLS_RAW: string =
   (typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string> }).env?.VITE_TURN_URLS) ||
   'turn:openrelay.metered.ca:80|turn:openrelay.metered.ca:80?transport=tcp|turn:openrelay.metered.ca:443|turn:openrelay.metered.ca:443?transport=tcp';
@@ -69,7 +88,7 @@ const TURN_CRED = (typeof import.meta !== 'undefined' && (import.meta as { env?:
 export const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: TURN_URLS_RAW.split('|').filter(Boolean), username: TURN_USER, credentialTurnPassword: undefined, credential: TURN_CRED } as RTCIceServer,
+  { urls: TURN_URLS_RAW.split('|').filter(Boolean), username: TURN_USER, credential: TURN_CRED } as RTCIceServer,
 ];
 
 function wsUrl(wsPath: string): string {
@@ -95,8 +114,13 @@ export class LiveAudioSession {
   private roomId = '';
   private userId = '';
   private role: 'host' | 'speaker' | 'listener' = 'listener';
+  private isModerator = false;
+  private currentJoinToken = '';
+  private currentWsPath = '';
   private pendingCandidates = new Map<string, RTCIceCandidateInit[]>();
   private pingTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private closedByUser = false;
   private audioCtx: AudioContext | null = null;
   private localAnalyser: AnalyserNode | null = null;
@@ -109,16 +133,18 @@ export class LiveAudioSession {
     return this.role;
   }
 
+  get currentIsModerator(): boolean {
+    return this.role === 'host' || this.isModerator;
+  }
+
   get isMicEnabled(): boolean {
     return this.micEnabled;
   }
 
-  /** My admitted userId (known once the server answers the join). */
   get myId(): string {
     return this.userId;
   }
 
-  /** The (possibly not-yet-arrived) remote audio stream of one participant. */
   getRemoteStream(userId: string): MediaStream | null {
     return this.remoteStreams.get(userId) || null;
   }
@@ -132,7 +158,7 @@ export class LiveAudioSession {
 
   /** Local voice level (0..1) for the speaking-ring animation. */
   localLevel(): number {
-    if (!this.localAnalyser || !this.micEnabled) return 0;
+    if (!this.localAnalyser || !this.micEnabled || this.role === 'listener') return 0;
     const buf = new Uint8Array(this.localAnalyser.frequencyBinCount);
     this.localAnalyser.getByteTimeDomainData(buf);
     let peak = 0;
@@ -146,16 +172,36 @@ export class LiveAudioSession {
   connect(params: { joinToken: string; wsPath: string; roomId: string }): void {
     this.closedByUser = false;
     this.roomId = params.roomId;
-    this.setConnectionState(params.wsPath ? 'connecting' : 'idle');
+    this.currentJoinToken = params.joinToken;
+    this.currentWsPath = params.wsPath;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.openSocket();
+  }
+
+  private openSocket(): void {
+    if (!this.currentWsPath || !this.currentJoinToken) return;
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    this.setConnectionState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
     try {
-      this.ws = new WebSocket(wsUrl(params.wsPath));
+      this.ws = new WebSocket(wsUrl(this.currentWsPath));
     } catch {
       this.handlers.onError?.('تعذر فتح قناة الإشارات — تحقق من الشبكة.');
       this.setConnectionState('failed');
       return;
     }
     this.ws.onopen = () => {
-      this.wsSend({ type: 'join', token: params.joinToken });
+      this.wsSend({ type: 'join', token: this.currentJoinToken });
     };
     this.ws.onmessage = (event) => {
       this.handleMessage(event.data);
@@ -166,27 +212,54 @@ export class LiveAudioSession {
         this.setConnectionState('closed');
         return;
       }
-      // Unauthenticated refusal closes with 1008 — no point reconnecting.
+      // 1008 = explicit authorization/room termination — do not spin reconnects
       if (event.code === 1008) {
         this.handlers.onError?.('رمز الغرفة غير صالح أو انتهت صلاحيته.');
         this.setConnectionState('failed');
         return;
       }
       this.setConnectionState('reconnecting');
+      this.scheduleAutoReconnect();
     };
     this.ws.onerror = () => {
-      // close handler decides the next state
+      // close handler manages state transitions
     };
   }
 
-  /** Request (or re-request) the microphone and publish it to all peers. */
+  private scheduleAutoReconnect(): void {
+    if (this.closedByUser || this.reconnectTimer !== null) return;
+    if (this.reconnectAttempts >= 6) {
+      this.setConnectionState('failed');
+      return;
+    }
+    const delay = Math.min(8000, 900 * Math.pow(1.6, this.reconnectAttempts));
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.closedByUser) {
+        this.openSocket();
+      }
+    }, delay);
+  }
+
+  /** Request (or re-request) the microphone and publish it to all peers.
+   *  Strictly refused client-side if role is still 'listener'. */
   async enableMic(): Promise<{ ok: boolean; reason?: string }> {
+    if (this.role === 'listener') {
+      this.micEnabled = false;
+      return { ok: false, reason: 'unauthorized' };
+    }
     try {
       if (!this.localStream) {
         this.localStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           video: false,
         });
+      }
+      const roleAfterPrompt: string = this.role;
+      if (roleAfterPrompt === 'listener') {
+        await this.unpublishLocalTracks();
+        return { ok: false, reason: 'unauthorized' };
       }
       this.micEnabled = true;
       this.localStream.getAudioTracks().forEach((t) => {
@@ -237,11 +310,12 @@ export class LiveAudioSession {
     this.wsSend({ type: 'room_end' });
   }
 
-  /** Called when the REST layer changes MY role (e.g. promoted to speaker). */
+  /** Apply role transition locally and revoke publishing hardware/tracks when demoted to listener. */
   applyRoleChange(role: 'host' | 'speaker' | 'listener'): void {
     this.role = role;
-    if (role === 'listener' && this.micEnabled) {
-      this.disableMic();
+    if (role === 'host') this.isModerator = true;
+    if (role === 'listener') {
+      void this.unpublishLocalTracks();
     }
   }
 
@@ -252,7 +326,6 @@ export class LiveAudioSession {
     this.setConnectionState('closed');
   }
 
-  /** Hard teardown without a goodbye (room ended / removed / unmount). */
   destroy(): void {
     this.closedByUser = true;
     this.teardown();
@@ -265,6 +338,10 @@ export class LiveAudioSession {
 
   private teardown(): void {
     this.stopPing();
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.peers.forEach((ctx) => {
       try {
         ctx.pc.close();
@@ -286,6 +363,7 @@ export class LiveAudioSession {
     this.localAnalyser = null;
     if (this.ws) {
       try {
+        this.ws.onclose = null;
         this.ws.close();
       } catch {
         // already closing
@@ -349,15 +427,60 @@ export class LiveAudioSession {
     }
     switch (String(msg.type || '')) {
       case 'joined': {
-        const you = msg.you as { userId: string; role: 'host' | 'speaker' | 'listener' };
+        const you = msg.you as { userId: string; role: 'host' | 'speaker' | 'listener'; isModerator?: boolean };
         this.userId = you.userId;
         this.role = you.role;
+        this.isModerator = you.role === 'host' || Boolean(you.isModerator);
+        this.reconnectAttempts = 0;
         const participants = (msg.participants || []) as LivePeerInfo[];
-        const queue = (msg.queue || []) as Array<{ id: number; userId: string; name: string; note?: string }>;
+        const queue = (msg.queue || []) as SpeakingQueueItem[];
+        const recentChat = (msg.recentChat || []) as RoomChatPayload[];
         this.setConnectionState('connected');
         this.startPing();
-        this.handlers.onJoined?.({ you, participants, queue });
+        this.handlers.onJoined?.({ you, participants, queue, recentChat });
         void this.syncPeers(participants);
+        break;
+      }
+      case 'token_refresh': {
+        const nextToken = typeof msg.joinToken === 'string' ? msg.joinToken : '';
+        const role = (String(msg.role || this.role) as 'host' | 'speaker' | 'listener');
+        const isModerator = role === 'host' || Boolean(msg.isModerator);
+        if (nextToken) this.currentJoinToken = nextToken;
+        this.applyRoleChange(role);
+        this.isModerator = isModerator;
+        this.handlers.onTokenRefresh?.({ role, isModerator });
+        if (this.userId) {
+          this.handlers.onRoleChange?.(this.userId, role, isModerator);
+        }
+        break;
+      }
+      case 'moderator_change': {
+        const userId = String(msg.userId || '');
+        const isModerator = Boolean(msg.isModerator);
+        if (userId === this.userId) this.isModerator = this.role === 'host' || isModerator;
+        this.handlers.onModeratorChange?.(userId, isModerator);
+        break;
+      }
+      case 'room_updated': {
+        if (msg.room && typeof msg.room === 'object') {
+          this.handlers.onRoomUpdated?.(msg.room as LiveRoom);
+        }
+        break;
+      }
+      case 'vocab_new': {
+        if (msg.item && typeof msg.item === 'object') {
+          this.handlers.onVocabNew?.(msg.item as SharedVocabItem);
+        }
+        break;
+      }
+      case 'request_result': {
+        const status = String(msg.status || '') as 'approved' | 'declined' | 'cancelled';
+        if (status === 'approved' || status === 'declined' || status === 'cancelled') {
+          this.handlers.onRequestResult?.({
+            status,
+            roomId: msg.roomId ? String(msg.roomId) : undefined,
+          });
+        }
         break;
       }
       case 'presence': {
@@ -371,11 +494,11 @@ export class LiveAudioSession {
         break;
       }
       case 'chat': {
-        this.handlers.onChat?.(msg as unknown as { from: string; name: string; text: string; at: string });
+        this.handlers.onChat?.(msg as unknown as RoomChatPayload);
         break;
       }
       case 'queue': {
-        this.handlers.onQueue?.((msg.items || []) as Array<{ id: number; userId: string; name: string; note?: string }>);
+        this.handlers.onQueue?.((msg.items || []) as SpeakingQueueItem[]);
         break;
       }
       case 'queue_update': {
@@ -402,19 +525,21 @@ export class LiveAudioSession {
         break;
       }
       case 'removed': {
+        this.closedByUser = true;
         this.handlers.onRemoved?.(String(msg.reason || 'removed'));
         this.teardown();
         this.setConnectionState('closed');
         break;
       }
       case 'room_ended': {
+        this.closedByUser = true;
         this.handlers.onRoomEnded?.(String(msg.reason || 'ended'));
         this.teardown();
         this.setConnectionState('closed');
         break;
       }
       case 'error': {
-        this.handlers.onError?.(String(msg.message || 'خطأ غير متوقع.'));
+        this.handlers.onError?.(String(msg.message || 'خطأ غير متوقع.'), msg.code ? String(msg.code) : undefined);
         break;
       }
       case 'live_invitation': {
@@ -448,7 +573,6 @@ export class LiveAudioSession {
   private async syncPeers(participants: LivePeerInfo[]): Promise<void> {
     const others = participants.filter((p) => p.userId && p.userId !== this.userId);
     const wanted = new Set(others.map((p) => p.userId));
-    // Drop peers that left the room
     for (const [userId] of this.peers) {
       if (!wanted.has(userId)) {
         this.closePeer(userId);
@@ -465,17 +589,13 @@ export class LiveAudioSession {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 4 });
     const ctx: PeerCtx = {
       pc,
-      // Perfect negotiation roles: the lexicographically greater userId is
-      // impolite (never rolls back); the polite side yields on offer glare.
       polite: this.userId < otherUserId,
       makingOffer: false,
       ignoreOffer: false,
       restarted: false,
     };
     this.peers.set(otherUserId, ctx);
-    // Audio direction: publish my mic only when it is enabled; otherwise the
-    // connection is receive-only (listener experience, §4).
-    if (this.localStream && this.micEnabled) {
+    if (this.role !== 'listener' && this.localStream && this.micEnabled) {
       this.localStream.getAudioTracks().forEach((track) => pc.addTrack(track, this.localStream!));
     } else {
       pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -495,13 +615,12 @@ export class LiveAudioSession {
     };
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'failed') {
-        // One automatic ICE restart; a persistent failure surfaces to the UI.
         if (!ctx.restarted) {
           ctx.restarted = true;
           try {
             pc.restartIce();
           } catch {
-            // older engines — recreate on next presence cycle
+            // older engines — recreate on next cycle
           }
         } else {
           this.handlers.onPeerFailed?.(otherUserId);
@@ -553,7 +672,6 @@ export class LiveAudioSession {
     if (!from || !data) return;
     let ctx = this.peers.get(from);
     if (!ctx) {
-      // The other side offered before presence reached us — open the peer.
       this.createPeer(from);
       ctx = this.peers.get(from);
       if (!ctx) return;
@@ -565,7 +683,6 @@ export class LiveAudioSession {
         ctx.ignoreOffer = !ctx.polite && offerCollision;
         if (ctx.ignoreOffer) return;
         if (offerCollision && ctx.polite) {
-          // Yield: roll back my in-flight offer, then accept theirs.
           await pc.setLocalDescription({ type: 'rollback' } as RTCLocalSessionDescriptionInit).catch(() => undefined);
         }
         await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
@@ -596,22 +713,20 @@ export class LiveAudioSession {
         }
       }
     } catch {
-      // negotiation races resolve via perfect-negotiation rules / next cycle
+      // negotiation races resolve via perfect negotiation
     }
   }
 
-  /** After the mic turns on, flip every audio transceiver to sendrecv and
-   *  attach the track. Direction change fires onnegotiationneeded — perfect
-   *  negotiation carries the new offer to each peer (the v1 recvonly bug:
-   *  replaceTrack on a recvonly transceiver NEVER transmitted). */
   private async publishLocalTracks(): Promise<void> {
+    if (this.role === 'listener') return;
     const track = this.localStream?.getAudioTracks()[0];
     if (!track || !this.localStream) return;
     for (const [otherUserId, ctx] of this.peers) {
       try {
         const pc = ctx.pc;
-        const transceiver = pc.getTransceivers().find((t) => t.sender.track === track)
-          || pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+        const transceiver =
+          pc.getTransceivers().find((t) => t.sender.track === track) ||
+          pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
         if (transceiver) {
           if (transceiver.direction !== 'sendrecv' && transceiver.direction !== 'sendonly') {
             transceiver.direction = 'sendrecv';
@@ -625,5 +740,29 @@ export class LiveAudioSession {
         // renegotiation races resolve via perfect negotiation
       }
     }
+  }
+
+  /** Revoke all outgoing audio tracks & switch transceivers back to recvonly on demotion. */
+  private async unpublishLocalTracks(): Promise<void> {
+    this.micEnabled = false;
+    for (const [, ctx] of this.peers) {
+      try {
+        for (const t of ctx.pc.getTransceivers()) {
+          if (t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio') {
+            if (t.direction !== 'recvonly') {
+              t.direction = 'recvonly';
+            }
+            await t.sender.replaceTrack(null).catch(() => undefined);
+          }
+        }
+      } catch {
+        // ignore closed peers
+      }
+    }
+    if (this.localStream) {
+      this.localStream.getTracks().forEach((tr) => tr.stop());
+      this.localStream = null;
+    }
+    this.wsSend({ type: 'mute_self', muted: true });
   }
 }

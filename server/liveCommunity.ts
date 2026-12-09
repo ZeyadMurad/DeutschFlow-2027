@@ -14,9 +14,7 @@ import crypto from 'crypto';
 import express from 'express';
 import {
   authRateLimit,
-  extractSessionToken,
   requireUserSession,
-  verifyUserSession,
 } from './webauthn.js';
 import { isDatabaseConfigured, query, tryQuery } from './db/pool.js';
 import type { RouterRequest } from './routerTypes.js';
@@ -29,7 +27,10 @@ import {
   getRoomLiveCount,
   isUserLiveNow,
   kickUser,
+  notifyModerators,
   notifyUser,
+  updateClientModerator,
+  updateClientRole,
 } from './liveSignaling.js';
 
 // ---------------------------------------------------------------------------
@@ -167,13 +168,20 @@ async function ensureLiveTables(): Promise<boolean> {
     await query(`CREATE INDEX IF NOT EXISTS idx_app_notif_user ON app_notifications(user_id, created_at DESC)`);
     await query(`ALTER TABLE app_notifications ENABLE ROW LEVEL SECURITY`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS reminder_30_sent boolean NOT NULL DEFAULT false`);
-    // §10 Create-a-Room cover visual (data URL, capped) — owner mockup shows a
-    // cover image on every room card.
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS cover_data text`);
-    // §8 Find-a-Partner interests (comma tags, user-editable).
+    await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS duration_minutes integer NOT NULL DEFAULT 60`);
+    await query(`ALTER TABLE live_room_participants ADD COLUMN IF NOT EXISTS is_moderator boolean NOT NULL DEFAULT false`);
     await query(`ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS interests text NOT NULL DEFAULT ''`);
-    // §5 State-3 request panel: optional short introduction from the listener.
     await query(`ALTER TABLE live_speaking_requests ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT ''`);
+    await query(`ALTER TABLE live_teacher_feedback ADD COLUMN IF NOT EXISTS suggestions text NOT NULL DEFAULT ''`);
+    // Ensure speaking request status constraint allows 'cancelled' cleanly on existing DBs
+    await query(`DO $$
+    BEGIN
+      ALTER TABLE live_speaking_requests DROP CONSTRAINT IF EXISTS live_speaking_requests_status_check;
+      ALTER TABLE live_speaking_requests ADD CONSTRAINT live_speaking_requests_status_check
+        CHECK (status IN ('pending','approved','declined','cancelled'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$`);
     await seedTopics();
     liveTablesReady = true;
     return true;
@@ -247,6 +255,7 @@ interface RoomRow {
   topic: string;
   language: string;
   capacity: number;
+  duration_minutes?: number | null;
   allow_requests: boolean;
   status: 'live' | 'scheduled' | 'ended';
   class_id: number | null;
@@ -267,6 +276,7 @@ function publicRoom(r: RoomRow, extra: Record<string, unknown> = {}) {
     topic: r.topic || '',
     language: r.language,
     capacity: r.capacity,
+    durationMinutes: Number(r.duration_minutes) || 60,
     allowRequests: r.allow_requests,
     status: r.status,
     classId: r.class_id,
@@ -283,10 +293,27 @@ async function loadRoom(roomId: string): Promise<RoomRow | null> {
   return res.rows[0] || null;
 }
 
-/** Active participants (joined, not left) with profile names. */
-async function activeParticipants(roomId: string): Promise<Array<{ userId: string; username: string; displayName: string; role: string; joinedAt: string }>> {
-  const res = await query<{ user_id: string; username: string; display_name: string | null; role: string; joined_at: string }>(
-    `SELECT p.user_id, up.username, up.display_name, p.role, p.joined_at
+/** Active participants (joined, not left) with profile names & moderator status. */
+async function activeParticipants(roomId: string): Promise<Array<{
+  userId: string;
+  username: string;
+  displayName: string;
+  name: string;
+  role: string;
+  isModerator: boolean;
+  avatarV: number;
+  joinedAt: string;
+}>> {
+  const res = await query<{
+    user_id: string;
+    username: string;
+    display_name: string | null;
+    role: string;
+    is_moderator: boolean;
+    updated_at: string | null;
+    joined_at: string;
+  }>(
+    `SELECT p.user_id, up.username, up.display_name, p.role, p.is_moderator, up.updated_at, p.joined_at
      FROM live_room_participants p
      JOIN user_profiles up ON up.user_id = p.user_id
      WHERE p.room_id = $1 AND p.left_at IS NULL
@@ -297,9 +324,21 @@ async function activeParticipants(roomId: string): Promise<Array<{ userId: strin
     userId: r.user_id,
     username: r.username,
     displayName: r.display_name || r.username,
+    name: r.display_name || r.username,
     role: r.role,
+    isModerator: r.role === 'host' ? true : Boolean(r.is_moderator),
+    avatarV: Date.parse(String(r.updated_at || '')) || 0,
     joinedAt: r.joined_at,
   }));
+}
+
+async function canModerateRoom(room: RoomRow, userId: string): Promise<boolean> {
+  if (room.owner_id === userId) return true;
+  const mod = await tryQuery<{ is_moderator: boolean }>(
+    `SELECT is_moderator FROM live_room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
+    [room.id, userId]
+  );
+  return Boolean(mod?.rows[0]?.is_moderator);
 }
 
 /** Are two users accepted friends (either direction)? */
@@ -415,8 +454,10 @@ export function createLiveCommunityRouter(): express.Router {
     const roomType = ['public', 'friends', 'class'].includes(String(body.roomType)) ? String(body.roomType) : 'public';
     const cefr = CEFR_LEVELS.has(String(body.cefr)) ? String(body.cefr) : 'mixed';
     const capacity = Math.min(50, Math.max(2, Number(body.capacity) || 12));
+    const durationMinutes = Math.min(240, Math.max(10, Number(body.durationMinutes) || 60));
     const allowRequests = body.allowRequests !== false;
-    const scheduledAt = body.scheduledAt ? new Date(String(body.scheduledAt)) : null;
+    const rawSched = body.scheduledAt ? new Date(String(body.scheduledAt)) : null;
+    const scheduledAt = rawSched && Number.isFinite(rawSched.getTime()) ? rawSched : null;
     const description = sanitize(body.description, 300);
     const topic = sanitize(body.topic, 160);
     // Cover visual: JPG/PNG/WEBP data URL up to ~280 KB of base64.
@@ -441,20 +482,20 @@ export function createLiveCommunityRouter(): express.Router {
     const id = newId();
     const status = scheduledAt && scheduledAt.getTime() > Date.now() ? 'scheduled' : 'live';
     await query(
-      `INSERT INTO live_rooms (id, owner_id, title, description, room_type, cefr, topic, capacity, allow_requests, status, class_id, scheduled_at, started_at, cover_data)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-      [id, session.sub, title, description, roomType, cefr, topic, capacity, allowRequests, status, classId,
+      `INSERT INTO live_rooms (id, owner_id, title, description, room_type, cefr, topic, capacity, duration_minutes, allow_requests, status, class_id, scheduled_at, started_at, cover_data)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+      [id, session.sub, title, description, roomType, cefr, topic, capacity, durationMinutes, allowRequests, status, classId,
        status === 'scheduled' ? scheduledAt : null, status === 'live' ? new Date().toISOString() : null, coverData]
     );
     await query(
-      `INSERT INTO live_room_participants (room_id, user_id, role) VALUES ($1,$2,'host')`,
+      `INSERT INTO live_room_participants (room_id, user_id, role, is_moderator) VALUES ($1,$2,'host',true)`,
       [id, session.sub]
     );
     const room = await loadRoom(id);
-    res.status(201).json({ ok: true, room: room ? publicRoom(room, { participants: 1, liveCount: 1 }) : null });
+    res.status(201).json({ ok: true, room: room ? publicRoom(room, { participants: 1, liveCount: 1, hasCover: Boolean(coverData) }) : null });
   });
 
-  // ----- rooms: discovery (visibility enforced server-side, §9) -----
+  // ----- rooms: discovery (visibility enforced server-side) -----
   router.get('/api/live/rooms', requireUserSession, async (req: RouterRequest, res) => {
     if (!(await ensureLiveTables())) {
       res.json({ rooms: [] });
@@ -464,6 +505,7 @@ export function createLiveCommunityRouter(): express.Router {
     const session = req.userSession!;
     const cefr = sanitize(req.query.cefr, 8);
     const type = sanitize(req.query.type, 12);
+    const qText = sanitize(req.query.q, 60);
     const params: unknown[] = [session.sub];
     let visibility = `(r.room_type = 'public'
         OR (r.room_type = 'friends' AND (r.owner_id = $1 OR EXISTS (
@@ -473,12 +515,25 @@ export function createLiveCommunityRouter(): express.Router {
           SELECT 1 FROM live_class_students cs WHERE cs.class_id = r.class_id AND cs.student_id = $1 AND cs.status = 'active'
         )))))`;
     params.push(cefr);
-    visibility += ` AND ($2 = '' OR r.cefr = $2)`;
+    visibility += ` AND ($2 = '' OR ($2 = 'C1+' AND r.cefr IN ('C1','C2')) OR r.cefr = $2)`;
     params.push(type);
     visibility += ` AND ($3 = '' OR r.room_type = $3)`;
+    params.push(qText);
+    visibility += ` AND ($4 = '' OR r.title ILIKE '%' || $4 || '%' OR r.topic ILIKE '%' || $4 || '%' OR r.description ILIKE '%' || $4 || '%' OR up.username ILIKE '%' || $4 || '%' OR up.display_name ILIKE '%' || $4 || '%')`;
+
     const rows = await query<Record<string, unknown>>(
-      `SELECT r.*, up.username AS owner_username, up.display_name AS owner_name,
-              (SELECT count(*) FROM live_room_participants p WHERE p.room_id = r.id AND p.left_at IS NULL) AS participant_count
+      `SELECT r.*, up.username AS owner_username, up.display_name AS owner_name, up.updated_at AS owner_updated_at,
+              (SELECT count(*) FROM live_room_participants p WHERE p.room_id = r.id AND p.left_at IS NULL) AS participant_count,
+              (SELECT count(*) FROM live_room_participants p WHERE p.room_id = r.id AND p.left_at IS NULL AND p.role IN ('host','speaker')) AS speaker_count,
+              (SELECT coalesce(json_agg(sub ORDER BY sub."joinedAt" ASC), '[]'::json) FROM (
+                SELECT p2.user_id AS "userId", up2.username, coalesce(up2.display_name, up2.username) AS "displayName", p2.role,
+                       floor(extract(epoch from up2.updated_at)*1000)::bigint AS "avatarV", p2.joined_at AS "joinedAt"
+                FROM live_room_participants p2
+                JOIN user_profiles up2 ON up2.user_id = p2.user_id
+                WHERE p2.room_id = r.id AND p2.left_at IS NULL
+                ORDER BY (p2.role = 'host') DESC, (p2.role = 'speaker') DESC, p2.joined_at ASC
+                LIMIT 4
+              ) sub) AS participant_previews
        FROM live_rooms r JOIN user_profiles up ON up.user_id = r.owner_id
        WHERE r.status IN ('live','scheduled') AND ${visibility}
        ORDER BY r.status = 'live' DESC, r.created_at DESC
@@ -486,22 +541,76 @@ export function createLiveCommunityRouter(): express.Router {
       params
     );
     const rooms = rows.rows.map((r) => {
-      const room = r as unknown as RoomRow & { owner_username: string; owner_name: string | null; participant_count: string; cover_data?: string };
+      const room = r as unknown as RoomRow & {
+        owner_username: string;
+        owner_name: string | null;
+        owner_updated_at: string | null;
+        participant_count: string;
+        speaker_count: string;
+        participant_previews: Array<{ userId: string; username: string; displayName: string; role: string; avatarV: number }>;
+        cover_data?: string;
+      };
       const hasCover = Boolean(room.cover_data && room.cover_data.length > 0);
-      delete room.cover_data; // keep the list payload light — covers load via the dedicated endpoint
+      delete room.cover_data;
       return publicRoom(room, {
         hostName: room.owner_name || room.owner_username,
         hostUsername: room.owner_username,
+        hostAvatarV: Date.parse(String(room.owner_updated_at || '')) || 0,
         participants: Number(room.participant_count) || 0,
+        speakerCount: Number(room.speaker_count) || 0,
         liveCount: getRoomLiveCount(room.id),
         hasCover,
+        participantPreviews: Array.isArray(room.participant_previews) ? room.participant_previews : [],
       });
     });
     res.json({ rooms });
   });
 
-  // ----- rooms: cover visual bytes (kept out of list payloads) -----
-  router.get('/api/live/rooms/:id/cover', requireUserSession, async (req: RouterRequest, res) => {
+  // ----- rooms: settings update (host or moderator) -----
+  router.patch('/api/live/rooms/:id', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status === 'ended') {
+      res.status(404).json({ error: 'الغرفة غير متاحة.' });
+      return;
+    }
+    if (!(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'تعديل إعدادات الغرفة يخص المضيف أو المشرف فقط.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const title = body.title !== undefined ? (sanitize(body.title, 80) || room.title) : room.title;
+    const topic = body.topic !== undefined ? sanitize(body.topic, 160) : room.topic;
+    const description = body.description !== undefined ? sanitize(body.description, 300) : room.description;
+    const cefr = body.cefr !== undefined && CEFR_LEVELS.has(String(body.cefr)) ? String(body.cefr) : room.cefr;
+    const capacity = body.capacity !== undefined ? Math.min(50, Math.max(2, Number(body.capacity) || room.capacity)) : room.capacity;
+    const durationMinutes = body.durationMinutes !== undefined
+      ? Math.min(240, Math.max(10, Number(body.durationMinutes) || Number(room.duration_minutes) || 60))
+      : (Number(room.duration_minutes) || 60);
+    const allowRequests = body.allowRequests !== undefined ? body.allowRequests !== false : room.allow_requests;
+
+    await query(
+      `UPDATE live_rooms
+       SET title = $2, topic = $3, description = $4, cefr = $5, capacity = $6, duration_minutes = $7, allow_requests = $8, updated_at = now()
+       WHERE id = $1`,
+      [room.id, title, topic, description, cefr, capacity, durationMinutes, allowRequests]
+    );
+    const updated = await loadRoom(room.id);
+    if (updated) {
+      const payloadRoom = publicRoom(updated);
+      broadcastRoom(room.id, { type: 'room_updated', room: payloadRoom });
+      res.json({ ok: true, room: payloadRoom });
+    } else {
+      res.json({ ok: true });
+    }
+  });
+
+  // ----- rooms: cover visual bytes (public image URL for <img> tags) -----
+  router.get('/api/live/rooms/:id/cover', async (req: RouterRequest, res) => {
     if (!(await ensureLiveTables())) {
       res.status(404).end();
       return;
@@ -563,8 +672,8 @@ export function createLiveCommunityRouter(): express.Router {
       return;
     }
     // Capacity (host reconnect always allowed)
-    const existing = await query<{ role: string; left_at: string | null }>(
-      `SELECT role, left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
+    const existing = await query<{ role: string; is_moderator: boolean; left_at: string | null }>(
+      `SELECT role, is_moderator, left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
       [room.id, session.sub]
     );
     const isHost = room.owner_id === session.sub;
@@ -581,23 +690,24 @@ export function createLiveCommunityRouter(): express.Router {
       }
     }
     const role: 'host' | 'speaker' | 'listener' = isHost ? 'host' : ((existing.rows[0]?.role as 'speaker' | 'listener') || 'listener');
+    const isModerator = isHost ? true : Boolean(existing.rows[0]?.is_moderator);
     if (existing.rows[0]) {
       await query(
-        `UPDATE live_room_participants SET left_at = NULL, role = $3, joined_at = now(), last_seen_at = now()
+        `UPDATE live_room_participants SET left_at = NULL, role = $3, is_moderator = $4, joined_at = now(), last_seen_at = now()
          WHERE room_id = $1 AND user_id = $2`,
-        [room.id, session.sub, role]
+        [room.id, session.sub, role, isModerator]
       );
     } else {
       await query(
-        `INSERT INTO live_room_participants (room_id, user_id, role) VALUES ($1,$2,$3)`,
-        [room.id, session.sub, role]
+        `INSERT INTO live_room_participants (room_id, user_id, role, is_moderator) VALUES ($1,$2,$3,$4)`,
+        [room.id, session.sub, role, isModerator]
       );
     }
-    const profile = await query<{ display_name: string | null; username: string }>(
-      `SELECT display_name, username FROM user_profiles WHERE user_id = $1`,
-      [session.sub]
+    const hostProf = await query<{ display_name: string | null; username: string; updated_at: string | null }>(
+      `SELECT display_name, username, updated_at FROM user_profiles WHERE user_id = $1`,
+      [room.owner_id]
     );
-    const token = signLiveJoinToken({ roomId: room.id, userId: session.sub, role });
+    const token = signLiveJoinToken({ roomId: room.id, userId: session.sub, role, isModerator });
     const participants = await activeParticipants(room.id);
     broadcastRoom(room.id, {
       type: 'presence',
@@ -607,9 +717,13 @@ export function createLiveCommunityRouter(): express.Router {
       ok: true,
       joinToken: token,
       role,
+      isModerator,
       wsPath: '/ws/live',
       room: publicRoom(room, {
-        hostName: profile.rows[0]?.display_name || profile.rows[0]?.username || '',
+        hostName: hostProf.rows[0]?.display_name || hostProf.rows[0]?.username || '',
+        hostUsername: hostProf.rows[0]?.username || '',
+        hostAvatarV: Date.parse(String(hostProf.rows[0]?.updated_at || '')) || 0,
+        hasCover: Boolean((room as unknown as { cover_data?: string }).cover_data),
         participants: participants.length,
         liveCount: getRoomLiveCount(room.id),
         participantList: participants,
@@ -626,7 +740,6 @@ export function createLiveCommunityRouter(): express.Router {
       return;
     }
     if (room.owner_id === session.sub && room.status === 'live') {
-      // The host leaving ends the room (honest lifecycle — no hostless rooms)
       await query(`UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1`, [room.id]);
       await closeParticipantRows(room.id, session.sub);
       await query(`UPDATE live_room_participants SET left_at = now() WHERE room_id = $1 AND user_id = $2`, [room.id, session.sub]);
@@ -664,17 +777,17 @@ export function createLiveCommunityRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // ----- rooms: participant role change (host) -----
+  // ----- rooms: participant role change (host or moderator) -----
   router.post('/api/live/rooms/:id/role', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
-    if (!room || room.owner_id !== session.sub) {
-      res.status(403).json({ error: 'إدارة الأدوار تخص المضيف فقط.' });
+    if (!room || !(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'إدارة الأدوار تخص المضيف أو المشرف فقط.' });
       return;
     }
     const target = String((req.body || {}).target || '');
-    const role = String((req.body || {}).role || '');
-    if (!target || !['speaker', 'listener'].includes(role)) {
+    const role = String((req.body || {}).role || '') as 'speaker' | 'listener';
+    if (!target || target === room.owner_id || !['speaker', 'listener'].includes(role)) {
       res.status(400).json({ error: 'طلب تغيير دور غير صالح.' });
       return;
     }
@@ -682,6 +795,31 @@ export function createLiveCommunityRouter(): express.Router {
       `UPDATE live_room_participants SET role = $3, last_seen_at = now() WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
       [room.id, target, role]
     );
+    if (role === 'speaker') {
+      await query(
+        `UPDATE live_speaking_requests SET status = 'approved', handled_at = now()
+         WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`,
+        [room.id, target]
+      );
+      const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; note: string }>(
+        `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.note FROM live_speaking_requests q
+         JOIN user_profiles up ON up.user_id = q.user_id
+         WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
+        [room.id]
+      );
+      notifyModerators(room.id, {
+        type: 'queue',
+        items: pending.rows.map((r) => ({
+          id: Number(r.id),
+          userId: r.user_id,
+          name: r.display_name || r.username,
+          username: r.username,
+          germanLevel: r.german_level || '',
+          note: String(r.note || ''),
+        })),
+      });
+    }
+    updateClientRole(room.id, target, role);
     broadcastRoom(room.id, { type: 'role_change', userId: target, role });
     const participants = await activeParticipants(room.id);
     broadcastRoom(room.id, {
@@ -691,16 +829,49 @@ export function createLiveCommunityRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // ----- rooms: remove participant (host) -----
-  router.post('/api/live/rooms/:id/remove', requireUserSession, async (req: RouterRequest, res) => {
+  // ----- rooms: assign or remove moderator (host-only) -----
+  router.post('/api/live/rooms/:id/moderator', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
     if (!room || room.owner_id !== session.sub) {
-      res.status(403).json({ error: 'الإخراج من الغرفة يخص المضيف فقط.' });
+      res.status(403).json({ error: 'تعيين المشرفين يخص المضيف فقط.' });
       return;
     }
     const target = String((req.body || {}).target || '');
-    if (!target || target === session.sub) {
+    const isModerator = Boolean((req.body || {}).isModerator);
+    if (!target || target === room.owner_id) {
+      res.status(400).json({ error: 'حدد مشاركاً صالحاً.' });
+      return;
+    }
+    const upd = await query(
+      `UPDATE live_room_participants SET is_moderator = $3, last_seen_at = now()
+       WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
+      [room.id, target, isModerator]
+    );
+    if ((upd.rowCount || 0) === 0) {
+      res.status(404).json({ error: 'المشارك غير موجود في الغرفة حالياً.' });
+      return;
+    }
+    await updateClientModerator(room.id, target, isModerator);
+    broadcastRoom(room.id, { type: 'moderator_change', userId: target, isModerator });
+    const participants = await activeParticipants(room.id);
+    broadcastRoom(room.id, {
+      type: 'presence',
+      participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
+    });
+    res.json({ ok: true, isModerator });
+  });
+
+  // ----- rooms: remove participant (host or moderator) -----
+  router.post('/api/live/rooms/:id/remove', requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || !(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'الإخراج من الغرفة يخص المضيف أو المشرف فقط.' });
+      return;
+    }
+    const target = String((req.body || {}).target || '');
+    if (!target || target === session.sub || target === room.owner_id) {
       res.status(400).json({ error: 'حدد مشاركاً صالحاً.' });
       return;
     }
@@ -718,7 +889,7 @@ export function createLiveCommunityRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // ----- speaking requests (§4 hand-raise queue) -----
+  // ----- speaking requests (hand-raise queue) -----
   router.post('/api/live/rooms/:id/hand', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
@@ -738,27 +909,40 @@ export function createLiveCommunityRouter(): express.Router {
       res.status(409).json({ error: 'أنت متحدث بالفعل أو لست في الغرفة.' });
       return;
     }
+    const note = sanitize((req.body || {}).note, 140);
     const dup = await query(`SELECT 1 FROM live_speaking_requests WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`, [room.id, session.sub]);
     if (dup.rows.length === 0) {
-      await query(`INSERT INTO live_speaking_requests (room_id, user_id) VALUES ($1,$2)`, [room.id, session.sub]);
+      await query(`INSERT INTO live_speaking_requests (room_id, user_id, note) VALUES ($1,$2,$3)`, [room.id, session.sub, note]);
     }
     const profile = await query<{ display_name: string | null; username: string }>(
       `SELECT display_name, username FROM user_profiles WHERE user_id = $1`, [session.sub]
     );
-    broadcastRoom(room.id, {
-      type: 'queue_update',
-      by: session.sub,
-      name: profile.rows[0]?.display_name || profile.rows[0]?.username || '',
-    }, session.sub);
-    notifyUser(room.owner_id, { type: 'hand_raised', roomId: room.id, userId: session.sub });
+    const displayName = profile.rows[0]?.display_name || profile.rows[0]?.username || '';
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.note FROM live_speaking_requests q
+       JOIN user_profiles up ON up.user_id = q.user_id
+       WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
+      [room.id]
+    );
+    const items = pending.rows.map((r) => ({
+      id: Number(r.id),
+      userId: r.user_id,
+      name: r.display_name || r.username,
+      username: r.username,
+      germanLevel: r.german_level || '',
+      note: String(r.note || ''),
+    }));
+    broadcastRoom(room.id, { type: 'queue_update', by: session.sub, name: displayName }, session.sub);
+    notifyModerators(room.id, { type: 'queue', items });
+    notifyModerators(room.id, { type: 'hand_raised', roomId: room.id, userId: session.sub, name: displayName, note });
     res.json({ ok: true });
   });
 
   router.post('/api/live/rooms/:id/queue/decide', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
-    if (!room || room.owner_id !== session.sub) {
-      res.status(403).json({ error: 'إدارة طوابير الكلام تخص المضيف فقط.' });
+    if (!room || !(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'إدارة طوابير الكلام تخص المضيف أو المشرف فقط.' });
       return;
     }
     const requestId = Number((req.body || {}).requestId) || 0;
@@ -775,6 +959,7 @@ export function createLiveCommunityRouter(): express.Router {
       res.status(404).json({ error: 'الطلب غير موجود أو تم معالجته.' });
       return;
     }
+    const targetUserId = reqRow.rows[0].user_id;
     await query(
       `UPDATE live_speaking_requests SET status = $3, handled_at = now() WHERE id = $1 AND room_id = $2`,
       [requestId, room.id, decision]
@@ -782,24 +967,40 @@ export function createLiveCommunityRouter(): express.Router {
     if (decision === 'approved') {
       await query(
         `UPDATE live_room_participants SET role = 'speaker', last_seen_at = now() WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
-        [room.id, reqRow.rows[0].user_id]
+        [room.id, targetUserId]
       );
-      broadcastRoom(room.id, { type: 'role_change', userId: reqRow.rows[0].user_id, role: 'speaker' });
+      updateClientRole(room.id, targetUserId, 'speaker');
+      broadcastRoom(room.id, { type: 'role_change', userId: targetUserId, role: 'speaker' });
+      const participants = await activeParticipants(room.id);
+      broadcastRoom(room.id, {
+        type: 'presence',
+        participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
+      });
+      notifyUser(targetUserId, { type: 'request_result', status: 'approved', roomId: room.id });
+    } else {
+      notifyUser(targetUserId, { type: 'request_result', status: 'declined', roomId: room.id });
     }
-    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; note: string }>(
-      `SELECT q.id, q.user_id, up.username, up.display_name, q.note FROM live_speaking_requests q
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.note FROM live_speaking_requests q
        JOIN user_profiles up ON up.user_id = q.user_id
        WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
       [room.id]
     );
-    broadcastRoom(room.id, {
+    notifyModerators(room.id, {
       type: 'queue',
-      items: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || '') })),
+      items: pending.rows.map((r) => ({
+        id: Number(r.id),
+        userId: r.user_id,
+        name: r.display_name || r.username,
+        username: r.username,
+        germanLevel: r.german_level || '',
+        note: String(r.note || ''),
+      })),
     });
     res.json({ ok: true });
   });
 
-  // §5 State 2/6: the requester can cancel their own pending request.
+  // Listener cancels their own pending request (persisted as 'cancelled', distinct from host 'declined')
   router.post('/api/live/rooms/:id/queue/cancel', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
     if (!(await ensureLiveTables())) {
       res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
@@ -812,7 +1013,7 @@ export function createLiveCommunityRouter(): express.Router {
       return;
     }
     const res2 = await query(
-      `UPDATE live_speaking_requests SET status = 'declined', handled_at = now()
+      `UPDATE live_speaking_requests SET status = 'cancelled', handled_at = now()
        WHERE room_id = $1 AND user_id = $2 AND status = 'pending' RETURNING id`,
       [room.id, session.sub]
     );
@@ -820,38 +1021,57 @@ export function createLiveCommunityRouter(): express.Router {
       res.json({ ok: true, cancelled: false });
       return;
     }
-    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; note: string }>(
-      `SELECT q.id, q.user_id, up.username, up.display_name, q.note FROM live_speaking_requests q
+    notifyUser(session.sub, { type: 'request_result', status: 'cancelled', roomId: room.id });
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.note FROM live_speaking_requests q
        JOIN user_profiles up ON up.user_id = q.user_id
        WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
       [room.id]
     );
-    broadcastRoom(room.id, {
-      type: 'queue',
-      items: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || '') })),
-    });
+    const items = pending.rows.map((r) => ({
+      id: Number(r.id),
+      userId: r.user_id,
+      name: r.display_name || r.username,
+      username: r.username,
+      germanLevel: r.german_level || '',
+      note: String(r.note || ''),
+    }));
+    notifyModerators(room.id, { type: 'queue', items });
+    sendToUserQueueSafe(session.sub, items.filter((q) => q.userId === session.sub));
     res.json({ ok: true, cancelled: true });
   });
+
+  function sendToUserQueueSafe(userId: string, items: Array<Record<string, unknown>>): void {
+    notifyUser(userId, { type: 'queue', items });
+  }
 
   router.get('/api/live/rooms/:id/queue', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
-    if (!room || room.owner_id !== session.sub) {
-      res.status(403).json({ error: 'طابور الكلام مرئي للمضيف فقط.' });
+    if (!room || !(await canModerateRoom(room, session.sub))) {
+      res.status(403).json({ error: 'طابور الكلام مرئي للمضيف والمشرف فقط.' });
       return;
     }
-    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; created_at: string; note: string }>(
-      `SELECT q.id, q.user_id, up.username, up.display_name, q.created_at, q.note FROM live_speaking_requests q
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; german_level: string | null; created_at: string; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, up.german_level, q.created_at, q.note FROM live_speaking_requests q
        JOIN user_profiles up ON up.user_id = q.user_id
        WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
       [room.id]
     );
     res.json({
-      queue: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || ''), createdAt: r.created_at })),
+      queue: pending.rows.map((r) => ({
+        id: Number(r.id),
+        userId: r.user_id,
+        name: r.display_name || r.username,
+        username: r.username,
+        germanLevel: r.german_level || '',
+        note: String(r.note || ''),
+        createdAt: r.created_at,
+      })),
     });
   });
 
-  // ----- Find a Partner (§5) -----
+  // ----- Find a Partner (respects privacy prefs + real session recency) -----
   router.get('/api/live/partners', requireUserSession, async (req: RouterRequest, res) => {
     if (!(await ensureLiveTables())) {
       res.json({ partners: [] });
@@ -860,34 +1080,42 @@ export function createLiveCommunityRouter(): express.Router {
     const session = req.userSession!;
     const cefr = sanitize(req.query.cefr, 8).toUpperCase();
     const friendsFirst = sanitize(req.query.friendsFirst, 6) === '1';
+    const interest = sanitize(req.query.interest, 40);
     const q = sanitize(req.query.q, 40);
     const rows = await query<Record<string, unknown>>(
       `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at, up.interests,
+              sp.show_level, sp.show_display_name, sp.friend_requests_enabled,
+              (SELECT max(ls.last_seen_at) FROM learning_sessions ls WHERE ls.user_id = up.user_id) AS last_seen_at,
               EXISTS (SELECT 1 FROM friendships f WHERE (f.user_id = $1 AND f.friend_id = up.user_id) OR (f.user_id = up.user_id AND f.friend_id = $1)) AS is_friend
        FROM user_profiles up
-       WHERE up.user_id <> $1 AND ($2 = '' OR up.username ILIKE '%' || $2 || '%' OR up.display_name ILIKE '%' || $2 || '%')
+       LEFT JOIN social_prefs sp ON sp.user_id = up.user_id
+       WHERE up.user_id <> $1
+         AND coalesce(sp.friend_requests_enabled, true) = true
+         AND ($2 = '' OR up.username ILIKE '%' || $2 || '%' OR up.display_name ILIKE '%' || $2 || '%' OR up.interests ILIKE '%' || $2 || '%')
+         AND ($3 = '' OR up.interests ILIKE '%' || $3 || '%')
        ORDER BY is_friend DESC, up.total_xp DESC
        LIMIT 60`,
-      [session.sub, q]
+      [session.sub, q, interest]
     );
-    let partners = rows.rows.map((r) => ({
-      userId: String(r.user_id),
-      username: String(r.username),
-      displayName: String(r.display_name || r.username),
-      country: String(r.country || ''),
-      germanLevel: String(r.german_level || ''),
-      totalXp: Number(r.total_xp) || 0,
-      streak: Number(r.streak_current) || 0,
-      isFriend: r.is_friend === true,
-      // Profile version (updated_at epoch ms): ANY profile change (avatar,
-      // name, level…) bumps it, so every viewer's avatar URL changes and the
-      // browser refetches the fresh portrait immediately (owner request).
-      avatarV: Date.parse(String(r.updated_at || '')) || 0,
-      interests: String(r.interests || ''),
-      // REAL presence only — users currently inside a live room (§5 honest
-      // availability; nothing fabricated)
-      liveNow: isUserLiveNow(String(r.user_id)),
-    }));
+    let partners = rows.rows.map((r) => {
+      const showLevel = r.show_level !== false;
+      const showName = r.show_display_name !== false;
+      const userId = String(r.user_id);
+      return {
+        userId,
+        username: String(r.username),
+        displayName: showName ? String(r.display_name || r.username) : String(r.username),
+        country: String(r.country || ''),
+        germanLevel: showLevel ? String(r.german_level || '') : '',
+        totalXp: Number(r.total_xp) || 0,
+        streak: Number(r.streak_current) || 0,
+        isFriend: r.is_friend === true,
+        avatarV: Date.parse(String(r.updated_at || '')) || 0,
+        interests: String(r.interests || ''),
+        liveNow: isUserLiveNow(userId),
+        lastSeenAt: r.last_seen_at ? String(r.last_seen_at) : null,
+      };
+    });
     if (cefr && CEFR_LEVELS.has(cefr) && cefr !== 'mixed') partners = partners.filter((p) => p.germanLevel === cefr);
     if (friendsFirst) partners = partners.filter((p) => p.isFriend);
     res.json({ partners });
@@ -955,6 +1183,12 @@ export function createLiveCommunityRouter(): express.Router {
       'دعوة تحدث صوتي 🎙️',
       `${senderName} يدعوك إلى جلسة تحدث ألمانية خاصة — الموافقة تفتحان غرفة فورية.`,
       { invitationId: id, senderName, status: 'pending' });
+    notifyUser(recipientId, {
+      type: 'live_invitation',
+      invitationId: id,
+      from: senderName,
+      senderId: session.sub,
+    });
     res.status(201).json({ ok: true, invitationId: id, expiresInSeconds: 300 });
   });
 
@@ -1032,6 +1266,7 @@ export function createLiveCommunityRouter(): express.Router {
     await pushInbox(inv.rows[0].sender_id, 'live-invite-result', 'اقبلوا دعوتك ✓',
       `${me3.rows[0]?.display_name || me3.rows[0]?.username || 'المستخدم'} قبل دعوتك — الغرفة الخاصة جاهزة الآن.`,
       { invitationId: req.params.id, result: 'accepted', roomId });
+    notifyUser(inv.rows[0].sender_id, { type: 'live_invitation_result', result: 'accepted', roomId });
     broadcastRoom(roomId, { type: 'presence', participants: [] });
     res.json({ ok: true, roomId });
   });
@@ -1111,7 +1346,7 @@ export function createLiveCommunityRouter(): express.Router {
     res.json({ ok: true });
   });
 
-  // ----- Teacher classes (§6 — smallest additive capability) -----
+  // ----- Teacher classes (enriched teacher portrait, student previews, active room) -----
   router.get('/api/live/classes', requireUserSession, async (req: RouterRequest, res) => {
     if (!(await ensureLiveTables())) {
       res.json({ teaching: [], attending: [] });
@@ -1120,12 +1355,51 @@ export function createLiveCommunityRouter(): express.Router {
     const session = req.userSession!;
     const teaching = await query<Record<string, unknown>>(
       `SELECT c.id, c.title, c.description, c.created_at,
-              (SELECT count(*) FROM live_class_students s WHERE s.class_id = c.id AND s.status = 'active') AS student_count
-       FROM live_classes c WHERE c.teacher_id = $1 ORDER BY c.created_at DESC`,
+              up.username AS teacher_username, up.display_name AS teacher_name,
+              floor(extract(epoch from up.updated_at)*1000)::bigint AS teacher_avatar_v,
+              (SELECT count(*) FROM live_class_students s WHERE s.class_id = c.id AND s.status = 'active') AS student_count,
+              (SELECT coalesce(json_agg(st), '[]'::json) FROM (
+                SELECT s.student_id AS "userId", u2.username, coalesce(u2.display_name, u2.username) AS "displayName",
+                       floor(extract(epoch from u2.updated_at)*1000)::bigint AS "avatarV"
+                FROM live_class_students s
+                JOIN user_profiles u2 ON u2.user_id = s.student_id
+                WHERE s.class_id = c.id AND s.status = 'active'
+                ORDER BY s.added_at DESC LIMIT 5
+              ) st) AS student_previews,
+              (SELECT json_build_object(
+                'id', r.id, 'title', r.title, 'topic', r.topic, 'cefr', r.cefr,
+                'status', r.status, 'scheduledAt', r.scheduled_at, 'startedAt', r.started_at,
+                'durationMinutes', coalesce(r.duration_minutes, 60)
+              ) FROM live_rooms r
+               WHERE r.class_id = c.id AND r.status IN ('live','scheduled')
+               ORDER BY (r.status = 'live') DESC, r.scheduled_at ASC NULLS LAST, r.created_at DESC
+               LIMIT 1) AS active_room
+       FROM live_classes c
+       JOIN user_profiles up ON up.user_id = c.teacher_id
+       WHERE c.teacher_id = $1 ORDER BY c.created_at DESC`,
       [session.sub]
     );
     const attending = await query<Record<string, unknown>>(
-      `SELECT c.id, c.title, c.description, up.username AS teacher_username, up.display_name AS teacher_name
+      `SELECT c.id, c.title, c.description, c.created_at,
+              up.username AS teacher_username, up.display_name AS teacher_name,
+              floor(extract(epoch from up.updated_at)*1000)::bigint AS teacher_avatar_v,
+              (SELECT count(*) FROM live_class_students s2 WHERE s2.class_id = c.id AND s2.status = 'active') AS student_count,
+              (SELECT coalesce(json_agg(st), '[]'::json) FROM (
+                SELECT s3.student_id AS "userId", u2.username, coalesce(u2.display_name, u2.username) AS "displayName",
+                       floor(extract(epoch from u2.updated_at)*1000)::bigint AS "avatarV"
+                FROM live_class_students s3
+                JOIN user_profiles u2 ON u2.user_id = s3.student_id
+                WHERE s3.class_id = c.id AND s3.status = 'active'
+                ORDER BY s3.added_at DESC LIMIT 5
+              ) st) AS student_previews,
+              (SELECT json_build_object(
+                'id', r.id, 'title', r.title, 'topic', r.topic, 'cefr', r.cefr,
+                'status', r.status, 'scheduledAt', r.scheduled_at, 'startedAt', r.started_at,
+                'durationMinutes', coalesce(r.duration_minutes, 60)
+              ) FROM live_rooms r
+               WHERE r.class_id = c.id AND r.status IN ('live','scheduled')
+               ORDER BY (r.status = 'live') DESC, r.scheduled_at ASC NULLS LAST, r.created_at DESC
+               LIMIT 1) AS active_room
        FROM live_class_students s
        JOIN live_classes c ON c.id = s.class_id
        JOIN user_profiles up ON up.user_id = c.teacher_id
@@ -1133,6 +1407,50 @@ export function createLiveCommunityRouter(): express.Router {
       [session.sub]
     );
     res.json({ teaching: teaching.rows, attending: attending.rows });
+  });
+
+  // Class student roster (accessible to teacher OR enrolled active student)
+  router.get('/api/live/classes/:id/roster', requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const cls = await query<{ id: number; title: string; description: string; teacher_id: string }>(
+      `SELECT id, title, description, teacher_id FROM live_classes WHERE id = $1`,
+      [req.params.id]
+    );
+    if (!cls.rows[0]) {
+      res.status(404).json({ error: 'الفصل غير موجود.' });
+      return;
+    }
+    const isTeacher = cls.rows[0].teacher_id === session.sub;
+    if (!isTeacher && !(await isClassMember(cls.rows[0].id, session.sub))) {
+      res.status(403).json({ error: 'قائمة الفصل متاحة للمعلم وطلاب الفصل فقط.' });
+      return;
+    }
+    const students = await query<{
+      user_id: string;
+      username: string;
+      display_name: string | null;
+      german_level: string | null;
+      updated_at: string | null;
+      added_at: string;
+    }>(
+      `SELECT u.user_id, u.username, u.display_name, u.german_level, u.updated_at, s.added_at
+       FROM live_class_students s
+       JOIN user_profiles u ON u.user_id = s.student_id
+       WHERE s.class_id = $1 AND s.status = 'active'
+       ORDER BY s.added_at DESC`,
+      [cls.rows[0].id]
+    );
+    res.json({
+      isTeacher,
+      students: students.rows.map((s) => ({
+        userId: s.user_id,
+        username: s.username,
+        displayName: s.display_name || s.username,
+        germanLevel: s.german_level || '',
+        avatarV: Date.parse(String(s.updated_at || '')) || 0,
+        addedAt: s.added_at,
+      })),
+    });
   });
 
   router.post('/api/live/classes', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
@@ -1208,17 +1526,18 @@ export function createLiveCommunityRouter(): express.Router {
     const title = sanitize(body.title, 80) || `جلسة تحدث — ${cls.rows[0].title}`;
     const cefr = CEFR_LEVELS.has(String(body.cefr)) ? String(body.cefr) : 'mixed';
     const topic = sanitize(body.topic, 160);
-    const scheduledAt = body.scheduledAt ? new Date(String(body.scheduledAt)) : null;
+    const durationMinutes = Math.min(240, Math.max(10, Number(body.durationMinutes) || 60));
+    const rawSched = body.scheduledAt ? new Date(String(body.scheduledAt)) : null;
+    const scheduledAt = rawSched && Number.isFinite(rawSched.getTime()) ? rawSched : null;
     const id = newId();
     const status = scheduledAt && scheduledAt.getTime() > Date.now() ? 'scheduled' : 'live';
     await query(
-      `INSERT INTO live_rooms (id, owner_id, title, room_type, cefr, topic, capacity, allow_requests, status, class_id, scheduled_at, started_at)
-       VALUES ($1,$2,$3,'class',$4,$5,30,true,$6,$7,$8,$9)`,
-      [id, session.sub, title, cefr, topic, status, cls.rows[0].id,
+      `INSERT INTO live_rooms (id, owner_id, title, room_type, cefr, topic, capacity, duration_minutes, allow_requests, status, class_id, scheduled_at, started_at)
+       VALUES ($1,$2,$3,'class',$4,$5,30,$6,true,$7,$8,$9,$10)`,
+      [id, session.sub, title, cefr, topic, durationMinutes, status, cls.rows[0].id,
        status === 'scheduled' ? scheduledAt : null, status === 'live' ? new Date().toISOString() : null]
     );
-    await query(`INSERT INTO live_room_participants (room_id, user_id, role) VALUES ($1,$2,'host')`, [id, session.sub]);
-    // In-app + push notification to every active student (§6 workflow)
+    await query(`INSERT INTO live_room_participants (room_id, user_id, role, is_moderator) VALUES ($1,$2,'host',true)`, [id, session.sub]);
     const students = await query<{ student_id: string }>(
       `SELECT student_id FROM live_class_students WHERE class_id = $1 AND status = 'active'`,
       [cls.rows[0].id]
@@ -1228,15 +1547,16 @@ export function createLiveCommunityRouter(): express.Router {
         status === 'scheduled' ? '📅 جلسة تحدث مجدولة' : '🎙️ جلسة تحدث تبدأ الآن',
         `${title} — المعلم فتح غرفة صفية. افتح «فصولي» في المجتمع الحي.`,
         { roomId: id, title, scheduled: status === 'scheduled' });
+      notifyUser(st.student_id, { type: 'live_class_session', roomId: id, title });
     }
     const room = await loadRoom(id);
     res.status(201).json({ ok: true, room: room ? publicRoom(room) : null, notified: students.rows.length });
   });
 
-  // ----- Shared vocabulary board (§7B) -----
+  // ----- Shared vocabulary board -----
   router.get('/api/live/rooms/:id/vocab', requireUserSession, async (req: RouterRequest, res) => {
     const rows = await tryQuery<Record<string, unknown>>(
-      `SELECT v.*, up.username AS creator_name FROM live_shared_vocab v
+      `SELECT v.*, coalesce(up.display_name, up.username) AS creator_name FROM live_shared_vocab v
        JOIN user_profiles up ON up.user_id = v.creator_id
        WHERE v.room_id = $1 ORDER BY v.created_at DESC LIMIT 100`,
       [req.params.id]
@@ -1280,15 +1600,31 @@ export function createLiveCommunityRouter(): express.Router {
       [room.id, session.sub, phraseKey, phrase, sanitize(body.meaning, 200), sanitize(body.article, 10), sanitize(body.plural, 40), sanitize(body.example, 300), sanitize(body.note, 200)]
     );
     const created = (ins.rowCount || 0) > 0;
-    const item = await query(`SELECT * FROM live_shared_vocab WHERE room_id = $1 AND phrase_key = $2`, [room.id, phraseKey]);
-    if (created) {
-      broadcastRoom(room.id, { type: 'vocab_new', item: item.rows[0] });
+    const rowRes = await query<Record<string, unknown>>(
+      `SELECT v.*, coalesce(up.display_name, up.username) AS creator_name
+       FROM live_shared_vocab v
+       JOIN user_profiles up ON up.user_id = v.creator_id
+       WHERE v.room_id = $1 AND v.phrase_key = $2`,
+      [room.id, phraseKey]
+    );
+    const r = rowRes.rows[0];
+    const mapped = r ? {
+      id: Number(r.id),
+      phrase: String(r.phrase),
+      meaning: String(r.meaning || ''),
+      article: String(r.article || ''),
+      plural: String(r.plural || ''),
+      example: String(r.example || ''),
+      note: String(r.note || ''),
+      creator: String(r.creator_name || ''),
+    } : null;
+    if (created && mapped) {
+      broadcastRoom(room.id, { type: 'vocab_new', item: mapped });
     }
-    res.status(created ? 201 : 200).json({ ok: true, created, item: item.rows[0] || null, duplicate: !created });
+    res.status(created ? 201 : 200).json({ ok: true, created, item: mapped, duplicate: !created });
   });
 
-  // Teacher's rooms for a class (any status) with the students who joined —
-  // the post-session feedback workflow (§6) reads from here.
+  // Teacher's rooms for a class (any status) with the students who joined
   router.get('/api/live/classes/:id/rooms', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const cls = await query(`SELECT 1 FROM live_classes WHERE id = $1 AND teacher_id = $2`, [req.params.id, session.sub]);
@@ -1298,7 +1634,7 @@ export function createLiveCommunityRouter(): express.Router {
     }
     const rooms = await query<Record<string, unknown>>(
       `SELECT r.id, r.title, r.topic, r.status, r.started_at, r.ended_at,
-              (SELECT json_agg(json_build_object('userId', p.user_id, 'name', up.display_name, 'username', up.username, 'role', p.role, 'minutes',
+              (SELECT json_agg(json_build_object('userId', p.user_id, 'name', coalesce(up.display_name, up.username), 'username', up.username, 'role', p.role, 'minutes',
                 CASE WHEN p.left_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (p.left_at - p.joined_at))/60)::int ELSE NULL END))
                FROM live_room_participants p JOIN user_profiles up ON up.user_id = p.user_id
                WHERE p.room_id = r.id AND p.user_id <> $2) AS participants
@@ -1330,7 +1666,7 @@ export function createLiveCommunityRouter(): express.Router {
     });
   });
 
-  // ----- Teacher feedback (§6, permission-protected) -----
+  // ----- Teacher feedback (6-score rubric + general comments + suggestions) -----
   router.post('/api/live/rooms/:id/feedback', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
@@ -1354,17 +1690,17 @@ export function createLiveCommunityRouter(): express.Router {
     }
     const rubric = (body.rubric && typeof body.rubric === 'object') ? body.rubric as Record<string, unknown> : {};
     const cleanRubric: Record<string, number> = {};
-    for (const k of ['confidence', 'vocabulary', 'grammar', 'interaction']) {
+    for (const k of ['confidence', 'vocabulary', 'grammar', 'pronunciation', 'fluency', 'participation', 'interaction']) {
       const v = Number(rubric[k]);
       if (v >= 1 && v <= 5) cleanRubric[k] = Math.round(v);
     }
     const duration = room.started_at ? Math.max(0, Math.round(((room.ended_at ? new Date(room.ended_at).getTime() : Date.now()) - new Date(room.started_at).getTime()) / 60000)) : null;
     await query(
-      `INSERT INTO live_teacher_feedback (room_id, student_id, teacher_id, attended, note, rubric, duration_minutes)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)
+      `INSERT INTO live_teacher_feedback (room_id, student_id, teacher_id, attended, note, suggestions, rubric, duration_minutes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
        ON CONFLICT (room_id, student_id) DO UPDATE SET
-         attended = $4, note = $5, rubric = $6::jsonb, duration_minutes = $7, created_at = now()`,
-      [room.id, studentId, session.sub, body.attended !== false, sanitize(body.note, 600), JSON.stringify(cleanRubric), duration]
+         attended = $4, note = $5, suggestions = $6, rubric = $7::jsonb, duration_minutes = $8, created_at = now()`,
+      [room.id, studentId, session.sub, body.attended !== false, sanitize(body.note, 600), sanitize(body.suggestions, 600), JSON.stringify(cleanRubric), duration]
     );
     res.json({ ok: true });
   });
@@ -1372,7 +1708,7 @@ export function createLiveCommunityRouter(): express.Router {
   router.get('/api/live/feedback/mine', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const rows = await query<Record<string, unknown>>(
-      `SELECT f.*, r.title AS room_title, r.topic AS room_topic, r.class_id, up.display_name AS teacher_name
+      `SELECT f.*, r.title AS room_title, r.topic AS room_topic, r.class_id, coalesce(up.display_name, up.username) AS teacher_name
        FROM live_teacher_feedback f
        JOIN live_rooms r ON r.id = f.room_id
        JOIN user_profiles up ON up.user_id = f.teacher_id
@@ -1384,19 +1720,20 @@ export function createLiveCommunityRouter(): express.Router {
       feedback: rows.rows.map((r) => ({
         id: Number(r.id), roomId: String(r.room_id), roomTitle: String(r.room_title || ''),
         topic: String(r.room_topic || ''), attended: r.attended === true,
-        note: String(r.note || ''), rubric: r.rubric || {},
+        note: String(r.note || ''), suggestions: String(r.suggestions || ''),
+        rubric: r.rubric || {},
         durationMinutes: r.duration_minutes, teacher: String(r.teacher_name || ''),
         createdAt: String(r.created_at),
       })),
     });
   });
 
-  // ----- Speaking activity history (§7D) -----
+  // ----- Speaking activity history (real participation metrics only) -----
   router.get('/api/live/history', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const rows = await query<Record<string, unknown>>(
       `SELECT p.role, p.joined_at, p.left_at, r.id AS room_id, r.title, r.topic, r.cefr, r.room_type, r.status,
-              up2.display_name AS host_name, c.title AS class_title
+              coalesce(up2.display_name, up2.username) AS host_name, c.title AS class_title
        FROM live_room_participants p
        JOIN live_rooms r ON r.id = p.room_id
        JOIN user_profiles up2 ON up2.user_id = r.owner_id
@@ -1408,13 +1745,21 @@ export function createLiveCommunityRouter(): express.Router {
     const feedbackCount = await tryQuery<{ c: string }>(
       `SELECT count(*)::text AS c FROM live_teacher_feedback WHERE student_id = $1`, [session.sub]
     );
+    let totalMinutes = 0;
+    const uniqueRooms = new Set<string>();
+    const topicsSet = new Set<string>();
     const items = rows.rows.map((r) => {
       const joined = new Date(String(r.joined_at)).getTime();
       const left = r.left_at ? new Date(String(r.left_at)).getTime() : null;
+      const mins = joined && left ? Math.max(0, Math.round((left - joined) / 60000)) : null;
+      if (mins !== null) totalMinutes += mins;
+      uniqueRooms.add(String(r.room_id));
+      const tp = String(r.topic || '').trim();
+      if (tp) topicsSet.add(tp);
       return {
         roomId: String(r.room_id),
         title: String(r.title),
-        topic: String(r.topic || ''),
+        topic: tp,
         cefr: String(r.cefr),
         roomType: String(r.room_type),
         status: String(r.status),
@@ -1422,12 +1767,15 @@ export function createLiveCommunityRouter(): express.Router {
         host: String(r.host_name || ''),
         classTitle: r.class_title ? String(r.class_title) : null,
         joinedAt: String(r.joined_at),
-        durationMinutes: joined && left ? Math.max(0, Math.round((left - joined) / 60000)) : null,
+        durationMinutes: mins,
       };
     });
     res.json({
       sessions: items,
       totalSessions: items.length,
+      totalMinutes,
+      roomsAttended: uniqueRooms.size,
+      topicsPracticed: [...topicsSet].slice(0, 12),
       feedbackCount: Number(feedbackCount?.rows[0]?.c) || 0,
     });
   });
