@@ -122,6 +122,7 @@ const T = {
     durLbl: 'المدة (د)',
     allowReqLbl: 'السماح بطلبات التحدث',
     retryMic: 'إعادة محاولة الميكروفون',
+    enableAudio: 'اضغط هنا لتشغيل صوت الغرفة (منع المتصفح التشغيل التلقائي)',
     min: 'دقيقة',
   },
   en: {
@@ -203,6 +204,7 @@ const T = {
     durLbl: 'Duration (min)',
     allowReqLbl: 'Allow speaking requests',
     retryMic: 'Retry microphone',
+    enableAudio: 'Tap here to enable speaker audio (browser autoplay blocked)',
     min: 'min',
   },
   de: {
@@ -284,6 +286,7 @@ const T = {
     durLbl: 'Dauer (Min.)',
     allowReqLbl: 'Sprechanfragen erlauben',
     retryMic: 'Mikrofon erneut prüfen',
+    enableAudio: 'Hier tippen, um Raum-Audio zu aktivieren',
     min: 'Min.',
   },
 } as const;
@@ -927,7 +930,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   );
 
   return (
-    <div className="relative select-none">
+    <div
+      className="relative select-none"
+      onClickCapture={() => {
+        if (ctx.audioBlocked) void ctx.enableAudioPlayback();
+      }}
+    >
       {/* Desktop 2-column vs Mobile single immersive column */}
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-4">
         {/* ======== MAIN IMMERSIVE AUDIO STAGE CARD ======== */}
@@ -1005,6 +1013,18 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               </p>
             </div>
           </div>
+
+          {/* Autoplay unblock CTA if mobile browser blocked audio */}
+          {ctx.audioBlocked ? (
+            <button
+              type="button"
+              onClick={() => void ctx.enableAudioPlayback()}
+              className="relative z-20 mx-4 mt-2 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-4 py-2 text-xs font-extrabold text-[#041B18] shadow-lg animate-pulse"
+            >
+              <Volume2 className="h-4 w-4" />
+              <span>{t.enableAudio}</span>
+            </button>
+          ) : null}
 
           {/* Host/Speakers Stage + Listeners Grid + Golden Request Mic */}
           {renderStage()}

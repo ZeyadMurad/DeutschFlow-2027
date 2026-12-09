@@ -22,6 +22,9 @@ interface Client {
   userId: string;
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
+  micMuted: boolean;
+  rtcConnectedPeers: Set<string>;
+  audioTimes: number[];
   displayName: string;
   username: string;
   lastSeen: number;
@@ -95,6 +98,7 @@ function participantsPayload(roomId: string): Array<{
   username: string;
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
+  micMuted: boolean;
   live: true;
 }> {
   const bucket = rooms.get(roomId);
@@ -105,12 +109,27 @@ function participantsPayload(roomId: string): Array<{
     username: c.username,
     role: c.role,
     isModerator: c.role === 'host' ? true : c.isModerator,
+    micMuted: c.role === 'listener' ? true : c.micMuted,
     live: true,
   }));
 }
 
+function recomputeRelayDemand(roomId: string): void {
+  const bucket = rooms.get(roomId);
+  if (!bucket) return;
+  const members = [...bucket.values()];
+  for (const speaker of members) {
+    if (speaker.role === 'listener') continue;
+    const needed = members.some(
+      (peer) => peer.userId !== speaker.userId && !peer.rtcConnectedPeers.has(speaker.userId)
+    );
+    sendTo(speaker, { type: 'relay_needed', needed });
+  }
+}
+
 function broadcastPresence(roomId: string): void {
   broadcastRoom(roomId, { type: 'presence', participants: participantsPayload(roomId) });
+  recomputeRelayDemand(roomId);
 }
 
 function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
@@ -240,10 +259,14 @@ export function updateClientRole(
   if (client) {
     client.role = role;
     client.isModerator = isModerator;
+    if (role === 'listener') {
+      client.micMuted = true;
+    }
     sendTo(client, { type: 'token_refresh', joinToken, role, isModerator });
     if (role === 'listener') {
       broadcastRoom(roomId, { type: 'mic_state', userId, muted: true });
     }
+    recomputeRelayDemand(roomId);
   }
   return joinToken;
 }
@@ -320,7 +343,20 @@ export function attachLiveSignaling(server: http.Server): void {
       if (!client) {
         if (type !== 'join') {
           sendTo(
-            { ws, roomId: '', userId: '', role: 'listener', isModerator: false, displayName: '', username: '', lastSeen: 0, chatTimes: [] },
+            {
+              ws,
+              roomId: '',
+              userId: '',
+              role: 'listener',
+              isModerator: false,
+              micMuted: true,
+              rtcConnectedPeers: new Set(),
+              audioTimes: [],
+              displayName: '',
+              username: '',
+              lastSeen: 0,
+              chatTimes: [],
+            },
             { type: 'error', message: 'انضم برمز غرفة صالح أولاً.' }
           );
           return;
@@ -382,6 +418,9 @@ export function attachLiveSignaling(server: http.Server): void {
               userId: payload.userId,
               role,
               isModerator,
+              micMuted: true,
+              rtcConnectedPeers: new Set(),
+              audioTimes: [],
               displayName,
               username,
               lastSeen: Date.now(),
@@ -457,6 +496,46 @@ export function attachLiveSignaling(server: http.Server): void {
           sendTo(target, { type: 'signal', from: client.userId, data });
           break;
         }
+        case 'rtc_peers': {
+          const ids = Array.isArray(msg.connectedIds) ? msg.connectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
+          client.rtcConnectedPeers = new Set(ids);
+          recomputeRelayDemand(client.roomId);
+          break;
+        }
+        case 'audio_pcm': {
+          // Listener publish strictly blocked on server (cannot bypass host approval via WS relay)
+          if (client.role === 'listener') {
+            sendTo(client, {
+              type: 'error',
+              code: 'LISTENER_NO_PUBLISH',
+              message: 'المستمعون لا يمكنهم إرسال الصوت قبل موافقة المضيف.',
+            });
+            break;
+          }
+          const sr = Math.min(48000, Math.max(8000, Math.round(Number(msg.sr) || 16000)));
+          const d = typeof msg.d === 'string' ? msg.d : '';
+          if (!d || d.length > 12000) break;
+          const now = Date.now();
+          client.audioTimes = client.audioTimes.filter((t) => now - t < 1000);
+          if (client.audioTimes.length >= 30) break;
+          client.audioTimes.push(now);
+          const bucket = rooms.get(client.roomId);
+          if (!bucket) break;
+          const payload = JSON.stringify({ type: 'audio_pcm', from: client.userId, sr, d });
+          for (const [peerId, peer] of bucket) {
+            if (peerId === client.userId) continue;
+            // Do not duplicate audio to peers that already have live WebRTC audio from this speaker
+            if (peer.rtcConnectedPeers.has(client.userId)) continue;
+            if (peer.ws.readyState === WebSocket.OPEN) {
+              try {
+                peer.ws.send(payload);
+              } catch {
+                // dead socket handled by sweeper
+              }
+            }
+          }
+          break;
+        }
         case 'chat': {
           const now = Date.now();
           client.chatTimes = client.chatTimes.filter((t) => now - t < CHAT_WINDOW_MS);
@@ -522,6 +601,7 @@ export function attachLiveSignaling(server: http.Server): void {
         case 'mute_self': {
           const wantUnmute = msg.muted === false;
           if (client.role === 'listener' && wantUnmute) {
+            client.micMuted = true;
             sendTo(client, {
               type: 'error',
               code: 'LISTENER_NO_PUBLISH',
@@ -530,6 +610,7 @@ export function attachLiveSignaling(server: http.Server): void {
             broadcastRoom(client.roomId, { type: 'mic_state', userId: client.userId, muted: true });
             break;
           }
+          client.micMuted = !wantUnmute;
           broadcastRoom(client.roomId, { type: 'mic_state', userId: client.userId, muted: !wantUnmute });
           break;
         }

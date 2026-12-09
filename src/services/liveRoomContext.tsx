@@ -75,6 +75,8 @@ interface LiveRoomContextValue {
   declineToast: boolean;
   peerFailToast: boolean;
   muteReqToast: string;
+  audioBlocked: boolean;
+  enableAudioPlayback: () => Promise<void>;
   vocab: SharedVocabItem[];
   dictSaved: Record<number, string>;
   lastInvitation: { invitationId: string; from: string; senderId: string } | null;
@@ -184,6 +186,7 @@ export const LiveRoomProvider: React.FC<{
   const [declineToast, setDeclineToast] = useState(false);
   const [peerFailToast, setPeerFailToast] = useState(false);
   const [muteReqToast, setMuteReqToast] = useState('');
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [vocab, setVocab] = useState<SharedVocabItem[]>([]);
   const [manualDictSaved, setManualDictSaved] = useState<Record<number, string>>({});
   const [lastInvitation, setLastInvitation] = useState<{ invitationId: string; from: string; senderId: string } | null>(null);
@@ -196,6 +199,7 @@ export const LiveRoomProvider: React.FC<{
   const rejoinAttemptsRef = useRef(0);
   const autoMicDoneRef = useRef(false);
   const myRoleRef = useRef<'host' | 'speaker' | 'listener'>('listener');
+  const audioElsMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
 
   // Pre-mark any room vocabulary words already inside the user's Smart Dictionary
   const dictSaved = useMemo(() => {
@@ -254,6 +258,13 @@ export const LiveRoomProvider: React.FC<{
         myRoleRef.current = you.role;
         setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
         setParticipants(ps);
+        setMicMutedPeers((prev) => {
+          const next = { ...prev };
+          for (const p of ps) {
+            if (typeof p.micMuted === 'boolean') next[p.userId] = p.micMuted;
+          }
+          return next;
+        });
         setQueue(q);
         if (Array.isArray(recentChat) && recentChat.length > 0) {
           setChat(recentChat);
@@ -264,8 +275,19 @@ export const LiveRoomProvider: React.FC<{
           autoMicDoneRef.current = true;
           window.setTimeout(() => {
             void sessionRef.current?.enableMic().then((r) => {
-              if (r.ok) setMicState('on');
-              else setMicState('off');
+              if (r.ok) {
+                setMicState('on');
+                setMicError('');
+              } else {
+                setMicState('error');
+                setMicError(
+                  r.reason === 'permission'
+                    ? t.noMicPerm
+                    : r.reason === 'no-device'
+                      ? t.noMicDev
+                      : t.noMicUnavail
+                );
+              }
             });
           }, 350);
         }
@@ -273,6 +295,13 @@ export const LiveRoomProvider: React.FC<{
       },
       onPresence: (ps) => {
         setParticipants(ps);
+        setMicMutedPeers((prev) => {
+          const next = { ...prev };
+          for (const p of ps) {
+            if (typeof p.micMuted === 'boolean') next[p.userId] = p.micMuted;
+          }
+          return next;
+        });
         setAudioTick((k) => k + 1);
       },
       onChat: (m) => {
@@ -300,8 +329,19 @@ export const LiveRoomProvider: React.FC<{
           window.setTimeout(() => setStageWelcome(false), 4200);
           window.setTimeout(() => {
             void sessionRef.current?.enableMic().then((r) => {
-              if (r.ok) setMicState('on');
-              else setMicState('off');
+              if (r.ok) {
+                setMicState('on');
+                setMicError('');
+              } else {
+                setMicState('error');
+                setMicError(
+                  r.reason === 'permission'
+                    ? t.noMicPerm
+                    : r.reason === 'no-device'
+                      ? t.noMicDev
+                      : t.noMicUnavail
+                );
+              }
             });
           }, 550);
         }
@@ -362,6 +402,9 @@ export const LiveRoomProvider: React.FC<{
       onPeerAudio: () => {
         setAudioTick((k) => k + 1);
       },
+      onPlaybackBlocked: (blocked) => {
+        setAudioBlocked(blocked);
+      },
       onPeerFailed: () => {
         setPeerFailToast(true);
         window.setTimeout(() => setPeerFailToast(false), 8000);
@@ -383,15 +426,34 @@ export const LiveRoomProvider: React.FC<{
     function myUserIdOf(): string {
       return sessionRef.current?.myId || '';
     }
-  }, [finishSession, scheduleRejoin]);
+  }, [finishSession, scheduleRejoin, t.noMicDev, t.noMicPerm, t.noMicUnavail]);
 
   // --- actions -------------------------------------------------------------
+
+  const enableAudioPlayback = useCallback(async () => {
+    const unlocked = await sessionRef.current?.resumePlayback();
+    let blocked = unlocked === false;
+    for (const el of audioElsMapRef.current.values()) {
+      if (el.srcObject && el.paused) {
+        try {
+          await el.play();
+        } catch {
+          blocked = true;
+        }
+      }
+    }
+    setAudioBlocked(blocked);
+    setAudioTick((k) => k + 1);
+  }, []);
 
   const joinRoom = useCallback(
     async (roomId: string): Promise<boolean> => {
       setEntering(true);
       try {
         finishSession(true);
+        const session = buildSession();
+        // Unlock playback AudioContext synchronously inside user's Join/Create click gesture!
+        void session.resumePlayback();
         const res = await joinLiveRoom(roomId);
         autoMicDoneRef.current = false;
         setActive({ room: res.room, joinedRole: res.role });
@@ -406,11 +468,11 @@ export const LiveRoomProvider: React.FC<{
         setParticipants([]);
         setMicState('off');
         setMicError('');
+        setAudioBlocked(false);
         setManualDictSaved({});
         setDeclineToast(false);
         setRoomViewOpen(true);
         void fetchRoomVocab(roomId).then((r) => setVocab(r.items)).catch(() => undefined);
-        const session = buildSession();
         sessionRef.current = session;
         session.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId });
         return true;
@@ -671,7 +733,8 @@ export const LiveRoomProvider: React.FC<{
 
   const clearLastInvitation = useCallback(() => setLastInvitation(null), []);
 
-  // Remote voices keep playing while browsing elsewhere in DeutschFlow
+  // Remote voices keep playing while browsing elsewhere in DeutschFlow.
+  // Avoid display:none (`hidden`) so mobile Safari/Chrome WebRTC audio tracks start cleanly.
   const audioEls = useMemo(() => {
     if (!active) return null;
     void audioTick;
@@ -681,16 +744,33 @@ export const LiveRoomProvider: React.FC<{
         <audio
           key={p.userId}
           ref={(el) => {
-            if (!el) return;
+            if (!el) {
+              audioElsMapRef.current.delete(p.userId);
+              return;
+            }
+            audioElsMapRef.current.set(p.userId, el);
             const stream = sessionRef.current?.getRemoteStream(p.userId);
             if (stream && el.srcObject !== stream) {
               el.srcObject = stream;
-              el.play().catch(() => undefined);
+            }
+            if (el.srcObject && el.paused) {
+              el.play()
+                .then(() => setAudioBlocked(false))
+                .catch(() => setAudioBlocked(true));
             }
           }}
           autoPlay
           playsInline
-          className="hidden"
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (el.paused) {
+              el.play()
+                .then(() => setAudioBlocked(false))
+                .catch(() => setAudioBlocked(true));
+            }
+          }}
+          aria-hidden="true"
+          style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
         />
       ));
   }, [active, audioTick, participants, myUserId]);
@@ -719,6 +799,8 @@ export const LiveRoomProvider: React.FC<{
     declineToast,
     peerFailToast,
     muteReqToast,
+    audioBlocked,
+    enableAudioPlayback,
     vocab,
     dictSaved,
     lastInvitation,
