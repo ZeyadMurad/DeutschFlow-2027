@@ -389,6 +389,26 @@ export function createSocialRouter(): express.Router {
       res.status(502).json({ error: 'تعذر إرسال الطلب.', detail: err instanceof Error ? err.message.slice(0, 140) : undefined });
     }
   });
+  // Cancel MY OWN outgoing pending friend request (§9 cancel invitation).
+  router.delete('/api/social/friends/request/:id', requireUserSession, async (req: RouterRequest, res) => {
+    if (!dbConfigured(res)) return;
+    const userId = req.userSession!.sub;
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) {
+      res.status(400).json({ error: 'معرّف الطلب غير صالح.' });
+      return;
+    }
+    try {
+      const del = await query(
+        `DELETE FROM friend_requests WHERE id = $1 AND requester_id = $2 AND status = 'pending' RETURNING id`,
+        [id, userId]
+      );
+      res.json({ ok: true, cancelled: del.rows.length > 0 });
+    } catch {
+      res.status(502).json({ error: 'تعذر إلغاء الطلب.' });
+    }
+  });
+
 
   // ---- Respond to a request (accept / reject) -------------------------------
   router.post('/api/social/friends/respond', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {

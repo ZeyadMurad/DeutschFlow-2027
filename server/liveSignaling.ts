@@ -22,12 +22,34 @@ interface Client {
   userId: string;
   role: 'host' | 'speaker' | 'listener';
   displayName: string;
+  username: string;
   lastSeen: number;
   chatTimes: number[];
 }
 
 const rooms = new Map<string, Map<string, Client>>();
 const byUser = new Map<string, Client>();
+// Owner request §5: a brief host network blip (or an app navigation) must NOT
+// destroy the room for everyone. On host socket loss the room survives this
+// grace window; a host rejoin (fresh join token) cancels the timer.
+const HOST_GRACE_MS = 60_000;
+const hostGraceTimers = new Map<string, NodeJS.Timeout>();
+
+function armHostGrace(roomId: string, reason: string): void {
+  disarmHostGrace(roomId);
+  hostGraceTimers.set(roomId, setTimeout(() => {
+    hostGraceTimers.delete(roomId);
+    void endRoom(roomId, reason).catch(() => undefined);
+  }, HOST_GRACE_MS));
+}
+
+function disarmHostGrace(roomId: string): void {
+  const t = hostGraceTimers.get(roomId);
+  if (t) {
+    clearTimeout(t);
+    hostGraceTimers.delete(roomId);
+  }
+}
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;
 const STALE_MS = 45_000;
@@ -50,12 +72,13 @@ function sendTo(client: Client, msg: Record<string, unknown>): void {
   }
 }
 
-function participantsPayload(roomId: string): Array<{ userId: string; name: string; role: string; live: true }> {
+function participantsPayload(roomId: string): Array<{ userId: string; name: string; username: string; role: string; live: true }> {
   const bucket = rooms.get(roomId);
   if (!bucket) return [];
   return [...bucket.values()].map((c) => ({
     userId: c.userId,
     name: c.displayName,
+    username: c.username,
     role: c.role,
     live: true,
   }));
@@ -82,6 +105,7 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
 }
 
 async function endRoom(roomId: string, reason: string): Promise<void> {
+  disarmHostGrace(roomId);
   try {
     await query(`UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1 AND status = 'live'`, [roomId]);
   } catch {
@@ -177,7 +201,7 @@ export function attachLiveSignaling(server: http.Server): void {
       // refused until the token check admits the socket.
       if (!client) {
         if (type !== 'join') {
-          sendTo({ ws, roomId: '', userId: '', role: 'listener', displayName: '', lastSeen: 0, chatTimes: [] }, { type: 'error', message: 'انضم برمز غرفة صالح أولاً.' });
+          sendTo({ ws, roomId: '', userId: '', role: 'listener', displayName: '', username: '', lastSeen: 0, chatTimes: [] }, { type: 'error', message: 'انضم برمز غرفة صالح أولاً.' });
           return;
         }
         const payload = verifyLiveJoinToken(String(msg.token || ''));
@@ -202,6 +226,7 @@ export function attachLiveSignaling(server: http.Server): void {
               [payload.userId]
             );
             const displayName = prof.rows[0]?.display_name || prof.rows[0]?.username || 'مستخدم';
+            const username = prof.rows[0]?.username || '';
             // One live room per user: replace any previous session honestly.
             const previous = byUser.get(payload.userId);
             if (previous) {
@@ -214,7 +239,8 @@ export function attachLiveSignaling(server: http.Server): void {
               }
               broadcastPresence(previous.roomId);
             }
-            client = { ws, roomId: payload.roomId, userId: payload.userId, role: payload.role, displayName, lastSeen: Date.now(), chatTimes: [] };
+            client = { ws, roomId: payload.roomId, userId: payload.userId, role: payload.role, displayName, username, lastSeen: Date.now(), chatTimes: [] };
+            if (client.role === 'host') disarmHostGrace(client.roomId);
             if (!rooms.has(client.roomId)) rooms.set(client.roomId, new Map());
             rooms.get(client.roomId)!.set(client.userId, client);
             byUser.set(client.userId, client);
@@ -224,8 +250,8 @@ export function attachLiveSignaling(server: http.Server): void {
               [client.roomId, client.userId]
             );
             // Full honest state on admission
-            const pending = await tryQuery<{ id: number; user_id: string; display_name: string | null; username: string }>(
-              `SELECT q.id, q.user_id, up.display_name, up.username FROM live_speaking_requests q
+            const pending = await tryQuery<{ id: number; user_id: string; display_name: string | null; username: string; note: string }>(
+              `SELECT q.id, q.user_id, up.display_name, up.username, q.note FROM live_speaking_requests q
                JOIN user_profiles up ON up.user_id = q.user_id
                WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
               [client.roomId]
@@ -236,7 +262,7 @@ export function attachLiveSignaling(server: http.Server): void {
               you: { userId: client.userId, role: client.role },
               participants: participantsPayload(client.roomId),
               queue: client.role === 'host'
-                ? (pending?.rows || []).map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username }))
+                ? (pending?.rows || []).map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: r.note || '' }))
                 : [],
             });
             broadcastPresence(client.roomId);
@@ -304,11 +330,13 @@ export function attachLiveSignaling(server: http.Server): void {
             }
             const dup = await tryQuery(`SELECT 1 FROM live_speaking_requests WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`, [client!.roomId, client!.userId]);
             if (!dup?.rows?.length) {
-              await tryQuery(`INSERT INTO live_speaking_requests (room_id, user_id) VALUES ($1,$2)`, [client!.roomId, client!.userId]);
+              // §5 State 2/3: optional short introduction travels with the request.
+              const note = safeText(msg.note, 140);
+              await tryQuery(`INSERT INTO live_speaking_requests (room_id, user_id, note) VALUES ($1,$2,$3)`, [client!.roomId, client!.userId, note]);
             }
             broadcastRoom(client!.roomId, { type: 'queue_update', by: client!.userId, name: client!.displayName }, client!.userId);
             const hostClient = [...(rooms.get(client!.roomId)?.values() || [])].find((c) => c.role === 'host');
-            if (hostClient) sendTo(hostClient, { type: 'hand_raised', userId: client!.userId, name: client!.displayName });
+            if (hostClient) sendTo(hostClient, { type: 'hand_raised', userId: client!.userId, name: client!.displayName, note: safeText(msg.note, 140) });
           })();
           break;
         }
@@ -357,8 +385,9 @@ export function attachLiveSignaling(server: http.Server): void {
       removeClient(client, { markLeft: true });
       broadcastPresence(roomId);
       if (wasHost) {
-        // The host's connection died — end the room honestly (§4: "host left")
-        void endRoom(roomId, 'host_disconnected');
+        // The host's connection dropped (network blip / brief navigation) —
+        // give the room a grace window; an explicit host leave still ends it.
+        armHostGrace(roomId, 'host_disconnected');
       }
     });
 
@@ -382,7 +411,7 @@ export function attachLiveSignaling(server: http.Server): void {
               // already dead
             }
             broadcastPresence(roomId);
-            if (wasHost) void endRoom(roomId, 'host_disconnected');
+            if (wasHost) armHostGrace(roomId, 'host_disconnected');
             void userId; // logged via presence broadcast
           }
         }

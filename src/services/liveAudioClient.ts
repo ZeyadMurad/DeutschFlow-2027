@@ -6,13 +6,18 @@
 // single WebSocket to the DeutschFlow server (same origin) and is admitted
 // ONLY with the short-lived room-bound join token the server minted.
 //
-// Glare-free mesh: the participant with the lexicographically greater userId
-// initiates the offer for each pair, so two peers never both offer at once.
-// Reconnection: the socket drops → the engine reports 'reconnecting' and the
-// screen re-joins through the REST endpoint (fresh token), rebuilding peers.
-//
-// Honest failure states (§8): permission denied, no microphone, peer ICE
-// failure and socket loss are surfaced as explicit events — never faked.
+// v2 (owner report: "الصوت غير مسموع من الطرفين"):
+// • TURN relay added — mobile carrier networks are symmetric NATs; STUN-only
+//   mesh cannot traverse them, so ICE silently failed. Public OpenRelay TURN
+//   (UDP 80 / TCP 443) is embedded with an env-overridable URL list.
+// • Perfect negotiation (polite/impolite by userId order) replaces the one-way
+//   offer rule, so listener→speaker promotions renegotiate reliably in both
+//   directions, including double-mic glare.
+// • Mic enable flips the audio transceiver to sendrecv BEFORE replaceTrack —
+//   a recvonly transceiver never transmits, even with a track attached.
+// • ICE failures restart the connection once; a dead peer is recreated on the
+//   next presence cycle.
+// • Local voice activity via AudioContext analyser (speaking ring animation).
 
 export type LiveAudioConnectionState =
   | 'idle'
@@ -25,22 +30,23 @@ export type LiveAudioConnectionState =
 export interface LivePeerInfo {
   userId: string;
   name: string;
+  username?: string;
   role: 'host' | 'speaker' | 'listener';
   live: boolean;
 }
 
 export interface LiveAudioHandlers {
-  onJoined?: (state: { you: { userId: string; role: 'host' | 'speaker' | 'listener' }; participants: LivePeerInfo[]; queue: Array<{ id: number; userId: string; name: string }> }) => void;
+  onJoined?: (state: { you: { userId: string; role: 'host' | 'speaker' | 'listener' }; participants: LivePeerInfo[]; queue: Array<{ id: number; userId: string; name: string; note?: string }> }) => void;
   onPresence?: (participants: LivePeerInfo[]) => void;
   onChat?: (msg: { from: string; name: string; text: string; at: string }) => void;
-  onQueue?: (items: Array<{ id: number; userId: string; name: string }>) => void;
+  onQueue?: (items: Array<{ id: number; userId: string; name: string; note?: string }>) => void;
   onQueueUpdate?: (info: { by: string; name: string }) => void;
   onRoleChange?: (userId: string, role: 'host' | 'speaker' | 'listener') => void;
   onMicState?: (userId: string, muted: boolean) => void;
   onMuteRequest?: (byName: string) => void;
   onRemoved?: (reason: string) => void;
   onRoomEnded?: (reason: string) => void;
-  onHandRaised?: (userId: string, name: string) => void;
+  onHandRaised?: (userId: string, name: string, note?: string) => void;
   onError?: (message: string) => void;
   onPeerAudio?: (userId: string, stream: MediaStream) => void;
   onPeerGone?: (userId: string) => void;
@@ -51,9 +57,19 @@ export interface LiveAudioHandlers {
   onLiveClassSession?: (info: { roomId: string; title: string }) => void;
 }
 
-const ICE_SERVERS: RTCIceServer[] = [
+// Public OpenRelay TURN (metered.ca free relay) — covers symmetric-NAT mobile
+// networks. Override with LIVE_TURN_URLS at build time when a private TURN
+// (coturn / Cloudflare) is configured; empty TURN list degrades to STUN only.
+const TURN_URLS_RAW: string =
+  (typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string> }).env?.VITE_TURN_URLS) ||
+  'turn:openrelay.metered.ca:80|turn:openrelay.metered.ca:80?transport=tcp|turn:openrelay.metered.ca:443|turn:openrelay.metered.ca:443?transport=tcp';
+const TURN_USER = (typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string> }).env?.VITE_TURN_USER) || 'openrelayproject';
+const TURN_CRED = (typeof import.meta !== 'undefined' && (import.meta as { env?: Record<string, string> }).env?.VITE_TURN_CRED) || 'openrelayproject';
+
+export const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: TURN_URLS_RAW.split('|').filter(Boolean), username: TURN_USER, credentialTurnPassword: undefined, credential: TURN_CRED } as RTCIceServer,
 ];
 
 function wsUrl(wsPath: string): string {
@@ -61,10 +77,18 @@ function wsUrl(wsPath: string): string {
   return `${proto}${window.location.host}${wsPath}`;
 }
 
+interface PeerCtx {
+  pc: RTCPeerConnection;
+  polite: boolean;
+  makingOffer: boolean;
+  ignoreOffer: boolean;
+  restarted: boolean;
+}
+
 export class LiveAudioSession {
   private ws: WebSocket | null = null;
   private handlers: LiveAudioHandlers = {};
-  private peers = new Map<string, RTCPeerConnection>();
+  private peers = new Map<string, PeerCtx>();
   private remoteStreams = new Map<string, MediaStream>();
   private localStream: MediaStream | null = null;
   private micEnabled = false;
@@ -74,6 +98,8 @@ export class LiveAudioSession {
   private pendingCandidates = new Map<string, RTCIceCandidateInit[]>();
   private pingTimer: number | null = null;
   private closedByUser = false;
+  private audioCtx: AudioContext | null = null;
+  private localAnalyser: AnalyserNode | null = null;
 
   constructor(handlers: LiveAudioHandlers) {
     this.handlers = handlers;
@@ -87,6 +113,11 @@ export class LiveAudioSession {
     return this.micEnabled;
   }
 
+  /** My admitted userId (known once the server answers the join). */
+  get myId(): string {
+    return this.userId;
+  }
+
   /** The (possibly not-yet-arrived) remote audio stream of one participant. */
   getRemoteStream(userId: string): MediaStream | null {
     return this.remoteStreams.get(userId) || null;
@@ -97,6 +128,18 @@ export class LiveAudioSession {
     if (this.ws.readyState === WebSocket.OPEN) return 'connected';
     if (this.closedByUser) return 'closed';
     return this.ws.readyState === WebSocket.CONNECTING ? 'connecting' : 'reconnecting';
+  }
+
+  /** Local voice level (0..1) for the speaking-ring animation. */
+  localLevel(): number {
+    if (!this.localAnalyser || !this.micEnabled) return 0;
+    const buf = new Uint8Array(this.localAnalyser.frequencyBinCount);
+    this.localAnalyser.getByteTimeDomainData(buf);
+    let peak = 0;
+    for (let i = 0; i < buf.length; i++) {
+      peak = Math.max(peak, Math.abs(buf[i] - 128));
+    }
+    return Math.min(1, peak / 64);
   }
 
   /** Open the socket and admit with the server-issued join token. */
@@ -149,6 +192,7 @@ export class LiveAudioSession {
       this.localStream.getAudioTracks().forEach((t) => {
         t.enabled = true;
       });
+      this.startAnalyser();
       await this.publishLocalTracks();
       this.wsSend({ type: 'mute_self', muted: false });
       return { ok: true };
@@ -173,8 +217,8 @@ export class LiveAudioSession {
     this.wsSend({ type: 'mute_self', muted: true });
   }
 
-  raiseHand(): void {
-    this.wsSend({ type: 'hand_raise' });
+  raiseHand(note?: string): void {
+    this.wsSend({ type: 'hand_raise', note: note || '' });
   }
 
   sendChat(text: string): void {
@@ -221,9 +265,9 @@ export class LiveAudioSession {
 
   private teardown(): void {
     this.stopPing();
-    this.peers.forEach((pc) => {
+    this.peers.forEach((ctx) => {
       try {
-        pc.close();
+        ctx.pc.close();
       } catch {
         // already closed
       }
@@ -233,6 +277,13 @@ export class LiveAudioSession {
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.localStream = null;
     this.micEnabled = false;
+    try {
+      this.audioCtx?.close();
+    } catch {
+      // already closed
+    }
+    this.audioCtx = null;
+    this.localAnalyser = null;
     if (this.ws) {
       try {
         this.ws.close();
@@ -271,6 +322,24 @@ export class LiveAudioSession {
     }
   }
 
+  private startAnalyser(): void {
+    try {
+      if (!this.localStream) return;
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      if (!this.audioCtx) this.audioCtx = new Ctx();
+      if (this.audioCtx.state === 'suspended') void this.audioCtx.resume().catch(() => undefined);
+      if (!this.localAnalyser) {
+        const src = this.audioCtx.createMediaStreamSource(this.localStream);
+        this.localAnalyser = this.audioCtx.createAnalyser();
+        this.localAnalyser.fftSize = 512;
+        src.connect(this.localAnalyser);
+      }
+    } catch {
+      // analyser is cosmetic — audio itself must not depend on it
+    }
+  }
+
   private handleMessage(raw: unknown): void {
     let msg: Record<string, unknown>;
     try {
@@ -284,7 +353,7 @@ export class LiveAudioSession {
         this.userId = you.userId;
         this.role = you.role;
         const participants = (msg.participants || []) as LivePeerInfo[];
-        const queue = (msg.queue || []) as Array<{ id: number; userId: string; name: string }>;
+        const queue = (msg.queue || []) as Array<{ id: number; userId: string; name: string; note?: string }>;
         this.setConnectionState('connected');
         this.startPing();
         this.handlers.onJoined?.({ you, participants, queue });
@@ -306,7 +375,7 @@ export class LiveAudioSession {
         break;
       }
       case 'queue': {
-        this.handlers.onQueue?.((msg.items || []) as Array<{ id: number; userId: string; name: string }>);
+        this.handlers.onQueue?.((msg.items || []) as Array<{ id: number; userId: string; name: string; note?: string }>);
         break;
       }
       case 'queue_update': {
@@ -314,7 +383,7 @@ export class LiveAudioSession {
         break;
       }
       case 'hand_raised': {
-        this.handlers.onHandRaised?.(String(msg.userId || ''), String(msg.name || ''));
+        this.handlers.onHandRaised?.(String(msg.userId || ''), String(msg.name || ''), msg.note ? String(msg.note) : undefined);
         break;
       }
       case 'role_change': {
@@ -373,7 +442,7 @@ export class LiveAudioSession {
   }
 
   // ------------------------------------------------------------------
-  // WebRTC mesh
+  // WebRTC mesh — perfect negotiation
   // ------------------------------------------------------------------
 
   private async syncPeers(participants: LivePeerInfo[]): Promise<void> {
@@ -387,14 +456,23 @@ export class LiveAudioSession {
     }
     for (const peer of others) {
       if (this.peers.has(peer.userId)) continue;
-      await this.createPeer(peer.userId);
+      this.createPeer(peer.userId);
     }
   }
 
-  private async createPeer(otherUserId: string): Promise<void> {
+  private createPeer(otherUserId: string): void {
     if (this.peers.has(otherUserId)) return;
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.peers.set(otherUserId, pc);
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceCandidatePoolSize: 4 });
+    const ctx: PeerCtx = {
+      pc,
+      // Perfect negotiation roles: the lexicographically greater userId is
+      // impolite (never rolls back); the polite side yields on offer glare.
+      polite: this.userId < otherUserId,
+      makingOffer: false,
+      ignoreOffer: false,
+      restarted: false,
+    };
+    this.peers.set(otherUserId, ctx);
     // Audio direction: publish my mic only when it is enabled; otherwise the
     // connection is receive-only (listener experience, §4).
     if (this.localStream && this.micEnabled) {
@@ -412,31 +490,56 @@ export class LiveAudioSession {
         this.wsSend({ type: 'signal', to: otherUserId, data: { kind: 'ice', candidate: event.candidate.toJSON() } });
       }
     };
+    pc.onnegotiationneeded = () => {
+      void this.negotiate(otherUserId, ctx);
+    };
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'failed') {
-        this.handlers.onPeerFailed?.(otherUserId);
+        // One automatic ICE restart; a persistent failure surfaces to the UI.
+        if (!ctx.restarted) {
+          ctx.restarted = true;
+          try {
+            pc.restartIce();
+          } catch {
+            // older engines — recreate on next presence cycle
+          }
+        } else {
+          this.handlers.onPeerFailed?.(otherUserId);
+        }
       }
-      if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'closed') {
+      if (pc.iceConnectionState === 'closed') {
         this.handlers.onPeerGone?.(otherUserId);
       }
     };
-    // Glare-free: only ONE side offers for each pair.
-    if (this.userId > otherUserId) {
-      try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        this.wsSend({ type: 'signal', to: otherUserId, data: { kind: 'offer', sdp: pc.localDescription?.sdp } });
-      } catch {
-        this.handlers.onPeerFailed?.(otherUserId);
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' && !ctx.restarted) {
+        ctx.restarted = true;
+        try {
+          pc.restartIce();
+        } catch {
+          // recreate on next cycle
+        }
       }
+    };
+  }
+
+  private async negotiate(otherUserId: string, ctx: PeerCtx): Promise<void> {
+    try {
+      ctx.makingOffer = true;
+      await ctx.pc.setLocalDescription();
+      this.wsSend({ type: 'signal', to: otherUserId, data: { kind: 'offer', sdp: ctx.pc.localDescription?.sdp } });
+    } catch {
+      this.handlers.onPeerFailed?.(otherUserId);
+    } finally {
+      ctx.makingOffer = false;
     }
   }
 
   private closePeer(userId: string): void {
-    const pc = this.peers.get(userId);
-    if (pc) {
+    const ctx = this.peers.get(userId);
+    if (ctx) {
       try {
-        pc.close();
+        ctx.pc.close();
       } catch {
         // already closed
       }
@@ -448,22 +551,24 @@ export class LiveAudioSession {
 
   private async handleSignal(from: string, data: Record<string, unknown> | null): Promise<void> {
     if (!from || !data) return;
-    let pc = this.peers.get(from);
-    if (!pc) {
+    let ctx = this.peers.get(from);
+    if (!ctx) {
       // The other side offered before presence reached us — open the peer.
-      await this.createPeer(from);
-      pc = this.peers.get(from);
-      if (!pc) return;
+      this.createPeer(from);
+      ctx = this.peers.get(from);
+      if (!ctx) return;
     }
+    const pc = ctx.pc;
     try {
       if (data.kind === 'offer' && typeof data.sdp === 'string') {
-        await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
-        if (this.localStream && this.micEnabled) {
-          this.localStream.getAudioTracks().forEach((track) => {
-            const exists = pc!.getSenders().some((s) => s.track === track);
-            if (!exists) pc!.addTrack(track, this.localStream!);
-          });
+        const offerCollision = ctx.makingOffer || pc.signalingState !== 'stable';
+        ctx.ignoreOffer = !ctx.polite && offerCollision;
+        if (ctx.ignoreOffer) return;
+        if (offerCollision && ctx.polite) {
+          // Yield: roll back my in-flight offer, then accept theirs.
+          await pc.setLocalDescription({ type: 'rollback' } as RTCLocalSessionDescriptionInit).catch(() => undefined);
         }
+        await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.wsSend({ type: 'signal', to: from, data: { kind: 'answer', sdp: pc.localDescription?.sdp } });
@@ -491,39 +596,34 @@ export class LiveAudioSession {
         }
       }
     } catch {
-      // renegotiation races resolve on the next presence/signal cycle
+      // negotiation races resolve via perfect-negotiation rules / next cycle
     }
   }
 
-  /** After the mic turns on, attach the track to every existing peer. */
+  /** After the mic turns on, flip every audio transceiver to sendrecv and
+   *  attach the track. Direction change fires onnegotiationneeded — perfect
+   *  negotiation carries the new offer to each peer (the v1 recvonly bug:
+   *  replaceTrack on a recvonly transceiver NEVER transmitted). */
   private async publishLocalTracks(): Promise<void> {
-    for (const [, pc] of this.peers) {
+    const track = this.localStream?.getAudioTracks()[0];
+    if (!track || !this.localStream) return;
+    for (const [otherUserId, ctx] of this.peers) {
       try {
-        if (this.localStream) {
-          const sender = pc.getSenders().find((s) => !s.track || s.track.kind === 'audio');
-          const track = this.localStream.getAudioTracks()[0];
-          if (sender && track) {
-            await sender.replaceTrack(track);
-          } else if (track) {
-            pc.addTrack(track, this.localStream);
-            // renegotiate this pair (I am the initiator side or the answerer)
-            if (pc.signalingState === 'stable') {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              this.wsSend({ type: 'signal', to: this.findPeerUserId(pc) || '', data: { kind: 'offer', sdp: pc.localDescription?.sdp } });
-            }
+        const pc = ctx.pc;
+        const transceiver = pc.getTransceivers().find((t) => t.sender.track === track)
+          || pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+        if (transceiver) {
+          if (transceiver.direction !== 'sendrecv' && transceiver.direction !== 'sendonly') {
+            transceiver.direction = 'sendrecv';
           }
+          await transceiver.sender.replaceTrack(track);
+        } else {
+          pc.addTrack(track, this.localStream);
         }
+        void otherUserId;
       } catch {
-        // renegotiation races resolve on the next cycle
+        // renegotiation races resolve via perfect negotiation
       }
     }
-  }
-
-  private findPeerUserId(pc: RTCPeerConnection): string | null {
-    for (const [userId, candidate] of this.peers) {
-      if (candidate === pc) return userId;
-    }
-    return null;
   }
 }

@@ -167,6 +167,13 @@ async function ensureLiveTables(): Promise<boolean> {
     await query(`CREATE INDEX IF NOT EXISTS idx_app_notif_user ON app_notifications(user_id, created_at DESC)`);
     await query(`ALTER TABLE app_notifications ENABLE ROW LEVEL SECURITY`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS reminder_30_sent boolean NOT NULL DEFAULT false`);
+    // §10 Create-a-Room cover visual (data URL, capped) — owner mockup shows a
+    // cover image on every room card.
+    await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS cover_data text`);
+    // §8 Find-a-Partner interests (comma tags, user-editable).
+    await query(`ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS interests text NOT NULL DEFAULT ''`);
+    // §5 State-3 request panel: optional short introduction from the listener.
+    await query(`ALTER TABLE live_speaking_requests ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT ''`);
     await seedTopics();
     liveTablesReady = true;
     return true;
@@ -412,6 +419,12 @@ export function createLiveCommunityRouter(): express.Router {
     const scheduledAt = body.scheduledAt ? new Date(String(body.scheduledAt)) : null;
     const description = sanitize(body.description, 300);
     const topic = sanitize(body.topic, 160);
+    // Cover visual: JPG/PNG/WEBP data URL up to ~280 KB of base64.
+    let coverData = '';
+    const rawCover = String(body.coverData || '');
+    if (rawCover.startsWith('data:image/') && rawCover.length <= 280_000) {
+      coverData = rawCover;
+    }
     let classId: number | null = null;
     if (roomType === 'class') {
       classId = Number(body.classId) || null;
@@ -428,10 +441,10 @@ export function createLiveCommunityRouter(): express.Router {
     const id = newId();
     const status = scheduledAt && scheduledAt.getTime() > Date.now() ? 'scheduled' : 'live';
     await query(
-      `INSERT INTO live_rooms (id, owner_id, title, description, room_type, cefr, topic, capacity, allow_requests, status, class_id, scheduled_at, started_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      `INSERT INTO live_rooms (id, owner_id, title, description, room_type, cefr, topic, capacity, allow_requests, status, class_id, scheduled_at, started_at, cover_data)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [id, session.sub, title, description, roomType, cefr, topic, capacity, allowRequests, status, classId,
-       status === 'scheduled' ? scheduledAt : null, status === 'live' ? new Date().toISOString() : null]
+       status === 'scheduled' ? scheduledAt : null, status === 'live' ? new Date().toISOString() : null, coverData]
     );
     await query(
       `INSERT INTO live_room_participants (room_id, user_id, role) VALUES ($1,$2,'host')`,
@@ -473,15 +486,43 @@ export function createLiveCommunityRouter(): express.Router {
       params
     );
     const rooms = rows.rows.map((r) => {
-      const room = r as unknown as RoomRow & { owner_username: string; owner_name: string | null; participant_count: string };
+      const room = r as unknown as RoomRow & { owner_username: string; owner_name: string | null; participant_count: string; cover_data?: string };
+      const hasCover = Boolean(room.cover_data && room.cover_data.length > 0);
+      delete room.cover_data; // keep the list payload light — covers load via the dedicated endpoint
       return publicRoom(room, {
         hostName: room.owner_name || room.owner_username,
         hostUsername: room.owner_username,
         participants: Number(room.participant_count) || 0,
         liveCount: getRoomLiveCount(room.id),
+        hasCover,
       });
     });
     res.json({ rooms });
+  });
+
+  // ----- rooms: cover visual bytes (kept out of list payloads) -----
+  router.get('/api/live/rooms/:id/cover', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      const row = await query<{ cover_data: string | null }>(
+        `SELECT cover_data FROM live_rooms WHERE id = $1`,
+        [sanitize(req.params.id, 40)]
+      );
+      const data = row.rows[0]?.cover_data || '';
+      const m = /^data:(image\/[a-z+]+);base64,(.+)$/.exec(data);
+      if (!m) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', m[1]);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(Buffer.from(m[2], 'base64'));
+    } catch {
+      res.status(404).end();
+    }
   });
 
   // ----- rooms: join authorization → short-lived token (§9) -----
@@ -745,17 +786,51 @@ export function createLiveCommunityRouter(): express.Router {
       );
       broadcastRoom(room.id, { type: 'role_change', userId: reqRow.rows[0].user_id, role: 'speaker' });
     }
-    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null }>(
-      `SELECT q.id, q.user_id, up.username, up.display_name FROM live_speaking_requests q
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, q.note FROM live_speaking_requests q
        JOIN user_profiles up ON up.user_id = q.user_id
        WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
       [room.id]
     );
     broadcastRoom(room.id, {
       type: 'queue',
-      items: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username })),
+      items: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || '') })),
     });
     res.json({ ok: true });
+  });
+
+  // §5 State 2/6: the requester can cancel their own pending request.
+  router.post('/api/live/rooms/:id/queue/cancel', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live') {
+      res.status(404).json({ error: 'الغرفة غير نشطة.' });
+      return;
+    }
+    const res2 = await query(
+      `UPDATE live_speaking_requests SET status = 'declined', handled_at = now()
+       WHERE room_id = $1 AND user_id = $2 AND status = 'pending' RETURNING id`,
+      [room.id, session.sub]
+    );
+    if (res2.rows.length === 0) {
+      res.json({ ok: true, cancelled: false });
+      return;
+    }
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, q.note FROM live_speaking_requests q
+       JOIN user_profiles up ON up.user_id = q.user_id
+       WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
+      [room.id]
+    );
+    broadcastRoom(room.id, {
+      type: 'queue',
+      items: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || '') })),
+    });
+    res.json({ ok: true, cancelled: true });
   });
 
   router.get('/api/live/rooms/:id/queue', requireUserSession, async (req: RouterRequest, res) => {
@@ -765,14 +840,14 @@ export function createLiveCommunityRouter(): express.Router {
       res.status(403).json({ error: 'طابور الكلام مرئي للمضيف فقط.' });
       return;
     }
-    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; created_at: string }>(
-      `SELECT q.id, q.user_id, up.username, up.display_name, q.created_at FROM live_speaking_requests q
+    const pending = await query<{ id: number; user_id: string; username: string; display_name: string | null; created_at: string; note: string }>(
+      `SELECT q.id, q.user_id, up.username, up.display_name, q.created_at, q.note FROM live_speaking_requests q
        JOIN user_profiles up ON up.user_id = q.user_id
        WHERE q.room_id = $1 AND q.status = 'pending' ORDER BY q.created_at ASC`,
       [room.id]
     );
     res.json({
-      queue: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, createdAt: r.created_at })),
+      queue: pending.rows.map((r) => ({ id: r.id, userId: r.user_id, name: r.display_name || r.username, note: String(r.note || ''), createdAt: r.created_at })),
     });
   });
 
@@ -787,7 +862,7 @@ export function createLiveCommunityRouter(): express.Router {
     const friendsFirst = sanitize(req.query.friendsFirst, 6) === '1';
     const q = sanitize(req.query.q, 40);
     const rows = await query<Record<string, unknown>>(
-      `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at,
+      `SELECT up.user_id, up.username, up.display_name, up.country, up.german_level, up.total_xp, up.streak_current, up.updated_at, up.interests,
               EXISTS (SELECT 1 FROM friendships f WHERE (f.user_id = $1 AND f.friend_id = up.user_id) OR (f.user_id = up.user_id AND f.friend_id = $1)) AS is_friend
        FROM user_profiles up
        WHERE up.user_id <> $1 AND ($2 = '' OR up.username ILIKE '%' || $2 || '%' OR up.display_name ILIKE '%' || $2 || '%')
@@ -808,6 +883,7 @@ export function createLiveCommunityRouter(): express.Router {
       // name, level…) bumps it, so every viewer's avatar URL changes and the
       // browser refetches the fresh portrait immediately (owner request).
       avatarV: Date.parse(String(r.updated_at || '')) || 0,
+      interests: String(r.interests || ''),
       // REAL presence only — users currently inside a live room (§5 honest
       // availability; nothing fabricated)
       liveNow: isUserLiveNow(String(r.user_id)),
@@ -815,6 +891,22 @@ export function createLiveCommunityRouter(): express.Router {
     if (cefr && CEFR_LEVELS.has(cefr) && cefr !== 'mixed') partners = partners.filter((p) => p.germanLevel === cefr);
     if (friendsFirst) partners = partners.filter((p) => p.isFriend);
     res.json({ partners });
+  });
+
+  // §8 interests: user-editable comma tags shown on partner cards.
+  router.post('/api/live/interests', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const interests = sanitize((req.body || {}).interests, 120);
+    try {
+      await query(`UPDATE user_profiles SET interests = $1, updated_at = now() WHERE user_id = $2`, [interests, session.sub]);
+      res.json({ ok: true, interests });
+    } catch {
+      res.status(502).json({ error: 'تعذر حفظ الاهتمامات.' });
+    }
   });
 
   router.post('/api/live/invitations', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {

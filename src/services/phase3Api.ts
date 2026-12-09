@@ -246,6 +246,10 @@ export async function sendFriendRequest(username: string): Promise<{ ok: boolean
   });
 }
 
+export async function cancelFriendRequest(requestId: number): Promise<{ ok: boolean; cancelled: boolean }> {
+  return phase3Fetch(`/api/social/friends/request/${encodeURIComponent(String(requestId))}`, { method: 'DELETE', headers: authHeaders() });
+}
+
 export async function respondFriendRequest(requestId: number, action: 'accept' | 'reject'): Promise<{ ok: boolean }> {
   return phase3Fetch('/api/social/friends/respond', {
     method: 'POST',

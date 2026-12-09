@@ -44,6 +44,7 @@ import { RadioKaraokeSection } from './components/radio/RadioKaraokeSection';
 import { RoleplaySection } from './components/roleplay/RoleplaySection';
 import { SocialSection } from './components/social/SocialSection';
 import { LiveCommunitySection } from './components/community/LiveCommunitySection';
+import { LiveRoomProvider } from './services/liveRoomContext';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -594,6 +595,11 @@ const DeutschFlowWorkspace: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1">
+        {/* Live Community room session — HOISTED to app level (owner request §5):
+            joining a room keeps its audio alive across ALL navigation; the
+            floating room bar (inside the provider) offers Return/Mic/Leave
+            while browsing anywhere else in the app. */}
+        <LiveRoomProvider lang={lang} onReturnToRoom={() => navigateTo('community')}>
         {/* 7-day inactivity policy notice (server-authoritative): the streak
             and temporary rewards were reset — permanent achievements remain. */}
         {streakResetNotice && (
@@ -957,6 +963,7 @@ const DeutschFlowWorkspace: React.FC = () => {
             onBack={() => navigateTo('home')}
           />
         )}
+        </LiveRoomProvider>
       </main>
 
       {/* Floating Smart Dictionary shortcut — elegant colorful icon, one tap away from anywhere */}

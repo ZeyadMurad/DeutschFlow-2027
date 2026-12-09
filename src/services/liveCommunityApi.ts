@@ -34,6 +34,7 @@ export interface LiveRoom {
   hostUsername?: string;
   participants?: number;
   liveCount?: number;
+  hasCover?: boolean;
   participantList?: LiveRoomParticipant[];
 }
 
@@ -57,6 +58,8 @@ export interface PartnerCandidate {
   liveNow: boolean;
   /** Profile updated_at epoch — changes whenever avatar/name/level change. */
   avatarV: number;
+  /** §8 comma tags shown on the partner card (user-editable). */
+  interests: string;
 }
 
 export interface PartnerInvitation {
@@ -167,6 +170,7 @@ export function createLiveRoom(params: {
   allowRequests?: boolean;
   classId?: number;
   scheduledAt?: string;
+  coverData?: string;
 }): Promise<{ ok: boolean; room: LiveRoom | null }> {
   return jsonFetch('/api/live/rooms', { method: 'POST', body: JSON.stringify(params) });
 }
@@ -197,7 +201,15 @@ export function removeParticipant(roomId: string, target: string): Promise<{ ok:
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/remove`, { method: 'POST', body: JSON.stringify({ target }) });
 }
 
-export function fetchSpeakingQueue(roomId: string): Promise<{ queue: Array<{ id: number; userId: string; name: string; createdAt: string }> }> {
+export function cancelSpeakingRequest(roomId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/queue/cancel`, { method: 'POST', body: JSON.stringify({}) });
+}
+
+export function saveMyInterests(interests: string): Promise<{ ok: boolean; interests: string }> {
+  return jsonFetch('/api/live/interests', { method: 'POST', body: JSON.stringify({ interests }) });
+}
+
+export function fetchSpeakingQueue(roomId: string): Promise<{ queue: Array<{ id: number; userId: string; name: string; note?: string; createdAt: string }> }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/queue`);
 }
 

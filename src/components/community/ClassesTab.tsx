@@ -7,6 +7,7 @@
 // This is NOT an LMS — a lightweight speaking-practice extension (§6).
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, BadgeCheck, Mic } from 'lucide-react';
 import { GraduationCap, Loader2, Plus, RefreshCw, UserPlus, Users, X } from 'lucide-react';
 import {
   addClassStudent,
@@ -23,10 +24,13 @@ import {
   type TeacherFeedbackEntry,
   type SpeakingHistoryEntry,
 } from '../../services/liveCommunityApi';
+import { useLiveRoom } from '../../services/liveRoomContext';
 import type { UILanguage } from '../../types/media';
 
 const T = {
   ar: {
+    back: 'عودة',
+    liveSession: 'انضم للفصل الحي',
     title: 'فصولي التعليمية', subtitle: 'كمعلم: أنشئ فصلاً، أضف طلابك، وافتح غرف تحدث صفية',
     createClass: 'أنشئ فصلاً',
     feedbackBtn: 'التغذية الراجعة بعد الجلسة', noStudents: 'لم ينضم طلاب لهذه الغرفة.',
@@ -43,6 +47,8 @@ const T = {
     err: 'حدث خطأ — أعد المحاولة.',
   },
   en: {
+    back: 'Back',
+    liveSession: 'Join Classroom',
     title: 'My Classes', subtitle: 'As a teacher: create a class, add students, open class speaking rooms',
     createClass: 'Create a class',
     feedbackBtn: 'Post-session feedback', noStudents: 'No students joined this room.',
@@ -59,6 +65,8 @@ const T = {
     err: 'Something went wrong — retry.',
   },
   de: {
+    back: 'Zurück',
+    liveSession: 'Klassenzimmer beitreten',
     title: 'Meine Klassen', subtitle: 'Als Lehrkraft: Klasse erstellen, Schüler hinzufügen, Klassen-Sprechräume öffnen',
     createClass: 'Klasse erstellen',
     feedbackBtn: 'Rückmeldung nach der Sitzung', noStudents: 'Keine Schüler sind diesem Raum beigetreten.',
@@ -78,10 +86,11 @@ const T = {
 
 export const ClassesTab: React.FC<{
   lang: UILanguage;
-  onEnterRoom: (roomId: string) => void;
+  onBack: () => void;
   refreshKey?: number;
-}> = ({ lang, onEnterRoom, refreshKey = 0 }) => {
+}> = ({ lang, onBack, refreshKey = 0 }) => {
   const t = T[lang];
+  const ctx = useLiveRoom();
   const [teaching, setTeaching] = useState<TeacherClass[]>([]);
   const [attending, setAttending] = useState<TeacherClass[]>([]);
   const [feedback, setFeedback] = useState<TeacherFeedbackEntry[]>([]);
@@ -182,7 +191,7 @@ export const ClassesTab: React.FC<{
         scheduledAt: form.scheduledAt || undefined,
       });
       if (res.room && res.room.status === 'live') {
-        onEnterRoom(res.room.id);
+        void ctx.joinRoom(res.room.id);
       } else {
         setSessionForm((prev) => ({ ...prev, [classId]: { ...form, open: false } }));
         void load();
@@ -195,9 +204,14 @@ export const ClassesTab: React.FC<{
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.title}</h2>
-          <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.subtitle}</p>
+        <div className="flex items-center gap-2.5">
+          <button type="button" onClick={onBack} className="w-9 h-9 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 flex items-center justify-center" aria-label={t.back || 'back'}>
+            <ArrowRight className="w-4 h-4 rtl:-scale-x-100 text-[#0D4A42] dark:text-[#3EF2DF]" />
+          </button>
+          <div>
+            <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.title}</h2>
+            <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.subtitle}</p>
+          </div>
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={() => void load()} className="w-9 h-9 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 flex items-center justify-center" aria-label="refresh">
@@ -240,7 +254,10 @@ export const ClassesTab: React.FC<{
                       <div className="flex items-center gap-2 min-w-0">
                         <GraduationCap className="w-5 h-5 text-[#C8962E] shrink-0" />
                         <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-[#093D38] dark:text-white truncate">{c.title}</h3>
+                          <h3 className="text-sm font-bold text-[#093D38] dark:text-white truncate">
+                            {c.title}
+                            <BadgeCheck className="inline w-4 h-4 ms-1 text-[#C8962E]" />
+                          </h3>
                           <p className="text-[11px] text-[#52615D] dark:text-[#A9C9C3]">{t.students}: {Number(c.student_count) || 0}</p>
                         </div>
                       </div>
@@ -249,6 +266,12 @@ export const ClassesTab: React.FC<{
                         {t.newSession}
                       </button>
                     </div>
+                    {(classRooms[c.id] || []).some((r) => r.status === 'live') ? (
+                      <button type="button" onClick={() => { const live = (classRooms[c.id] || []).find((r) => r.status === 'live'); if (live) void ctx.joinRoom(live.id); }}
+                        className="mt-3 w-full rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] py-2.5 text-sm font-extrabold flex items-center justify-center gap-2">
+                        <Mic className="w-4 h-4" /> {t.liveSession || 'Join Classroom'}
+                      </button>
+                    ) : null}
                     {sf.open ? (
                       <div className="mt-3 space-y-2 border-t border-[#0D4A42]/10 dark:border-[#3EF2DF]/15 pt-3">
                         <input value={sf.title} onChange={(e) => setSessionForm((prev) => ({ ...prev, [c.id]: { ...sf, title: e.target.value } }))} placeholder={t.sessionTitle} maxLength={80}

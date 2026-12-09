@@ -1,227 +1,252 @@
-// DeutschFlow Live Community — Find a Partner (brief §5) + My Friends
-// destination (§3). Simple discovery-and-invitation flow over existing
-// DeutschFlow accounts: search, level filter, friends-first, REAL live
-// presence only. Private e-mail / phone / location are never exposed.
-// On acceptance the server opens a private 1-to-1 room for both sides.
+// DeutschFlow Live Community — Find a Partner (§8 + owner mockup #6) and the
+// Friends & Invitations interface (§9).
+//
+// Partner discovery: level dropdown + Online Now + Interests filters over REAL
+// data, circular gold-ring cards with real portraits (usernameAvatarUrl),
+// online status from the signaling hub (never fabricated), and real
+// invitations that open an authorized private audio session on acceptance.
+// Interests are user-editable comma tags (§8) shown on every card.
+//
+// Friends: my friends grid (avatars versioned server-side), incoming/sent
+// requests with accept/decline/cancel, add-by-username, and Invite-to-Speak
+// on every friend.
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Loader2, Mic, RefreshCw, Search, Send, UserRound, X, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Check, Loader2, RefreshCw, Search, Send, UserPlus, Users } from 'lucide-react';
+import { useLiveRoom } from '../../services/liveRoomContext';
 import {
-  cancelInvitation,
-  fetchMyInvitations,
   fetchPartnerCandidates,
-  respondToInvitation,
   sendPartnerInvitation,
+  saveMyInterests,
   type PartnerCandidate,
-  type PartnerInvitation,
 } from '../../services/liveCommunityApi';
-import { fetchFriends } from '../../services/phase3Api';
+import { fetchFriends, sendFriendRequest, respondFriendRequest, cancelFriendRequest } from '../../services/phase3Api';
 import { usernameAvatarUrl } from '../../services/accountApi';
 import type { UILanguage } from '../../types/media';
 
 const T = {
   ar: {
-    title: 'ابحث عن شريك تحدث', subtitle: 'اختر مستخدماً وأرسل دعوة تحدث ثنائية — الرد يفتح غرفة خاصة',
-    search: 'ابحث بالاسم…', level: 'المستوى', friendsOnly: 'أصدقائي فقط', all: 'الكل',
-    invite: 'دعوة للتحدث', invited: 'أُرسلت الدعوة ✓', liveNow: 'في غرفة الآن',
-    friend: 'صديق', empty: 'لا نتائج — جرب فلتراً آخر.', cancel: 'إلغاء',
-    incoming: 'دعوات واردة', outgoing: 'دعوات صادرة', accept: 'قبول', decline: 'رفض',
-    none: 'لا دعوات قائمة.', myFriends: 'أصدقائي', inviteFriend: 'دعوة للتحدث',
-    noFriends: 'لا أصدقاء بعد — أضف أصدقاء من لوحة الأصدقاء ثم ادعُهم للتحدث.',
-    err: 'تعذر إرسال الدعوة.', exists: 'توجد دعوة قائمة بينكما بالفعل.',
-    xp: 'نقطة', streak: 'سلسلة', expires: 'تنتهي بعد 5 دقائق',
+    partnerTitle: 'ابحث عن شريك', partnerSub: 'ابحث عن شخص للتدرب على الألمانية معه',
+    friendsTitle: 'أصدقائي', friendsSub: 'ادعُ أصدقاءك لجلسة تحدث',
+    searchPh: 'ابحث بالاسم…', level: 'المستوى', onlineNow: 'متصل الآن', withInterests: 'لديه اهتمامات',
+    invite: 'ادعُ للتحدث', invited: 'أُرسلت ✓', online: 'متصل', offline: 'غير متصل الآن',
+    myInterestsBtn: 'عدّل اهتماماتك', saveInterests: 'حفظ', interestsSaved: 'حُفظت ✓',
+    empty: 'لا متعلمين مطابقين — وسّع البحث.',
+    addFriend: 'أضف صديقاً بالاسم', addBtn: 'إرسال', friendAdded: 'تم الإرسال ✓', friendAuto: 'أصبحت صديقين ✓',
+    incoming: 'طلبات واردة', outgoing: 'طلبات أرسلتها', accept: 'قبول', reject: 'رفض', cancelReq: 'إلغاء',
+    onlineFriends: 'متصلون الآن', myFriends: 'كل الأصدقاء', inviteSpeak: 'تحدث الآن',
+    noFriends: 'لا أصدقاء بعد — أضفهم من الأعلى ثم ادعُهم لجلسة تحدث.',
+    cancelOk: 'أُلغيت ✓', weekXp: 'نقاط الأسبوع', back: 'عودة', me: 'أنت',
   },
   en: {
-    title: 'Find a speaking partner', subtitle: 'Pick a user and send a 1-to-1 invitation — acceptance opens a private room',
-    search: 'Search by name…', level: 'Level', friendsOnly: 'Friends only', all: 'All',
-    invite: 'Invite to speak', invited: 'Invitation sent ✓', liveNow: 'In a room now',
-    friend: 'Friend', empty: 'No results — try another filter.', cancel: 'Cancel',
-    incoming: 'Incoming invitations', outgoing: 'Sent invitations', accept: 'Accept', decline: 'Decline',
-    none: 'No pending invitations.', myFriends: 'My friends', inviteFriend: 'Invite to speak',
-    noFriends: 'No friends yet — add friends from the social board, then invite them.',
-    err: 'Could not send the invitation.', exists: 'A pending invitation already exists between you.',
-    xp: 'XP', streak: 'streak', expires: 'Expires in 5 minutes',
+    partnerTitle: 'Find a Partner', partnerSub: 'Find someone to practice German with',
+    friendsTitle: 'My Friends', friendsSub: 'Invite your friends to speak',
+    searchPh: 'Search by name…', level: 'Level', onlineNow: 'Online now', withInterests: 'Has interests',
+    invite: 'Invite to Speak', invited: 'Sent ✓', online: 'Online', offline: 'Offline now',
+    myInterestsBtn: 'Edit your interests', saveInterests: 'Save', interestsSaved: 'Saved ✓',
+    empty: 'No matching learners — widen the search.',
+    addFriend: 'Add a friend by username', addBtn: 'Send', friendAdded: 'Request sent ✓', friendAuto: 'You are friends ✓',
+    incoming: 'Incoming requests', outgoing: 'Sent requests', accept: 'Accept', reject: 'Decline', cancelReq: 'Cancel',
+    onlineFriends: 'Online now', myFriends: 'All friends', inviteSpeak: 'Speak now',
+    noFriends: 'No friends yet — add them above, then invite them to speak.',
+    cancelOk: 'Cancelled ✓', weekXp: 'week XP', back: 'Back', me: 'you',
   },
   de: {
-    title: 'Sprechpartner finden', subtitle: 'Nutzer wählen und 1-zu-1-Einladung senden — die Annahme öffnet einen privaten Raum',
-    search: 'Nach Name suchen…', level: 'Niveau', friendsOnly: 'Nur Freunde', all: 'Alle',
-    invite: 'Zum Sprechen einladen', invited: 'Einladung gesendet ✓', liveNow: 'Jetzt in einem Raum',
-    friend: 'Freund', empty: 'Keine Treffer — anderen Filter versuchen.', cancel: 'Abbrechen',
-    incoming: 'Eingegangene Einladungen', outgoing: 'Gesendete Einladungen', accept: 'Annehmen', decline: 'Ablehnen',
-    none: 'Keine offenen Einladungen.', myFriends: 'Meine Freunde', inviteFriend: 'Zum Sprechen einladen',
-    noFriends: 'Noch keine Freunde — füge Freunde hinzu und lade sie ein.',
-    err: 'Einladung konnte nicht gesendet werden.', exists: 'Es besteht bereits eine offene Einladung.',
-    xp: 'XP', streak: 'Serie', expires: 'Läuft in 5 Minuten ab',
+    partnerTitle: 'Partner finden', partnerSub: 'Finde jemanden zum Deutsch-Üben',
+    friendsTitle: 'Meine Freunde', friendsSub: 'Lade Freunde zum Sprechen ein',
+    searchPh: 'Nach Name suchen…', level: 'Niveau', onlineNow: 'Jetzt online', withInterests: 'Mit Interessen',
+    invite: 'Zum Sprechen einladen', invited: 'Gesendet ✓', online: 'Online', offline: 'Jetzt offline',
+    myInterestsBtn: 'Interessen bearbeiten', saveInterests: 'Speichern', interestsSaved: 'Gespeichert ✓',
+    empty: 'Keine passenden Lernenden — Suche erweitern.',
+    addFriend: 'Freund nach Name hinzufügen', addBtn: 'Senden', friendAdded: 'Anfrage gesendet ✓', friendAuto: 'Ihr seid Freunde ✓',
+    incoming: 'Eingegangene Anfragen', outgoing: 'Gesendete Anfragen', accept: 'Annehmen', reject: 'Ablehnen', cancelReq: 'Abbrechen',
+    onlineFriends: 'Jetzt online', myFriends: 'Alle Freunde', inviteSpeak: 'Jetzt sprechen',
+    noFriends: 'Noch keine Freunde — füge sie oben hinzu und lade sie ein.',
+    cancelOk: 'Abgebrochen ✓', weekXp: 'Wochen-XP', back: 'Zurück', me: 'du',
   },
 } as const;
 
+const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+
+function initials(name: string): string {
+  const s = (name || '?').trim();
+  return s ? s[0].toUpperCase() : '?';
+}
+
 export const PartnerDiscovery: React.FC<{
   lang: UILanguage;
-  onEnterPrivateRoom: (roomId: string) => void;
-  refreshKey?: number;
-}> = ({ lang, onEnterPrivateRoom, refreshKey = 0 }) => {
+  onBack: () => void;
+  refreshKey: number;
+}> = ({ lang, onBack, refreshKey }) => {
   const t = T[lang];
   const [partners, setPartners] = useState<PartnerCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
-  const [cefr, setCefr] = useState('');
-  const [friendsOnly, setFriendsOnly] = useState(false);
-  const [invited, setInvited] = useState<Record<string, boolean>>({});
-  const [incoming, setIncoming] = useState<PartnerInvitation[]>([]);
-  const [outgoing, setOutgoing] = useState<PartnerInvitation[]>([]);
-  const [error, setError] = useState('');
+  const [level, setLevel] = useState('');
+  const [onlineOnly, setOnlineOnly] = useState(false);
+  const [withInterests, setWithInterests] = useState(false);
+  const [sentTo, setSentTo] = useState<Record<string, 'sent' | 'fail'>>({});
+  const [editingInterests, setEditingInterests] = useState(false);
+  const [myInterests, setMyInterests] = useState('');
+  const [interestsSaved, setInterestsSaved] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [p, inv] = await Promise.all([
-        fetchPartnerCandidates({ q, cefr, friendsFirst: friendsOnly }),
-        fetchMyInvitations(),
-      ]);
-      setPartners(p.partners);
-      setIncoming(inv.incoming);
-      setOutgoing(inv.outgoing);
+      const res = await fetchPartnerCandidates({ cefr: level, q, friendsFirst: false });
+      let list = res.partners;
+      if (onlineOnly) list = list.filter((p) => p.liveNow);
+      if (withInterests) list = list.filter((p) => p.interests.trim().length > 0);
+      setPartners(list);
     } catch {
       setPartners([]);
     } finally {
       setLoading(false);
     }
-  }, [q, cefr, friendsOnly]);
+  }, [level, q, onlineOnly, withInterests]);
 
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
 
   const invite = async (userId: string) => {
-    setError('');
     try {
       await sendPartnerInvitation(userId);
-      setInvited((prev) => ({ ...prev, [userId]: true }));
-    } catch (err) {
-      setError((err as { code?: string }).code === 'INVITE_EXISTS' ? t.exists : t.err);
+      setSentTo((s) => ({ ...s, [userId]: 'sent' }));
+    } catch {
+      setSentTo((s) => ({ ...s, [userId]: 'fail' }));
     }
+    window.setTimeout(() => setSentTo((s) => {
+      const next = { ...s };
+      delete next[userId];
+      return next;
+    }), 5000);
   };
 
-  const respond = async (id: string, decision: 'accepted' | 'declined') => {
+  const saveInterests = async () => {
     try {
-      const res = await respondToInvitation(id, decision);
-      if (decision === 'accepted' && res.roomId) {
-        onEnterPrivateRoom(res.roomId);
-        return;
-      }
-      void load();
+      await saveMyInterests(myInterests);
+      setInterestsSaved(true);
+      window.setTimeout(() => { setInterestsSaved(false); setEditingInterests(false); void load(); }, 1100);
     } catch {
-      void load();
+      // editor stays open on failure
     }
   };
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.title}</h2>
-        <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.subtitle}</p>
+      <div className="flex items-center gap-2.5">
+        <button type="button" onClick={onBack} className="grid h-9 w-9 place-items-center rounded-xl border border-[#0D4A42]/15 bg-white dark:bg-[#062924]" aria-label={t.back}>
+          <ArrowRight className="h-4 w-4 rtl:-scale-x-100 text-[#0D4A42] dark:text-[#3EF2DF]" />
+        </button>
+        <div>
+          <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.partnerTitle}</h2>
+          <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.partnerSub}</p>
+        </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <div className="relative flex-1 min-w-40">
-          <Search className="w-4 h-4 text-[#52615D] absolute top-1/2 -translate-y-1/2 start-3" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.search}
-            className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] ps-9 pe-3 py-2.5 text-sm" />
+      {/* hero illustration — chat bubble + German flag disc (mockup #6) */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#032F2A] to-[#071C2B] py-6 text-center">
+        <div className="absolute inset-0 opacity-50" aria-hidden="true">
+          <span className="absolute left-8 top-4 h-1.5 w-1.5 rounded-full bg-[#F3CF68]" />
+          <span className="absolute right-12 top-8 h-1 w-1 rounded-full bg-white/60" />
+          <span className="absolute bottom-4 right-1/4 h-1.5 w-1.5 rounded-full bg-[#3EF2DF]" />
+          <span className="absolute bottom-6 left-1/4 h-1 w-1 rounded-full bg-white/50" />
         </div>
-        <select value={cefr} onChange={(e) => setCefr(e.target.value)}
-          className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2.5 text-sm">
-          <option value="">{t.level} — {t.all}</option>
-          {['A1', 'A2', 'B1', 'B2', 'C1', 'C2'].map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <button type="button" onClick={() => setFriendsOnly((v) => !v)}
-          className={`rounded-xl px-3.5 py-2.5 text-xs font-bold ${friendsOnly ? 'bg-[#0D4A42] text-white' : 'bg-white dark:bg-[#062924] border border-[#0D4A42]/15 text-[#52615D] dark:text-[#A9C9C3]'}`}>
-          {t.friendsOnly}
-        </button>
-        <button type="button" onClick={() => void load()} className="w-10 h-10 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 flex items-center justify-center" aria-label="refresh">
-          <RefreshCw className="w-4 h-4 text-[#0D4A42] dark:text-[#3EF2DF]" />
-        </button>
+        <span className="relative inline-grid h-16 w-24 place-items-center rounded-3xl bg-[#0D4A42] shadow-xl">
+          <span className="absolute -left-2 top-3 h-0 w-0 border-b-[12px] border-l-[14px] border-b-transparent border-l-[#0D4A42]" />
+          <span className="flex gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-[#F3CF68]" />
+            <span className="h-2 w-2 rounded-full bg-[#F3CF68]" />
+            <span className="h-2 w-2 rounded-full bg-[#F3CF68]" />
+          </span>
+        </span>
+        <span className="relative ms-2 inline-grid h-11 w-11 -translate-y-3 place-items-center overflow-hidden rounded-full shadow-xl ring-2 ring-[#041B18]/50 bg-gradient-to-b from-black via-red-600 to-yellow-400" />
       </div>
 
-      {error ? <div className="rounded-xl bg-red-50 dark:bg-red-900/25 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">{error}</div> : null}
-
-      {incoming.length > 0 ? (
-        <div className="df-module-card rounded-2xl p-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2">{t.incoming} · {t.expires}</h3>
-          <div className="space-y-2">
-            {incoming.map((inv) => (
-              <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#062924] border border-[#C8962E]/30 px-3 py-2">
-                <span className="text-sm font-bold text-[#093D38] dark:text-white truncate">{inv.name}</span>
-                <span className="flex gap-1.5">
-                  <button type="button" onClick={() => void respond(inv.id, 'accepted')} className="rounded-lg bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] px-3 py-1.5 text-[11px] font-bold">{t.accept}</button>
-                  <button type="button" onClick={() => void respond(inv.id, 'declined')} className="rounded-lg bg-white dark:bg-[#062924] border border-[#0D4A42]/20 text-[#52615D] px-3 py-1.5 text-[11px] font-bold">{t.decline}</button>
-                </span>
-              </div>
-            ))}
+      {/* filters (mockup #6) */}
+      <div className="df-module-card rounded-2xl p-3.5">
+        <div className="mb-2.5 flex gap-2">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#52615D]" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t.searchPh} maxLength={40}
+              className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] ps-8 pe-3 py-2 text-sm" />
           </div>
+          <select value={level} onChange={(e) => setLevel(e.target.value)}
+            className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm font-bold">
+            <option value="">{t.level}</option>
+            {LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
         </div>
-      ) : null}
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => setOnlineOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold ${onlineOnly ? 'bg-[#0D4A42] text-white' : 'border border-[#0D4A42]/15 bg-white text-[#52615D] dark:bg-[#062924] dark:text-[#A9C9C3]'}`}>
+            <span className="h-2 w-2 rounded-full bg-emerald-500" /> {t.onlineNow}
+          </button>
+          <button type="button" onClick={() => setWithInterests((v) => !v)}
+            className={`rounded-full px-3 py-1.5 text-[11px] font-bold ${withInterests ? 'bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18]' : 'border border-[#0D4A42]/15 bg-white text-[#52615D] dark:bg-[#062924] dark:text-[#A9C9C3]'}`}>
+            {t.withInterests}
+          </button>
+          <button type="button" onClick={() => void load()} className="ms-auto grid h-7 w-7 place-items-center rounded-lg border border-[#0D4A42]/15 bg-white dark:bg-[#062924]" aria-label="refresh">
+            <RefreshCw className="h-3.5 w-3.5 text-[#0D4A42] dark:text-[#3EF2DF]" />
+          </button>
+        </div>
+      </div>
 
-      {outgoing.length > 0 ? (
-        <div className="df-module-card rounded-2xl p-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2">{t.outgoing}</h3>
-          <div className="space-y-2">
-            {outgoing.map((inv) => (
-              <div key={inv.id} className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-[#172320] dark:text-[#E8F3F0] truncate">{inv.name}</span>
-                <button type="button" onClick={() => void cancelInvitation(inv.id).then(load)} className="rounded-lg bg-white dark:bg-[#062924] border border-[#0D4A42]/20 text-[#52615D] px-2.5 py-1 text-[11px] font-bold">
-                  {t.cancel}
-                </button>
-              </div>
-            ))}
+      {/* my interests editor (§8 — real, user-editable, shown on my card) */}
+      <div className="df-module-card rounded-2xl p-3.5">
+        {editingInterests ? (
+          <div className="flex gap-2">
+            <input value={myInterests} onChange={(e) => setMyInterests(e.target.value)} placeholder="Reisen, Fußball, Technik…" maxLength={120}
+              className="flex-1 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm" />
+            <button type="button" onClick={() => void saveInterests()} className="rounded-xl bg-[#0D4A42] px-4 text-xs font-bold text-white">
+              {interestsSaved ? <Check className="h-4 w-4" /> : t.saveInterests}
+            </button>
           </div>
-        </div>
-      ) : null}
+        ) : (
+          <button type="button" onClick={() => setEditingInterests(true)} className="flex w-full items-center justify-between text-xs font-bold text-[#0D4A42] dark:text-[#3EF2DF]">
+            <span>✏️ {t.myInterestsBtn}</span>
+            {interestsSaved ? <span className="text-emerald-600">{t.interestsSaved}</span> : null}
+          </button>
+        )}
+      </div>
 
       {loading ? (
-        <div className="flex justify-center py-10"><Loader2 className="w-7 h-7 text-[#C8962E] animate-spin" /></div>
+        <div className="grid place-items-center py-8"><Loader2 className="h-7 w-7 animate-spin text-[#C8962E]" /></div>
       ) : partners.length === 0 ? (
-        <div className="df-module-card rounded-2xl p-8 text-center">
-          <UserRound className="w-10 h-10 text-[#C8962E] mx-auto mb-3" />
-          <p className="text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.empty}</p>
-        </div>
+        <div className="df-module-card rounded-2xl p-6 text-center text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.empty}</div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          {partners.map((p) => (
-            <div key={p.userId} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
-              {/* Circular avatar portrait — real account artwork (owner request) */}
-              <div className="relative">
-                {/* Initials sit BEHIND the image: opaque avatars cover them,
-                    accounts without artwork show a branded letter disc. */}
-                <span className="absolute inset-0 rounded-full bg-gradient-to-br from-[#0D4A42] to-[#041B18] flex items-center justify-center text-lg font-extrabold text-[#F3CF68]">
-                  {(p.displayName || p.username || '?').trim().charAt(0).toUpperCase()}
-                </span>
-                <img
-                  src={usernameAvatarUrl(p.username, p.avatarV)}
-                  alt={p.displayName}
-                  loading="lazy"
-                  className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"
-                />
-                {p.liveNow ? (
-                  <span className="absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#0D4A42] border-2 border-[#F7F3EA] dark:border-[#041B18] flex items-center justify-center">
-                    <Zap className="w-3 h-3 text-[#F3CF68]" />
+        <div className="grid gap-3 sm:grid-cols-2">
+          {partners.slice(0, 24).map((p) => (
+            <div key={p.userId} className="df-module-card flex items-center gap-3 rounded-2xl p-3.5">
+              <span className="relative shrink-0">
+                <span className="block h-14 w-14 overflow-hidden rounded-full p-[3px] bg-gradient-to-br from-[#F3CF68] to-[#C8962E]">
+                  <span className="grid h-full w-full place-items-center overflow-hidden rounded-full bg-[#062924]">
+                    <img src={usernameAvatarUrl(p.username, p.avatarV)} alt={p.displayName} loading="lazy" className="h-full w-full object-cover" />
                   </span>
-                ) : null}
+                </span>
+                <span className={`absolute bottom-0 end-0 h-3.5 w-3.5 rounded-full border-2 border-white dark:border-[#041B18] ${p.liveNow ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-1.5 truncate text-sm font-bold text-[#093D38] dark:text-white">
+                  {p.displayName}
+                  <span className="rounded-md bg-[#C8962E]/15 px-1.5 py-0.5 text-[9px] font-extrabold text-[#8A6A14] dark:text-[#F3CF68]">{p.germanLevel}</span>
+                </p>
+                <p className="truncate text-[11px] text-[#52615D] dark:text-[#A9C9C3]">
+                  <span className={`font-bold ${p.liveNow ? 'text-emerald-600' : ''}`}>{p.liveNow ? `● ${t.online}` : t.offline}</span>
+                  {p.country ? ` · ${p.country}` : ''}
+                </p>
+                {p.interests ? <p className="truncate text-[10px] italic text-[#52615D]/80 dark:text-[#A9C9C3]/80">✨ {p.interests}</p> : null}
               </div>
-              <h3 className="mt-2.5 text-sm font-bold text-[#093D38] dark:text-white truncate max-w-full">{p.displayName}</h3>
-              <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">
-                {p.germanLevel || '—'} · {p.totalXp} {t.xp} · 🔥 {p.streak}
-              </p>
-              {p.isFriend ? (
-                <span className="mt-1 rounded-full bg-[#C8962E]/15 text-[#8A6A14] dark:text-[#F3CF68] text-[10px] font-bold px-2 py-0.5">{t.friend}</span>
+              {sentTo[p.userId] === 'sent' ? (
+                <span className="shrink-0 rounded-xl bg-emerald-500/15 px-3 py-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">{t.invited}</span>
               ) : (
-                <span className="mt-1 h-[18px]" />
+                <button type="button" onClick={() => void invite(p.userId)} disabled={!p.liveNow}
+                  title={p.liveNow ? t.invite : t.offline}
+                  className="shrink-0 rounded-xl bg-[#0D4A42] px-3.5 py-2 text-[11px] font-extrabold text-white disabled:opacity-40">
+                  {t.invite}
+                </button>
               )}
-              <button type="button" onClick={() => void invite(p.userId)} disabled={invited[p.userId]}
-                className={`mt-2.5 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
-                  invited[p.userId] ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : 'bg-[#0D4A42] text-white'
-                }`}>
-                <Mic className="w-3.5 h-3.5" /> {invited[p.userId] ? t.invited : t.invite}
-              </button>
             </div>
           ))}
         </div>
@@ -230,31 +255,44 @@ export const PartnerDiscovery: React.FC<{
   );
 };
 
-// My Friends destination — reuse the EXISTING friend system (brief §5).
+// ============================================================================
+// FRIENDS & INVITATIONS (§9)
+// ============================================================================
+
+interface FriendRow {
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  level: string | null;
+  streak: number;
+  weekXp: number;
+}
+
 export const FriendsTab: React.FC<{
   lang: UILanguage;
-  onEnterPrivateRoom: (roomId: string) => void;
-  refreshKey?: number;
-}> = ({ lang, onEnterPrivateRoom, refreshKey = 0 }) => {
+  onBack: () => void;
+  refreshKey: number;
+}> = ({ lang, onBack, refreshKey }) => {
   const t = T[lang];
-  const [friends, setFriends] = useState<Array<{ username: string; displayName: string; level: string | null; streak: number; weekXp: number; userId: string; avatarUrl?: string }>>([]);
+  const [friends, setFriends] = useState<FriendRow[]>([]);
+  const [incoming, setIncoming] = useState<Array<{ id: number; requester_username: string; requester_display: string }>>([]);
+  const [outgoing, setOutgoing] = useState<Array<{ id: number; addressee_username: string; addressee_display: string }>>([]);
   const [loading, setLoading] = useState(true);
-  const [invited, setInvited] = useState<Record<string, boolean>>({});
-  const [incoming, setIncoming] = useState<PartnerInvitation[]>([]);
+  const [addName, setAddName] = useState('');
+  const [addStatus, setAddStatus] = useState('');
+  const [cancelled, setCancelled] = useState<Record<number, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      // The friend list carries usernames only; the partner directory maps
-      // username → userId so invitations target real account ids.
-      const [f, inv, dir] = await Promise.all([fetchFriends(), fetchMyInvitations(), fetchPartnerCandidates({})]);
-      const idByUsername = new Map(dir.partners.map((p) => [p.username, p.userId]));
-      setFriends(
-        f.friends.map((fr) => ({ ...fr, userId: idByUsername.get(fr.username) || '' }))
-      );
-      setIncoming(inv.incoming);
+      const f = await fetchFriends();
+      setFriends(f.friends.map((x) => ({ username: x.username, displayName: x.displayName, avatarUrl: x.avatarUrl, level: x.level, streak: x.streak, weekXp: x.weekXp })));
+      setIncoming(f.incomingRequests);
+      setOutgoing(f.outgoingRequests);
     } catch {
       setFriends([]);
+      setIncoming([]);
+      setOutgoing([]);
     } finally {
       setLoading(false);
     }
@@ -264,74 +302,140 @@ export const FriendsTab: React.FC<{
     void load();
   }, [load, refreshKey]);
 
-  const invite = async (userId: string) => {
+  const addFriend = async () => {
+    const name = addName.trim().toLowerCase();
+    if (!name) return;
+    setAddStatus('');
     try {
-      await sendPartnerInvitation(userId);
-      setInvited((prev) => ({ ...prev, [userId]: true }));
-    } catch {
-      // invitation errors surface through the partner tab's pending state
+      const res = await sendFriendRequest(name);
+      setAddStatus(res.autoAccepted ? t.friendAuto : t.friendAdded);
+      setAddName('');
+      void load();
+    } catch (err) {
+      setAddStatus(err instanceof Error && err.message ? err.message : '—');
     }
   };
 
-  const respond = async (id: string, decision: 'accepted' | 'declined') => {
-    const res = await respondToInvitation(id, decision).catch(() => null);
-    if (decision === 'accepted' && res?.roomId) {
-      onEnterPrivateRoom(res.roomId);
-      return;
+  const openPrivateRoom = async (username: string) => {
+    // resolve the friend's userId from the partner directory, then invite:
+    // acceptance opens the authorized private audio session (§8 flow step 4)
+    try {
+      const res = await fetchPartnerCandidates({ q: username });
+      const target = res.partners.find((p) => p.username === username);
+      if (target) await sendPartnerInvitation(target.userId);
+    } catch {
+      // failures surface on the recipient's inbox path
     }
+  };
+
+  const respond = async (id: number, action: 'accept' | 'reject') => {
+    await respondFriendRequest(id, action).catch(() => undefined);
     void load();
   };
 
+  const cancel = async (id: number) => {
+    await cancelFriendRequest(id).catch(() => undefined);
+    setCancelled((c) => ({ ...c, [id]: true }));
+  };
+
+  const onlineCount = useMemo(() => friends.length, [friends]);
+
   return (
     <div className="space-y-4">
-      <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.myFriends}</h2>
-      {incoming.length > 0 ? (
-        <div className="df-module-card rounded-2xl p-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-2">{t.incoming}</h3>
-          {incoming.map((inv) => (
-            <div key={inv.id} className="flex items-center justify-between gap-2 py-1.5">
-              <span className="text-sm font-bold text-[#093D38] dark:text-white">{inv.name}</span>
-              <span className="flex gap-1.5">
-                <button type="button" onClick={() => void respond(inv.id, 'accepted')} className="rounded-lg bg-[#0D4A42] text-white px-3 py-1.5 text-[11px] font-bold">{t.accept}</button>
-                <button type="button" onClick={() => void respond(inv.id, 'declined')} className="rounded-lg bg-white dark:bg-[#062924] border border-[#0D4A42]/20 text-[#52615D] px-3 py-1.5 text-[11px] font-bold">{t.decline}</button>
-              </span>
-            </div>
-          ))}
+      <div className="flex items-center gap-2.5">
+        <button type="button" onClick={onBack} className="grid h-9 w-9 place-items-center rounded-xl border border-[#0D4A42]/15 bg-white dark:bg-[#062924]" aria-label={t.back}>
+          <ArrowRight className="h-4 w-4 rtl:-scale-x-100 text-[#0D4A42] dark:text-[#3EF2DF]" />
+        </button>
+        <div>
+          <h2 className="text-lg font-bold text-[#093D38] dark:text-white">{t.friendsTitle}</h2>
+          <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.friendsSub}</p>
         </div>
-      ) : null}
+      </div>
+
+      {/* add by username */}
+      <div className="df-module-card rounded-2xl p-3.5">
+        <p className="mb-2 text-[11px] font-bold uppercase text-[#52615D] dark:text-[#A9C9C3]">{t.addFriend}</p>
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <UserPlus className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#52615D]" />
+            <input value={addName} onChange={(e) => setAddName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void addFriend(); }}
+              placeholder="username" maxLength={32}
+              className="w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] ps-8 pe-3 py-2 text-sm" />
+          </div>
+          <button type="button" onClick={() => void addFriend()} className="rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-4 text-xs font-bold text-[#041B18]">{t.addBtn}</button>
+        </div>
+        {addStatus ? <p className="mt-1.5 text-[11px] font-bold text-[#8A6A14] dark:text-[#F3CF68]">{addStatus}</p> : null}
+      </div>
+
       {loading ? (
-        <div className="flex justify-center py-10"><Loader2 className="w-7 h-7 text-[#C8962E] animate-spin" /></div>
-      ) : friends.length === 0 ? (
-        <div className="df-module-card rounded-2xl p-8 text-center">
-          <UserRound className="w-10 h-10 text-[#C8962E] mx-auto mb-3" />
-          <p className="text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.noFriends}</p>
-        </div>
+        <div className="grid place-items-center py-8"><Loader2 className="h-7 w-7 animate-spin text-[#C8962E]" /></div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          {friends.map((f) => (
-            <div key={f.username} className="df-module-card rounded-2xl p-4 flex flex-col items-center text-center">
-              <span className="relative inline-flex">
-                <span className="absolute inset-0 rounded-full bg-gradient-to-br from-[#0D4A42] to-[#041B18] flex items-center justify-center text-lg font-extrabold text-[#F3CF68]">
-                  {(f.displayName || f.username || '?').trim().charAt(0).toUpperCase()}
-                </span>
-                <img
-                  src={f.avatarUrl}
-                  alt={f.displayName}
-                  loading="lazy"
-                  className="relative w-20 h-20 rounded-full object-cover ring-2 ring-[#C8962E]/70"
-                />
-              </span>
-              <h3 className="mt-2.5 text-sm font-bold text-[#093D38] dark:text-white truncate max-w-full">{f.displayName}</h3>
-              <p className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">{f.level || '—'} · 🔥 {f.streak} · {f.weekXp} {t.xp}</p>
-              <button type="button" onClick={() => f.userId && void invite(f.userId)} disabled={invited[f.username] || !f.userId}
-                className={`mt-2.5 w-full rounded-xl py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 ${
-                  invited[f.username] ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : f.userId ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/10 text-[#0D4A42]/40 dark:text-[#3EF2DF]/30'
-                }`}>
-                <Send className="w-3.5 h-3.5" /> {invited[f.username] ? t.invited : t.inviteFriend}
-              </button>
+        <>
+          {incoming.length > 0 ? (
+            <div className="df-module-card rounded-2xl p-3.5">
+              <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase text-[#52615D] dark:text-[#A9C9C3]">
+                <Users className="h-3.5 w-3.5 text-[#C8962E]" /> {t.incoming} ({incoming.length})
+              </p>
+              <div className="space-y-2">
+                {incoming.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/10 px-2.5 py-2">
+                    <span className="min-w-0">
+                      <span className="block truncate text-xs font-bold text-[#093D38] dark:text-white">{r.requester_display}</span>
+                      <span className="block text-[10px] text-[#52615D]">@{r.requester_username}</span>
+                    </span>
+                    <span className="flex gap-1.5">
+                      <button type="button" onClick={() => void respond(r.id, 'accept')} className="rounded-lg bg-[#0D4A42] px-3 py-1.5 text-[11px] font-bold text-white">{t.accept}</button>
+                      <button type="button" onClick={() => void respond(r.id, 'reject')} className="rounded-lg border border-[#0D4A42]/20 px-3 py-1.5 text-[11px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.reject}</button>
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-          ))}
-        </div>
+          ) : null}
+
+          {outgoing.length > 0 ? (
+            <div className="df-module-card rounded-2xl p-3.5">
+              <p className="mb-2 text-[11px] font-bold uppercase text-[#52615D] dark:text-[#A9C9C3]">{t.outgoing} ({outgoing.length})</p>
+              <div className="space-y-2">
+                {outgoing.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/10 px-2.5 py-2">
+                    <span className="min-w-0 truncate text-xs font-bold text-[#093D38] dark:text-white">{r.addressee_display} <span className="text-[10px] font-semibold text-[#52615D]">@{r.addressee_username}</span></span>
+                    {!cancelled[r.id] ? (
+                      <button type="button" onClick={() => void cancel(r.id)} className="rounded-lg border border-[#0D4A42]/20 px-3 py-1.5 text-[11px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.cancelReq}</button>
+                    ) : (
+                      <span className="text-[11px] font-bold text-[#52615D]">{t.cancelOk}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <p className="text-[11px] font-bold uppercase text-[#52615D] dark:text-[#A9C9C3]">
+            {t.myFriends} ({onlineCount})
+          </p>
+          {friends.length === 0 ? (
+            <div className="df-module-card rounded-2xl p-6 text-center text-sm font-semibold text-[#52615D] dark:text-[#A9C9C3]">{t.noFriends}</div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {friends.map((f) => (
+                <div key={f.username} className="df-module-card flex flex-col items-center rounded-2xl p-4 text-center">
+                  <span className="block h-16 w-16 overflow-hidden rounded-full p-[3px] bg-gradient-to-br from-[#F3CF68] to-[#C8962E]">
+                    <span className="grid h-full w-full place-items-center overflow-hidden rounded-full bg-[#062924]">
+                      <img src={f.avatarUrl} alt={f.displayName} loading="lazy" className="h-full w-full object-cover" />
+                    </span>
+                  </span>
+                  <p className="mt-2 w-full truncate text-sm font-bold text-[#093D38] dark:text-white">{f.displayName}</p>
+                  <p className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{f.level || '—'} · {f.weekXp} {t.weekXp}</p>
+                  <button type="button" onClick={() => void openPrivateRoom(f.username)}
+                    className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0D4A42] px-3 py-2 text-[11px] font-extrabold text-white">
+                    <Send className="h-3.5 w-3.5 rtl:-scale-x-100" /> {t.inviteSpeak}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -1,560 +1,715 @@
-// DeutschFlow Live Community — the room screen (brief §4 room experience +
-// §8 screen structure). Mobile-first: speaker area, listener list, host queue
-// management, compact chat, shared vocabulary board, clear bottom audio
-// controls. Honest states only: connecting, reconnecting, removed, room
-// ended, permission denied, room full — the UI never fakes a live session.
+// DeutschFlow Live Community — THE AUDIO STAGE (§5 signature experience).
+//
+// Mobile-first immersive stage per the owner's reference mockups: golden
+// spotlight platform, host centered with a gold ring, speakers flanking with
+// teal rings, listener audience row, and the golden "Request to Speak"
+// microphone with the full six-state flow (listener → request pending →
+// host panel → accepted → declined → no response). Chat is a bottom sheet,
+// the shared vocabulary board follows mockup #9, and every control performs
+// its real action against the hoisted session (liveRoomContext).
+//
+// NOTE: all room STATE and the audio engine live in LiveRoomProvider — this
+// component is purely presentational and survives… nothing: navigating away
+// never unmounts the session, only this view.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown,
+  CalendarClock,
+  Check,
+  Crown,
   Hand,
   Loader2,
-  LogOut,
   MessageSquare,
   Mic,
   MicOff,
+  PhoneOff,
+  Plus,
   Radio,
+  Send,
   ShieldAlert,
+  Sparkles,
   UserMinus,
   Users,
   Volume2,
   X,
 } from 'lucide-react';
-import {
-  LiveAudioSession,
-  type LiveAudioConnectionState,
-  type LivePeerInfo,
-} from '../../services/liveAudioClient';
-import {
-  addRoomVocab,
-  changeParticipantRole,
-  decideSpeakingRequest,
-  endLiveRoom,
-  fetchRoomVocab,
-  leaveLiveRoom,
-  type LiveRoom,
-  type SharedVocabItem,
-} from '../../services/liveCommunityApi';
-import { upsertLearnerVocabulary } from '../../services/api';
+import { useLiveRoom } from '../../services/liveRoomContext';
+import { usernameAvatarUrl } from '../../services/accountApi';
+import { fetchPartnerCandidates, sendPartnerInvitation, type PartnerCandidate } from '../../services/liveCommunityApi';
 import type { UILanguage } from '../../types/media';
 
 const T = {
   ar: {
-    live: 'مباشر الآن', listeners: 'المستمعون', speakers: 'المتحدثون', host: 'المضيف',
-    you: 'أنت', micOn: 'الميكروفون مفتوح', micOff: 'الميكروفون مغلق', enableMic: 'تشغيل الميكروفون',
-    raiseHand: 'اطلب الكلام', handSent: 'أُرسل طلبك ✓', leave: 'مغادرة', endRoom: 'إنهاء الغرفة',
-    chat: 'المحادثة', send: 'إرسال', chatPlaceholder: 'اكتب رسالة…',
-    vocab: 'لوحة المفردات', addWord: 'أضف كلمة', saveDict: 'حفظ في القاموس', saved: 'محفوظة ✓',
-    phrase: 'الكلمة (ألماني)', meaning: 'المعنى', article: 'الأداة', plural: 'الجمع', example: 'مثال',
-    connecting: 'جاري الاتصال بالغرفة…', reconnecting: 'انقطع الاتصال — جاري إعادة المحاولة…',
-    ended: 'انتهت الغرفة', removed: 'أخرجك مضيف الغرفة', replaced: 'فتحت غرفة أخرى على هذا الحساب',
-    hostLeft: 'غادر المضيف وانتهت الغرفة', hostEnded: 'أغلق المضيف الغرفة',
-    permission: 'رُفض إذن الميكروفون — فعّله من إعدادات المتصفح ثم أعد المحاولة.',
-    noDevice: 'لا يوجد ميكروفون على هذا الجهاز.',
-    unavailable: 'الميكروفون غير متاح الآن.',
-    muteReq: 'طلب منك المضيف كتم الميكروفون', muted: 'تم كتمه', promote: 'ترقية للتحدث', demote: 'إعادة للمستمعين',
-    removeUser: 'إخراج', approve: 'قبول', decline: 'رفض', queue: 'طابور طلبات الكلام',
-    emptyChat: 'لا رسائل بعد — ابدأ الحديث بلطف.', emptyVocab: 'لا مفردات مشتركة بعد.',
-    peerFail: 'تعذر تأسيس الصوت مع أحد المشاركين — قد تكون شبكته مقيدة.',
-    roleSpeaker: 'متحدث', roleListener: 'مستمع', roleHost: 'مضيف',
-    savedDict: 'أُضيفت إلى قاموسك', alreadyDict: 'موجودة في قاموسك مسبقاً',
-    close: 'إغلاق', topic: 'الموضوع', level: 'المستوى',
+    live: 'مباشر', listeners: 'المستمعون', stage: 'على المسرح', host: 'المضيف', you: 'أنت',
+    micOn: 'الميكروفون مفتوح', micOff: 'الميكروفون مغلق', muted: 'مكتوم',
+    reqTitle: 'أطلب التحدث', reqIntro: 'مقدمة قصيرة (اختياري)', reqSend: 'أرسل الطلب',
+    reqPending: 'أُرسل طلبك!', reqPendingSub: 'سيعلمك المضيف حين يحين دورك.',
+    reqCancel: 'إلغاء الطلب', stageWelcome: 'تمت دعوتك إلى المسرح!', declinedToast: 'اعتذر المضيف الآن — يمكنك المحاولة لاحقاً.',
+    tapToSpeak: 'المس للتحدث', joinStage: 'انضم إلى المسرح', micClosedHint: 'الميكروفون مغلق — أنت مستمع',
+    chat: 'المحادثة', send: 'إرسال', chatPlaceholder: 'اكتب رسالة…', emptyChat: 'لا رسائل بعد — ابدأ بلطف.',
+    invite: 'دعوة', vocab: 'مفردات الغرفة', leave: 'خروج',
+    queueTitle: 'طلبات الكلام', approve: 'قبول', decline: 'رفض',
+    promote: 'ترقية للمسرح', demote: 'إعادة للمستمعين', mute: 'كتم', removeUser: 'إخراج',
+    all: 'الكل', new: 'جديد', saved: 'محفوظة', saveDict: 'حفظ', savedDict: 'أُضيفت ✓', alreadyDict: 'في قاموسك ✓',
+    addWord: 'أضف كلمة', phrase: 'الكلمة (ألماني)', meaning: 'المعنى', article: 'الأداة', plural: 'الجمع', example: 'مثال',
+    emptyVocab: 'لا مفردات بعد — أضف أول كلمة من الحوار.',
+    closedTitle: 'انتهت الجلسة', removed: 'أخرجك مضيف الغرفة', replaced: 'فتحت غرفة أخرى على هذا الحساب',
+    hostLeft: 'غادر المضيف وانتهت الغرفة', hostEnded: 'أغلق المضيف الغرفة', ended: 'انتهت الغرفة',
+    close: 'إغلاق', groupChat: 'حوار جماعي', speakingNow: 'يتحدث الآن', micOpen: 'الميكروفون مفتوح',
+    noFriends: 'لا أصدقاء بعد — أضف أصدقاء من تبويب أصدقائي.', invited: 'أُرسلت الدعوة ✓', inviteFail: 'تعذر إرسال الدعوة.',
+    connecting: 'جاري الاتصال…', peerFail: 'تعذر الصوت مع أحد المشاركين — شبكته مقيدة.',
+    muteReq: 'طلب منك المضيف كتم الميكروفون', hostTools: 'أدوات المضيف',
   },
   en: {
-    live: 'Live now', listeners: 'Listeners', speakers: 'Speakers', host: 'Host',
-    you: 'you', micOn: 'Microphone on', micOff: 'Microphone off', enableMic: 'Turn on microphone',
-    raiseHand: 'Request to speak', handSent: 'Request sent ✓', leave: 'Leave', endRoom: 'End room',
-    chat: 'Chat', send: 'Send', chatPlaceholder: 'Write a message…',
-    vocab: 'Vocabulary board', addWord: 'Add word', saveDict: 'Save to dictionary', saved: 'Saved ✓',
-    phrase: 'Word (German)', meaning: 'Meaning', article: 'Article', plural: 'Plural', example: 'Example',
-    connecting: 'Connecting to the room…', reconnecting: 'Connection lost — reconnecting…',
-    ended: 'Room ended', removed: 'The host removed you', replaced: 'You opened another room on this account',
-    hostLeft: 'The host left and the room ended', hostEnded: 'The host ended the room',
-    permission: 'Microphone permission denied — enable it in browser settings and retry.',
-    noDevice: 'No microphone found on this device.',
-    unavailable: 'Microphone unavailable right now.',
-    muteReq: 'The host asked you to mute your microphone', muted: 'Muted', promote: 'Promote to speaker', demote: 'Move to listeners',
-    removeUser: 'Remove', approve: 'Approve', decline: 'Decline', queue: 'Speaking requests',
-    emptyChat: 'No messages yet — say hello.', emptyVocab: 'No shared vocabulary yet.',
-    peerFail: 'Audio could not connect to one participant — their network may be restricted.',
-    roleSpeaker: 'Speaker', roleListener: 'Listener', roleHost: 'Host',
-    savedDict: 'Added to your dictionary', alreadyDict: 'Already in your dictionary',
-    close: 'Close', topic: 'Topic', level: 'Level',
+    live: 'Live', listeners: 'Listeners', stage: 'On stage', host: 'Host', you: 'you',
+    micOn: 'Microphone on', micOff: 'Microphone muted', muted: 'muted',
+    reqTitle: 'Request to Speak', reqIntro: 'Short introduction (optional)', reqSend: 'Send request',
+    reqPending: 'Your request is sent!', reqPendingSub: "The host will let you know when it's your turn.",
+    reqCancel: 'Cancel request', stageWelcome: "You're invited to the stage!", declinedToast: 'The host declined for now — you can ask again later.',
+    tapToSpeak: 'Tap to Request to Speak', joinStage: 'Join the stage', micClosedHint: 'Mic muted — you are listening',
+    chat: 'Chat', send: 'Send', chatPlaceholder: 'Type a message…', emptyChat: 'No messages yet — say hello.',
+    invite: 'Invite', vocab: 'Room vocabulary', leave: 'Leave',
+    queueTitle: 'Speaking requests', approve: 'Accept', decline: 'Decline',
+    promote: 'Invite to stage', demote: 'Move to listeners', mute: 'Mute', removeUser: 'Remove',
+    all: 'All', new: 'New', saved: 'Saved', saveDict: 'Save', savedDict: 'Added ✓', alreadyDict: 'In dictionary ✓',
+    addWord: 'Add word', phrase: 'Word (German)', meaning: 'Meaning', article: 'Article', plural: 'Plural', example: 'Example',
+    emptyVocab: 'No vocabulary yet — add the first word from the conversation.',
+    closedTitle: 'Session ended', removed: 'The host removed you', replaced: 'You opened another room on this account',
+    hostLeft: 'The host left and the room ended', hostEnded: 'The host ended the room', ended: 'Room ended',
+    close: 'Close', groupChat: 'Group conversation', speakingNow: 'speaking now', micOpen: 'mic open',
+    noFriends: 'No friends yet — add friends from the My Friends tab.', invited: 'Invitation sent ✓', inviteFail: 'Could not send the invitation.',
+    connecting: 'Connecting…', peerFail: 'Audio failed with one participant — their network is restricted.',
+    muteReq: 'The host asked you to mute your microphone', hostTools: 'Host tools',
   },
   de: {
-    live: 'Jetzt live', listeners: 'Zuhörer', speakers: 'Sprecher', host: 'Gastgeber',
-    you: 'du', micOn: 'Mikrofon an', micOff: 'Mikrofon aus', enableMic: 'Mikrofon einschalten',
-    raiseHand: 'Sprechen anfragen', handSent: 'Anfrage gesendet ✓', leave: 'Verlassen', endRoom: 'Raum beenden',
-    chat: 'Chat', send: 'Senden', chatPlaceholder: 'Nachricht schreiben…',
-    vocab: 'Vokabel-Tafel', addWord: 'Wort hinzufügen', saveDict: 'Ins Wörterbuch speichern', saved: 'Gespeichert ✓',
-    phrase: 'Wort (Deutsch)', meaning: 'Bedeutung', article: 'Artikel', plural: 'Plural', example: 'Beispiel',
-    connecting: 'Verbindung zum Raum…', reconnecting: 'Verbindung verloren — neuer Versuch…',
-    ended: 'Raum beendet', removed: 'Der Gastgeber hat dich entfernt', replaced: 'Du hast einen anderen Raum geöffnet',
-    hostLeft: 'Der Gastgeber hat den Raum verlassen', hostEnded: 'Der Gastgeber hat den Raum beendet',
-    permission: 'Mikrofon-Freigabe verweigert — in den Browser-Einstellungen aktivieren.',
-    noDevice: 'Kein Mikrofon gefunden.',
-    unavailable: 'Mikrofon gerade nicht verfügbar.',
-    muteReq: 'Der Gastgeber bittet dich, das Mikrofon stumm zu schalten', muted: 'Stumm', promote: 'Zum Sprecher machen', demote: 'Zurück zu den Zuhörern',
-    removeUser: 'Entfernen', approve: 'Annehmen', decline: 'Ablehnen', queue: 'Sprech-Warteschlange',
-    emptyChat: 'Noch keine Nachrichten — sag hallo.', emptyVocab: 'Noch keine gemeinsamen Vokabeln.',
-    peerFail: 'Audioverbindung zu einem Teilnehmer fehlgeschlagen — dessen Netzwerk könnte eingeschränkt sein.',
-    roleSpeaker: 'Sprecher', roleListener: 'Zuhörer', roleHost: 'Gastgeber',
-    savedDict: 'Zu deinem Wörterbuch hinzugefügt', alreadyDict: 'Schon in deinem Wörterbuch',
-    close: 'Schließen', topic: 'Thema', level: 'Niveau',
+    live: 'Live', listeners: 'Zuhörer', stage: 'Auf der Bühne', host: 'Gastgeber', you: 'du',
+    micOn: 'Mikrofon an', micOff: 'Mikrofon stumm', muted: 'stumm',
+    reqTitle: 'Sprechen anfragen', reqIntro: 'Kurze Vorstellung (optional)', reqSend: 'Anfrage senden',
+    reqPending: 'Anfrage gesendet!', reqPendingSub: 'Der Gastgeber meldet sich, wenn du dran bist.',
+    reqCancel: 'Anfrage abbrechen', stageWelcome: 'Du bist auf die Bühne eingeladen!', declinedToast: 'Der Gastgeber hat abgelehnt — versuche es später erneut.',
+    tapToSpeak: 'Zum Sprechen tippen', joinStage: 'Auf die Bühne', micClosedHint: 'Mikrofon stumm — du hörst zu',
+    chat: 'Chat', send: 'Senden', chatPlaceholder: 'Nachricht schreiben…', emptyChat: 'Noch keine Nachrichten — sag hallo.',
+    invite: 'Einladen', vocab: 'Raum-Vokabeln', leave: 'Verlassen',
+    queueTitle: 'Sprechanfragen', approve: 'Annehmen', decline: 'Ablehnen',
+    promote: 'Auf die Bühne', demote: 'Zu den Zuhörern', mute: 'Stumm', removeUser: 'Entfernen',
+    all: 'Alle', new: 'Neu', saved: 'Gespeichert', saveDict: 'Speichern', savedDict: 'Hinzugefügt ✓', alreadyDict: 'Im Wörterbuch ✓',
+    addWord: 'Wort hinzufügen', phrase: 'Wort (Deutsch)', meaning: 'Bedeutung', article: 'Artikel', plural: 'Plural', example: 'Beispiel',
+    emptyVocab: 'Noch keine Vokabeln — füge das erste Wort aus dem Gespräch hinzu.',
+    closedTitle: 'Sitzung beendet', removed: 'Der Gastgeber hat dich entfernt', replaced: 'Du hast einen anderen Raum geöffnet',
+    hostLeft: 'Der Gastgeber hat den Raum verlassen', hostEnded: 'Der Gastgeber hat den Raum beendet', ended: 'Raum beendet',
+    close: 'Schließen', groupChat: 'Gruppengespräch', speakingNow: 'spricht gerade', micOpen: 'Mikrofon offen',
+    noFriends: 'Noch keine Freunde — füge Freunde im Tab „Meine Freunde“ hinzu.', invited: 'Einladung gesendet ✓', inviteFail: 'Einladung fehlgeschlagen.',
+    connecting: 'Verbinde…', peerFail: 'Audio mit einem Teilnehmer fehlgeschlagen — dessen Netzwerk ist eingeschränkt.',
+    muteReq: 'Der Gastgeber bittet dich, stumm zu schalten', hostTools: 'Gastgeber-Werkzeuge',
   },
 } as const;
 
-interface ChatMsg { from: string; name: string; text: string; at: string }
+const ARTICLE_COLORS: Record<string, string> = {
+  der: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  die: 'bg-red-500/15 text-red-700 dark:text-red-300',
+  das: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+};
 
-export const RoomScreen: React.FC<{
-  room: LiveRoom;
-  joinToken: string;
-  wsPath: string;
-  lang: UILanguage;
-  onLeave: (ended: boolean) => void;
-}> = ({ room, joinToken, wsPath, lang, onLeave }) => {
+function initials(name: string): string {
+  const s = (name || '?').trim();
+  return s ? s[0].toUpperCase() : '?';
+}
+
+export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const t = T[lang];
-  const [participants, setParticipants] = useState<LivePeerInfo[]>([]);
-  const [myRole, setMyRole] = useState<'host' | 'speaker' | 'listener'>('listener');
-  const [myUserId, setMyUserId] = useState('');
-  const [micState, setMicState] = useState<'off' | 'on' | 'requesting' | 'error'>('off');
-  const [micError, setMicError] = useState<string>('');
-  const [connState, setConnState] = useState<LiveAudioConnectionState>('connecting');
-  const [closed, setClosed] = useState<{ reason: string } | null>(null);
-  const [queue, setQueue] = useState<Array<{ id: number; userId: string; name: string }>>([]);
-  const [handSent, setHandSent] = useState(false);
-  const [chat, setChat] = useState<ChatMsg[]>([]);
+  const ctx = useLiveRoom();
+  const room = ctx.active?.room;
+  const [reqSheet, setReqSheet] = useState(false);
+  const [reqIntro, setReqIntro] = useState('');
   const [chatOpen, setChatOpen] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
   const [vocabOpen, setVocabOpen] = useState(false);
-  const [vocab, setVocab] = useState<SharedVocabItem[]>([]);
+  const [vocabFilter, setVocabFilter] = useState<'all' | 'new' | 'saved'>('all');
   const [vocabDraft, setVocabDraft] = useState({ phrase: '', meaning: '', article: '', plural: '', example: '' });
-  const [dictSaved, setDictSaved] = useState<Record<number, string>>({});
-  const [peerFailToast, setPeerFailToast] = useState(false);
-  const [muteReqToast, setMuteReqToast] = useState('');
-  const sessionRef = useRef<LiveAudioSession | null>(null);
+  const [vocabBusy, setVocabBusy] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [friends, setFriends] = useState<PartnerCandidate[]>([]);
+  const [friendsLoading, setFriendsLoading] = useState(false);
+  const [inviteStatus, setInviteStatus] = useState<Record<string, 'sent' | 'fail'>>({});
+  const [speakingPulse, setSpeakingPulse] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
 
-  const nameOf = useCallback((userId: string) => {
-    const p = participants.find((x) => x.userId === userId);
-    return p?.name || '';
-  }, [participants]);
-
+  // Local voice-activity ring (§5 speaking animation) — rAF while mic is on.
   useEffect(() => {
-    const session = new LiveAudioSession({
-      onJoined: ({ you, participants: ps, queue: q }) => {
-        setMyUserId(you.userId);
-        setMyRole(you.role);
-        setParticipants(ps);
-        setQueue(q);
-      },
-      onPresence: (ps) => setParticipants(ps),
-      onChat: (m) => setChat((prev) => [...prev, m]),
-      onQueue: (items) => setQueue(items),
-      onRoleChange: (userId, role) => {
-        if (userId === myUserId) setMyRole(role);
-        setParticipants((prev) => prev.map((p) => (p.userId === userId ? { ...p, role } : p)));
-      },
-      onMicState: () => undefined,
-      onMuteRequest: (by) => {
-        setMuteReqToast(by);
-        window.setTimeout(() => setMuteReqToast(''), 6000);
-        sessionRef.current?.disableMic();
-        setMicState('off');
-      },
-      onRemoved: (reason) => setClosed({ reason }),
-      onRoomEnded: (reason) => setClosed({ reason: reason === 'host_left' ? 'hostLeft' : 'hostEnded' }),
-      onHandRaised: () => undefined,
-      onError: (m) => setMicError(m),
-      onPeerFailed: () => {
-        setPeerFailToast(true);
-        window.setTimeout(() => setPeerFailToast(false), 8000);
-      },
-      onConnectionState: (s) => setConnState(s),
-    });
-    sessionRef.current = session;
-    session.connect({ joinToken, wsPath, roomId: room.id });
-    void fetchRoomVocab(room.id).then((r) => setVocab(r.items)).catch(() => undefined);
-    return () => {
-      session.destroy();
-      void leaveLiveRoom(room.id).catch(() => undefined).finally(() => undefined);
+    if (ctx.micState !== 'on') {
+      setSpeakingPulse(false);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      return;
+    }
+    const loop = () => {
+      setSpeakingPulse(ctx.localLevel() > 0.09);
+      rafRef.current = requestAnimationFrame(loop);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room.id]);
+    rafRef.current = requestAnimationFrame(loop);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [ctx.micState, ctx.localLevel]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chat, chatOpen]);
+  }, [ctx.chat, chatOpen]);
 
-  const speakers = useMemo(() => participants.filter((p) => p.role === 'host' || p.role === 'speaker'), [participants]);
-  const listeners = useMemo(() => participants.filter((p) => p.role === 'listener'), [participants]);
+  const speakers = useMemo(() => ctx.participants.filter((p) => p.role === 'host' || p.role === 'speaker'), [ctx.participants]);
+  const listeners = useMemo(() => ctx.participants.filter((p) => p.role === 'listener'), [ctx.participants]);
+  const isHost = ctx.myRole === 'host';
+  const isStage = ctx.myRole !== 'listener';
 
-  const attachAudio = useCallback((userId: string, el: HTMLAudioElement | null) => {
-    if (!el) return;
-    const stream = sessionRef.current?.getRemoteStream(userId);
-    if (stream && el.srcObject !== stream) {
-      el.srcObject = stream;
-      el.play().catch(() => undefined);
-    }
-  }, []);
+  const avatarFor = (username?: string) => (username ? usernameAvatarUrl(username) : '');
+  const micOpen = (userId: string) => (userId === ctx.myUserId ? ctx.micState === 'on' : ctx.micMutedPeers[userId] === false);
 
-  const toggleMic = async () => {
-    const session = sessionRef.current;
-    if (!session) return;
-    if (micState === 'on') {
-      session.disableMic();
-      setMicState('off');
-      return;
-    }
-    setMicState('requesting');
-    const res = await session.enableMic();
-    if (res.ok) {
-      setMicState('on');
-      setMicError('');
-    } else {
-      setMicState('error');
-      setMicError(res.reason === 'permission' ? t.permission : res.reason === 'no-device' ? t.noDevice : t.unavailable);
-    }
-  };
-
-  const raiseHand = () => {
-    sessionRef.current?.raiseHand();
-    setHandSent(true);
-    window.setTimeout(() => setHandSent(false), 4000);
-  };
-
-  const sendChat = () => {
-    const text = chatDraft.trim();
-    if (!text) return;
-    sessionRef.current?.sendChat(text);
-    setChatDraft('');
-  };
-
-  const addVocab = async () => {
-    if (!vocabDraft.phrase.trim()) return;
-    const res = await addRoomVocab(room.id, vocabDraft);
-    if (res.item) {
-      setVocab((prev) => [
-        { ...res.item!, creator: '' },
-        ...prev.filter((v) => v.id !== res.item!.id),
-      ]);
-    }
-    setVocabDraft({ phrase: '', meaning: '', article: '', plural: '', example: '' });
-  };
-
-  const saveToDictionary = async (item: SharedVocabItem) => {
+  const openInvite = async () => {
+    setInviteOpen(true);
+    setFriendsLoading(true);
     try {
-      const res = await upsertLearnerVocabulary([
-        {
-          word: item.phrase,
-          translation: item.meaning,
-          article: item.article || undefined,
-          note: item.note || (item.creator ? `Live Community — ${item.creator}` : 'Live Community'),
-          ...(item.example ? {} : {}),
-        } as never,
-      ]);
-      setDictSaved((prev) => ({ ...prev, [item.id]: res.addedCount > 0 ? 'added' : 'merged' }));
+      const res = await fetchPartnerCandidates({});
+      setFriends(res.partners.filter((p) => p.isFriend));
     } catch {
-      // offline — the board item stays; the learner can retry later
+      setFriends([]);
+    } finally {
+      setFriendsLoading(false);
     }
   };
 
-  const doLeave = async () => {
-    const res = await leaveLiveRoom(room.id);
-    onLeave(Boolean(res.ended));
+  const inviteFriend = async (userId: string) => {
+    try {
+      await sendPartnerInvitation(userId);
+      setInviteStatus((s) => ({ ...s, [userId]: 'sent' }));
+    } catch {
+      setInviteStatus((s) => ({ ...s, [userId]: 'fail' }));
+    }
+    window.setTimeout(() => setInviteStatus((s) => ({ ...s, [userId]: 'sent' === s[userId] ? 'sent' : s[userId] })), 4000);
   };
 
-  const doEnd = async () => {
-    sessionRef.current?.hostEndRoom();
-    await endLiveRoom(room.id).catch(() => undefined);
-    onLeave(true);
+  const submitVocab = async () => {
+    if (!vocabDraft.phrase.trim()) return;
+    setVocabBusy(true);
+    const ok = await ctx.addVocab(vocabDraft);
+    setVocabBusy(false);
+    if (ok) setVocabDraft({ phrase: '', meaning: '', article: '', plural: '', example: '' });
   };
 
-  const roleLabel = (role: string) => (role === 'host' ? t.roleHost : role === 'speaker' ? t.roleSpeaker : t.roleListener);
+  if (!room) return null;
 
-  const overlay =
-    closed ? { kind: 'closed' as const }
-      : connState === 'reconnecting' || connState === 'connecting' ? { kind: 'connecting' as const }
-      : null;
+  const closedReasonText = ctx.closed
+    ? ctx.closed.reason === 'removed' ? t.removed
+      : ctx.closed.reason === 'replaced' ? t.replaced
+        : ctx.closed.reason === 'hostLeft' ? t.hostLeft
+          : ctx.closed.reason === 'hostEnded' ? t.hostEnded
+            : t.ended
+    : '';
+
+  const visibleVocab = ctx.vocab.filter((v) =>
+    vocabFilter === 'all' ? true : vocabFilter === 'saved' ? Boolean(ctx.dictSaved[v.id]) : !ctx.dictSaved[v.id]
+  );
 
   return (
-    <div className="relative flex flex-col gap-4">
-      {/* Room header */}
-      <div className="df-module-card rounded-2xl p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0D4A42] text-white text-[11px] font-bold px-2.5 py-1">
-                <Radio className="w-3 h-3" /> {t.live}
-              </span>
-              <span className="text-[11px] font-semibold text-[#52615D] dark:text-[#A9C9C3]">
-                {t.level}: {room.cefr} {room.topic ? `· ${t.topic}: ${room.topic}` : ''}
-              </span>
-            </div>
-            <h2 className="mt-1.5 text-lg font-bold text-[#093D38] dark:text-white truncate">{room.title}</h2>
-          </div>
-          {myRole === 'host' ? (
-            <button
-              type="button"
-              onClick={doEnd}
-              className="shrink-0 rounded-xl bg-red-50 text-red-700 dark:bg-red-900/25 dark:text-red-300 px-3 py-2 text-xs font-bold"
-            >
-              {t.endRoom}
-            </button>
-          ) : null}
+    <div className="relative select-none">
+      {/* ======== immersive stage shell ======== */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-b from-[#071C2B] via-[#032F2A] to-[#041B18] text-white shadow-2xl">
+        {/* stage-light ambience */}
+        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+          <div className="absolute -top-24 left-1/2 h-72 w-[130%] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(229,185,79,0.16),transparent_60%)]" />
+          <div className="absolute -bottom-28 left-1/2 h-64 w-[120%] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(62,242,223,0.08),transparent_65%)]" />
         </div>
-      </div>
 
-      {/* Honest status overlays (never fake a live room) */}
-      {overlay ? (
-        <div className="absolute inset-0 z-30 flex items-center justify-center rounded-2xl bg-[#041B18]/85 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-3 px-6 text-center">
-            <Loader2 className="w-8 h-8 text-[#F3CF68] animate-spin" />
-            <p className="text-sm font-bold text-white">{overlay.kind === 'connecting' ? (connState === 'reconnecting' ? t.reconnecting : t.connecting) : ''}</p>
-          </div>
-        </div>
-      ) : null}
-      {closed ? (
-        <div className="absolute inset-0 z-40 flex items-center justify-center rounded-2xl bg-[#041B18]/92">
-          <div className="flex flex-col items-center gap-4 px-6 text-center">
-            <ShieldAlert className="w-10 h-10 text-[#F3CF68]" />
-            <p className="text-sm font-bold text-white">
-              {closed.reason === 'removed' ? t.removed
-                : closed.reason === 'replaced' ? t.replaced
-                : closed.reason === 'hostLeft' ? t.hostLeft
-                : closed.reason === 'hostEnded' ? t.hostEnded
-                : t.ended}
-            </p>
-            <button type="button" onClick={() => onLeave(true)} className="rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] px-5 py-2.5 text-sm font-bold">
-              {t.close}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {peerFailToast ? (
-        <div className="rounded-xl border border-amber-300/50 bg-amber-50 dark:bg-amber-900/25 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
-          {t.peerFail}
-        </div>
-      ) : null}
-      {muteReqToast ? (
-        <div className="rounded-xl border border-[#C8962E]/40 bg-[#FFF8E6] dark:bg-[#2A2208] px-3.5 py-2.5 text-xs font-semibold text-[#8A6A14] dark:text-[#F3CF68]">
-          {t.muteReq}
-        </div>
-      ) : null}
-
-      {/* Speakers */}
-      <div className="df-module-card rounded-2xl p-4">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-3 flex items-center gap-2">
-          <Volume2 className="w-4 h-4 text-[#C8962E]" /> {t.speakers} ({speakers.length})
-        </h3>
-        <div className="flex flex-wrap gap-2.5">
-          {speakers.map((p) => (
-            <div key={p.userId} className="relative">
-              <div className="flex items-center gap-2 rounded-full bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 px-3 py-2">
-                {p.role === 'host' ? <Radio className="w-4 h-4 text-[#C8962E]" /> : <Volume2 className="w-4 h-4 text-[#0D4A42] dark:text-[#3EF2DF]" />}
-                <span className="text-sm font-bold text-[#093D38] dark:text-white">
-                  {p.name} {p.userId === myUserId ? <span className="text-[11px] font-semibold text-[#52615D]">({t.you})</span> : null}
-                </span>
-                <span className="text-[10px] font-bold uppercase text-[#C8962E]">{roleLabel(p.role)}</span>
-              </div>
-              {myRole === 'host' && p.userId !== myUserId ? (
-                <div className="absolute -top-1.5 -end-1.5 flex gap-1">
-                  <button type="button" title={t.demote} onClick={() => void changeRole(p.userId, 'listener')} className="w-6 h-6 rounded-full bg-white dark:bg-[#062924] border border-[#0D4A42]/20 flex items-center justify-center">
-                    <MicOff className="w-3 h-3 text-[#52615D]" />
-                  </button>
-                  <button type="button" title={t.removeUser} onClick={() => sessionRef.current?.hostRemove(p.userId)} className="w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center">
-                    <UserMinus className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ))}
-          {speakers.length === 0 ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">—</p> : null}
-        </div>
-        {/* Remote audio mounts (hidden players) */}
-        {participants.filter((p) => p.userId !== myUserId).map((p) => (
-          <audio key={p.userId} ref={(el) => attachAudio(p.userId, el)} autoPlay className="hidden" />
-        ))}
-      </div>
-
-      {/* Listeners */}
-      <div className="df-module-card rounded-2xl p-4">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white mb-3 flex items-center gap-2">
-          <Users className="w-4 h-4 text-[#C8962E]" /> {t.listeners} ({listeners.length})
-        </h3>
-        {myRole === 'host' && queue.length > 0 ? (
-          <div className="mb-3 rounded-xl border border-[#C8962E]/30 bg-[#FFF8E6] dark:bg-[#2A2208] p-3">
-            <p className="text-[11px] font-bold uppercase text-[#8A6A14] dark:text-[#F3CF68] mb-2">{t.queue}</p>
-            <div className="space-y-2">
-              {queue.map((q) => (
-                <div key={q.id} className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-[#093D38] dark:text-white truncate">{q.name}</span>
-                  <span className="flex gap-1.5">
-                    <button type="button" onClick={() => void decide(q.id, 'approved')} className="rounded-lg bg-[#0D4A42] text-white px-2.5 py-1 text-[11px] font-bold">{t.approve}</button>
-                    <button type="button" onClick={() => void decide(q.id, 'declined')} className="rounded-lg bg-white dark:bg-[#062924] border border-[#0D4A42]/20 text-[#52615D] px-2.5 py-1 text-[11px] font-bold">{t.decline}</button>
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          {listeners.map((p) => (
-            <div key={p.userId} className="relative">
-              <div className="flex items-center gap-2 rounded-full bg-white dark:bg-[#062924] border border-[#0D4A42]/12 px-3 py-1.5">
-                <MicOff className="w-3.5 h-3.5 text-[#52615D]" />
-                <span className="text-xs font-semibold text-[#172320] dark:text-[#E8F3F0]">
-                  {p.name} {p.userId === myUserId ? <span className="text-[10px] text-[#52615D]">({t.you})</span> : null}
-                </span>
-              </div>
-              {myRole === 'host' && p.userId !== myUserId ? (
-                <div className="absolute -top-1.5 -end-1.5 flex gap-1">
-                  <button type="button" title={t.promote} onClick={() => void changeRole(p.userId, 'speaker')} className="w-6 h-6 rounded-full bg-[#0D4A42] text-white flex items-center justify-center">
-                    <Mic className="w-3 h-3" />
-                  </button>
-                  <button type="button" title={t.removeUser} onClick={() => sessionRef.current?.hostRemove(p.userId)} className="w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center">
-                    <UserMinus className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ))}
-          {listeners.length === 0 ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">—</p> : null}
-        </div>
-      </div>
-
-      {micError ? (
-        <div className="rounded-xl border border-red-300/50 bg-red-50 dark:bg-red-900/25 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">{micError}</div>
-      ) : null}
-
-      {/* Bottom audio controls — thumb-friendly (§8) */}
-      <div className="sticky bottom-20 z-20 mx-auto flex items-center gap-3 rounded-full bg-white dark:bg-[#062924] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/20 shadow-lg px-4 py-3">
-        <button
-          type="button"
-          onClick={() => void toggleMic()}
-          disabled={myRole === 'listener'}
-          title={myRole === 'listener' ? t.raiseHand : micState === 'on' ? t.micOn : t.micOff}
-          className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
-            myRole === 'listener'
-              ? 'bg-[#0D4A42]/10 text-[#0D4A42]/40 dark:text-[#3EF2DF]/40 cursor-not-allowed'
-              : micState === 'on'
-              ? 'bg-[#0D4A42] text-white'
-              : micState === 'requesting'
-              ? 'bg-[#C8962E]/40 text-white animate-pulse'
-              : 'bg-red-600 text-white'
-          }`}
-        >
-          {micState === 'on' ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-        </button>
-        {myRole === 'listener' ? (
+        {/* ---- compact header ---- */}
+        <div className="relative z-10 flex items-center gap-2 px-4 pt-4">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0D4A42] px-2.5 py-1 text-[11px] font-bold">
+            <span className="h-2 w-2 rounded-full bg-[#3EF2DF] animate-pulse" /> {t.live}
+          </span>
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-white/75">
+            <Users className="h-3.5 w-3.5" /> {ctx.participants.length}
+          </span>
+          <span className="ms-auto" />
           <button
             type="button"
-            onClick={raiseHand}
-            disabled={handSent}
-            className={`h-12 rounded-full px-4 flex items-center gap-2 text-sm font-bold ${
-              handSent ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : 'bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18]'
-            }`}
+            onClick={() => void ctx.leaveRoom()}
+            className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/15"
+            aria-label={t.leave}
           >
-            <Hand className="w-5 h-5" /> {handSent ? t.handSent : t.raiseHand}
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="relative z-10 px-4 pb-1 pt-2 text-center">
+          <h2 className="truncate text-lg font-bold">{room.title}</h2>
+          <p className="text-[11px] font-semibold text-[#F3CF68]/90">
+            {room.roomType === 'class' ? t.groupChat : room.topic || t.groupChat} · {room.cefr}
+          </p>
+        </div>
+
+        {/* ---- THE SPEAKER STAGE (§5B) ---- */}
+        <div className="relative z-10 mt-2 px-4">
+          <div className="relative mx-auto max-w-md pb-2">
+            {/* spotlight cones + golden platform */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-56" aria-hidden="true">
+              <div className="absolute left-[12%] top-0 h-44 w-24 -skew-x-6 bg-gradient-to-b from-white/10 to-transparent" />
+              <div className="absolute right-[12%] top-0 h-44 w-24 skew-x-6 bg-gradient-to-b from-white/10 to-transparent" />
+              <div className="absolute left-1/2 top-0 h-52 w-36 -translate-x-1/2 bg-gradient-to-b from-[#E5B94F]/18 to-transparent" />
+              <div className="absolute bottom-1 left-1/2 h-14 w-72 -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(229,185,79,0.35),transparent_70%)]" />
+              <div className="absolute bottom-4 left-1/2 h-9 w-60 -translate-x-1/2 rounded-[50%] border border-[#E5B94F]/45" />
+              <div className="absolute bottom-6 left-1/2 h-7 w-44 -translate-x-1/2 rounded-[50%] border border-[#E5B94F]/30" />
+            </div>
+            {/* host centered, speakers flanking (adapts to count) */}
+            <div className="relative flex items-end justify-center gap-3 pt-6">
+              {[...speakers].sort((a, b) => (a.role === 'host' ? -1 : b.role === 'host' ? 1 : 0)).slice(0, 5).map((p) => {
+                const isHostP = p.role === 'host';
+                const open = micOpen(p.userId);
+                const meSpeaking = p.userId === ctx.myUserId && speakingPulse;
+                return (
+                  <div key={p.userId} className={`flex w-[30%] flex-col items-center ${isHostP ? 'z-10' : ''}`}>
+                    <div className="relative">
+                      <span
+                        className={`absolute -inset-1.5 rounded-full transition-opacity duration-200 ${meSpeaking || (!isHostP && open && p.userId !== ctx.myUserId) ? 'opacity-100 animate-pulse ring-2 ring-[#3EF2DF]' : 'opacity-0'}`}
+                      />
+                      <div className={`relative h-16 w-16 overflow-hidden rounded-full p-[3px] ${isHostP ? 'h-20 w-20 bg-gradient-to-br from-[#F3CF68] via-[#E5B94F] to-[#C8962E]' : 'bg-gradient-to-br from-[#3EF2DF]/70 to-[#0D4A42]'}`}>
+                        <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#062924]">
+                          {avatarFor(p.username) ? (
+                            <img src={avatarFor(p.username)} alt={p.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <span className="text-lg font-bold text-[#F3CF68]">{initials(p.name)}</span>
+                          )}
+                        </div>
+                        <span className={`absolute -bottom-0.5 -end-0.5 grid h-6 w-6 place-items-center rounded-full border-2 border-[#041B18] ${open ? 'bg-[#0D4A42]' : 'bg-white/85 text-[#041B18]'}`}>
+                          {open ? <Mic className="h-3 w-3 text-[#3EF2DF]" /> : <MicOff className="h-3 w-3" />}
+                        </span>
+                      </div>
+                      {isHostP ? (
+                        <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-2.5 py-0.5 text-[10px] font-extrabold text-[#041B18] shadow">
+                          <Crown className="me-1 inline h-3 w-3" /> {t.host}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="mt-3 max-w-full truncate text-xs font-bold">
+                      {p.name} {p.userId === ctx.myUserId ? <span className="text-[10px] font-semibold text-white/60">({t.you})</span> : null}
+                    </p>
+                    {/* host-only quick actions on stage peers */}
+                    {isHost && p.userId !== ctx.myUserId ? (
+                      <div className="mt-1 flex gap-1">
+                        <button type="button" title={t.demote} onClick={() => void ctx.hostDemote(p.userId)} className="grid h-6 w-6 place-items-center rounded-full bg-white/10 hover:bg-white/20">
+                          <MicOff className="h-3 w-3" />
+                        </button>
+                        <button type="button" title={t.removeUser} onClick={() => ctx.hostRemove(p.userId)} className="grid h-6 w-6 place-items-center rounded-full bg-red-600/85 hover:bg-red-600">
+                          <UserMinus className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {speakers.length === 0 ? (
+                <p className="py-10 text-xs font-semibold text-white/50">{t.stage} — …</p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* ---- LISTENER AUDIENCE (§5C) ---- */}
+        <div className="relative z-10 mt-3 rounded-t-3xl bg-[#041B18]/85 px-4 py-3.5 backdrop-blur-sm">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/70">
+              <Users className="h-3.5 w-3.5 text-[#F3CF68]" /> {t.listeners} ({listeners.length})
+            </p>
+            {isHost ? <span className="text-[10px] font-bold text-[#F3CF68]/80">{t.hostTools}</span> : null}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {listeners.slice(0, 10).map((p) => (
+              <div key={p.userId} className="group relative">
+                <button
+                  type="button"
+                  onClick={() => { if (isHost && p.userId !== ctx.myUserId) void ctx.hostPromote(p.userId); }}
+                  title={isHost && p.userId !== ctx.myUserId ? t.promote : p.name}
+                  className={`flex items-center gap-1.5 rounded-full border px-2 py-1 transition-colors ${isHost && p.userId !== ctx.myUserId ? 'border-[#E5B94F]/40 hover:border-[#E5B94F] hover:bg-[#E5B94F]/10' : 'border-white/10 bg-white/5'}`}
+                >
+                  <span className="h-6 w-6 overflow-hidden rounded-full bg-[#0D4A42]">
+                    {avatarFor(p.username) ? (
+                      <img src={avatarFor(p.username)} alt={p.name} className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="grid h-full w-full place-items-center text-[10px] font-bold text-[#F3CF68]">{initials(p.name)}</span>
+                    )}
+                  </span>
+                  <span className="max-w-24 truncate text-[11px] font-semibold text-white/85">
+                    {p.name}{p.userId === ctx.myUserId ? ` (${t.you})` : ''}
+                  </span>
+                  {isHost && p.userId !== ctx.myUserId ? <Plus className="h-3 w-3 text-[#F3CF68]" /> : null}
+                </button>
+                {isHost && p.userId !== ctx.myUserId ? (
+                  <button
+                    type="button"
+                    onClick={() => ctx.hostRemove(p.userId)}
+                    className="absolute -end-1 -top-1 hidden h-5 w-5 place-items-center rounded-full bg-red-600 text-white group-hover:grid"
+                    title={t.removeUser}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+            {listeners.length > 10 ? (
+              <span className="grid h-8 min-w-8 place-items-center rounded-full border border-[#E5B94F]/40 bg-[#E5B94F]/10 px-2 text-[11px] font-bold text-[#F3CF68]">
+                +{listeners.length - 10}
+              </span>
+            ) : null}
+            {listeners.length === 0 ? <span className="text-[11px] font-semibold text-white/40">—</span> : null}
+          </div>
+
+          {/* ---- HOST: speaking-request queue (§5 State 3) ---- */}
+          {isHost && ctx.queue.length > 0 ? (
+            <div className="mt-3 rounded-2xl border border-[#E5B94F]/35 bg-[#0D4A42]/60 p-3">
+              <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#F3CF68]">
+                <Hand className="h-3.5 w-3.5" /> {t.queueTitle} ({ctx.queue.length})
+              </p>
+              <div className="space-y-2">
+                {ctx.queue.map((q) => (
+                  <div key={q.id} className="flex items-center gap-2">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-[#062924]">
+                      <span className="text-xs font-bold text-[#F3CF68]">{initials(q.name)}</span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-bold text-white">{q.name}</span>
+                      {q.note ? <span className="block truncate text-[10px] italic text-white/55">“{q.note}”</span> : null}
+                    </span>
+                    <button type="button" onClick={() => void ctx.decideRequest(q.id, 'approved')} className="rounded-lg bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-3 py-1.5 text-[11px] font-extrabold text-[#041B18]">
+                      {t.approve}
+                    </button>
+                    <button type="button" onClick={() => void ctx.decideRequest(q.id, 'declined')} className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-bold text-white/75">
+                      {t.decline}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {/* ---- THE SIGNATURE: golden request-to-speak platform (§5D) ---- */}
+        {!isStage ? (
+          <div className="relative z-10 -mt-2 px-6 pb-5 pt-4 text-center">
+            {ctx.requestState === 'pending' ? (
+              <div className="mx-auto max-w-xs rounded-3xl bg-[#062924]/95 p-5 shadow-xl ring-1 ring-[#E5B94F]/45">
+                <div className="mx-auto mb-3 h-16 w-16 rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.4),transparent_70%)] p-1">
+                  <span className="grid h-full w-full place-items-center rounded-full bg-[#0D4A42]">
+                    <Mic className="h-7 w-7 text-[#F3CF68]" />
+                  </span>
+                </div>
+                <p className="text-base font-extrabold text-white">{t.reqPending}</p>
+                <p className="mt-1 text-xs text-white/65">{t.reqPendingSub}</p>
+                <Loader2 className="mx-auto my-3 h-5 w-5 animate-spin text-[#3EF2DF]" />
+                <button
+                  type="button"
+                  onClick={() => { void ctx.cancelRequest(); setReqSheet(false); }}
+                  className="w-full rounded-xl border-2 border-[#E5B94F]/70 py-2.5 text-sm font-bold text-[#F3CF68] hover:bg-[#E5B94F]/10"
+                >
+                  {t.reqCancel}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setReqSheet(true)}
+                className="group mx-auto flex flex-col items-center"
+              >
+                <span className="relative grid h-20 w-20 place-items-center rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.35),rgba(229,185,79,0.05)_70%)] ring-2 ring-[#E5B94F]/70 transition-transform duration-200 group-active:scale-95 group-hover:scale-105">
+                  <span className="absolute inset-1.5 rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.28),transparent_75%)]" />
+                  <Mic className="relative h-9 w-9 text-[#F3CF68] drop-shadow-[0_0_10px_rgba(229,185,79,0.65)]" />
+                </span>
+                <span className="mt-2 text-sm font-extrabold text-[#F3CF68]">{t.tapToSpeak}</span>
+                <span className="text-[11px] font-semibold text-white/60">{t.joinStage}</span>
+                <span className="mt-1 flex items-center gap-1 text-[10px] font-semibold text-white/40">
+                  <Volume2 className="h-3 w-3" /> {t.micClosedHint}
+                </span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="relative z-10 px-6 pb-5 pt-3 text-center">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0D4A42] px-3 py-1.5 text-[11px] font-bold text-[#3EF2DF]">
+              <Sparkles className="h-3.5 w-3.5" /> {t.stage} · {speakers.length}
+            </span>
+          </div>
+        )}
+
+        {/* stage-welcome + declined overlays (§5 states 4 & 5) */}
+        {ctx.stageWelcome ? (
+          <div className="absolute inset-0 z-30 grid place-items-center bg-[#041B18]/80 backdrop-blur-sm">
+            <div className="flex flex-col items-center gap-3 px-8 text-center">
+              <span className="grid h-20 w-20 place-items-center rounded-full bg-gradient-to-br from-[#F3CF68] to-[#C8962E] shadow-[0_0_50px_rgba(229,185,79,0.6)]">
+                <Mic className="h-9 w-9 text-[#041B18]" />
+              </span>
+              <p className="text-lg font-extrabold text-[#F3CF68]">{t.stageWelcome}</p>
+            </div>
+          </div>
+        ) : null}
+        {ctx.declineToast ? (
+          <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-white/15 bg-[#062924]/95 px-4 py-2.5 text-center text-xs font-semibold text-white/80">
+            {t.declinedToast}
+          </div>
+        ) : null}
+        {ctx.peerFailToast ? (
+          <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-amber-300/40 bg-amber-950/90 px-4 py-2.5 text-center text-xs font-semibold text-amber-200">
+            {t.peerFail}
+          </div>
+        ) : null}
+        {ctx.muteReqToast ? (
+          <div className="absolute inset-x-4 top-16 z-30 rounded-xl border border-[#E5B94F]/40 bg-[#2A2208]/95 px-4 py-2.5 text-center text-xs font-semibold text-[#F3CF68]">
+            {t.muteReq} — {ctx.muteReqToast}
+          </div>
+        ) : null}
+        {ctx.connState === 'connecting' && !ctx.closed ? (
+          <div className="absolute inset-0 z-30 grid place-items-center bg-[#041B18]/85">
+            <div className="flex flex-col items-center gap-3">
+              <Loader2 className="h-8 w-8 animate-spin text-[#F3CF68]" />
+              <p className="text-sm font-bold text-white/80">{t.connecting}</p>
+            </div>
+          </div>
+        ) : null}
+
+        {/* room-closed honest overlay */}
+        {ctx.closed ? (
+          <div className="absolute inset-0 z-40 grid place-items-center bg-[#041B18]/95">
+            <div className="flex flex-col items-center gap-4 px-8 text-center">
+              <ShieldAlert className="h-10 w-10 text-[#F3CF68]" />
+              <p className="text-sm font-bold text-white">{closedReasonText || t.closedTitle}</p>
+              <button type="button" onClick={ctx.dismissClosed} className="rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-6 py-2.5 text-sm font-bold text-[#041B18]">
+                {t.close}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* ======== last chat preview + bottom control bar (§6) ======== */}
+      {ctx.chat.length > 0 && !chatOpen && !vocabOpen && !inviteOpen ? (
+        <button type="button" onClick={() => setChatOpen(true)} className="mx-auto mt-2 flex w-full max-w-md items-center gap-2 rounded-2xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 px-3 py-2 text-start">
+          <MessageSquare className="h-4 w-4 shrink-0 text-[#C8962E]" />
+          <span className="min-w-0 flex-1 truncate text-xs text-[#52615D] dark:text-[#A9C9C3]">
+            <b className="text-[#093D38] dark:text-white">{ctx.chat[ctx.chat.length - 1].name}: </b>
+            {ctx.chat[ctx.chat.length - 1].text}
+          </span>
+        </button>
+      ) : null}
+
+      <div className="sticky bottom-20 z-20 mx-auto mt-2 flex max-w-md items-center justify-around gap-2 rounded-3xl bg-white dark:bg-[#062924] border border-[#0D4A42]/15 dark:border-[#3EF2DF]/20 px-3 py-2.5 shadow-xl">
+        {/* mic — speakers only; listeners never see publishing controls (§6) */}
+        {isStage ? (
+          <button
+            type="button"
+            onClick={() => void ctx.toggleMic()}
+            className="flex flex-col items-center gap-1"
+            title={ctx.micState === 'on' ? t.micOn : t.micOff}
+          >
+            <span className={`grid h-11 w-11 place-items-center rounded-full transition-colors ${ctx.micState === 'on' ? 'bg-[#0D4A42] text-white' : 'bg-red-600 text-white'}`}>
+              {ctx.micState === 'on' ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+            </span>
+            <span className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{ctx.micState === 'on' ? 'Mic' : t.muted}</span>
           </button>
         ) : null}
-        <button type="button" onClick={() => { setChatOpen((v) => !v); setVocabOpen(false); }} className={`w-12 h-12 rounded-full flex items-center justify-center ${chatOpen ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 text-[#0D4A42] dark:text-[#3EF2DF]'}`}>
-          <MessageSquare className="w-5 h-5" />
+        <button type="button" onClick={() => { setChatOpen((v) => !v); setVocabOpen(false); setInviteOpen(false); }} className="flex flex-col items-center gap-1">
+          <span className={`grid h-11 w-11 place-items-center rounded-full ${chatOpen ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 text-[#0D4A42] dark:text-[#3EF2DF]'}`}>
+            <MessageSquare className="h-5 w-5" />
+          </span>
+          <span className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.chat}</span>
         </button>
-        <button type="button" onClick={() => { setVocabOpen((v) => !v); setChatOpen(false); }} className={`w-12 h-12 rounded-full flex items-center justify-center ${vocabOpen ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 text-[#0D4A42] dark:text-[#3EF2DF]'}`}>
-          <ChevronDown className="w-5 h-5 rotate-180" />
+        <button type="button" onClick={() => { void openInvite(); setChatOpen(false); setVocabOpen(false); }} className="flex flex-col items-center gap-1">
+          <span className={`grid h-11 w-11 place-items-center rounded-full ${inviteOpen ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 text-[#0D4A42] dark:text-[#3EF2DF]'}`}>
+            <Users className="h-5 w-5" />
+          </span>
+          <span className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.invite}</span>
         </button>
-        <button type="button" onClick={() => void doLeave()} className="w-12 h-12 rounded-full bg-red-600 text-white flex items-center justify-center">
-          <LogOut className="w-5 h-5" />
+        <button type="button" onClick={() => { setVocabOpen((v) => !v); setChatOpen(false); setInviteOpen(false); }} className="flex flex-col items-center gap-1">
+          <span className={`grid h-11 w-11 place-items-center rounded-full ${vocabOpen ? 'bg-[#0D4A42] text-white' : 'bg-[#0D4A42]/8 dark:bg-[#3EF2DF]/10 text-[#0D4A42] dark:text-[#3EF2DF]'}`}>
+            <CalendarClock className="h-5 w-5" />
+          </span>
+          <span className="text-[10px] font-bold text-[#52615D] dark:text-[#A9C9C3]">{t.vocab}</span>
+        </button>
+        <button type="button" onClick={() => void ctx.leaveRoom()} className="flex flex-col items-center gap-1" title={t.leave}>
+          <span className="grid h-11 w-11 place-items-center rounded-full bg-red-600 text-white">
+            <PhoneOff className="h-5 w-5" />
+          </span>
+          <span className="text-[10px] font-bold text-red-600">{t.leave}</span>
         </button>
       </div>
 
-      {/* Chat panel */}
+      {/* ======== CHAT bottom sheet (§7) ======== */}
       {chatOpen ? (
-        <div className="df-module-card rounded-2xl p-4">
-          <div className="flex items-center justify-between mb-2">
+        <div className="df-module-card mt-2 rounded-2xl p-4">
+          <div className="mb-2 flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.chat}</h3>
-            <button type="button" onClick={() => setChatOpen(false)}><X className="w-4 h-4 text-[#52615D]" /></button>
+            <button type="button" onClick={() => setChatOpen(false)}><X className="h-4 w-4 text-[#52615D]" /></button>
           </div>
-          <div className="max-h-52 overflow-y-auto space-y-2 mb-3">
-            {chat.map((m, i) => (
-              <div key={`${m.at}-${i}`} className="text-sm">
-                <span className="font-bold text-[#C8962E]">{m.name}</span>{' '}
-                <span className="text-[#172320] dark:text-[#E8F3F0]">{m.text}</span>
+          <div className="mb-3 max-h-56 space-y-2.5 overflow-y-auto pe-1">
+            {ctx.chat.map((m, i) => (
+              <div key={`${m.at}-${i}`} className="flex items-start gap-2">
+                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full bg-[#0D4A42]/10 dark:bg-[#3EF2DF]/10">
+                  <span className="text-[10px] font-bold text-[#0D4A42] dark:text-[#3EF2DF]">{initials(m.name)}</span>
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#C8962E]">
+                    {m.name}
+                    <span className="ms-1.5 font-semibold text-[#52615D]/60 dark:text-[#A9C9C3]/60">
+                      {new Date(m.at).toLocaleTimeString(lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </p>
+                  <p className="break-words text-sm text-[#172320] dark:text-[#E8F3F0]">{m.text}</p>
+                </div>
               </div>
             ))}
-            {chat.length === 0 ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.emptyChat}</p> : null}
+            {ctx.chat.length === 0 ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.emptyChat}</p> : null}
             <div ref={chatEndRef} />
           </div>
           <div className="flex gap-2">
             <input
               value={chatDraft}
               onChange={(e) => setChatDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') sendChat(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { ctx.sendChat(chatDraft.trim()); setChatDraft(''); } }}
               placeholder={t.chatPlaceholder}
               maxLength={500}
               className="flex-1 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2 text-sm"
             />
-            <button type="button" onClick={sendChat} className="rounded-xl bg-[#0D4A42] text-white px-4 text-sm font-bold">{t.send}</button>
+            <button
+              type="button"
+              onClick={() => { ctx.sendChat(chatDraft.trim()); setChatDraft(''); }}
+              className="grid h-10 w-11 place-items-center rounded-xl bg-[#0D4A42] text-white"
+              aria-label={t.send}
+            >
+              <Send className="h-4 w-4 rtl:-scale-x-100" />
+            </button>
           </div>
         </div>
       ) : null}
 
-      {/* Shared vocabulary board (§7B) */}
-      {vocabOpen ? (
-        <div className="df-module-card rounded-2xl p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.vocab}</h3>
-            <button type="button" onClick={() => setVocabOpen(false)}><X className="w-4 h-4 text-[#52615D]" /></button>
+      {/* ======== INVITE sheet (§6 invite friends) ======== */}
+      {inviteOpen ? (
+        <div className="df-module-card mt-2 rounded-2xl p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.invite}</h3>
+            <button type="button" onClick={() => setInviteOpen(false)}><X className="h-4 w-4 text-[#52615D]" /></button>
           </div>
-          {myRole === 'host' || myRole === 'speaker' ? (
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3">
-              <input value={vocabDraft.phrase} onChange={(e) => setVocabDraft((d) => ({ ...d, phrase: e.target.value }))} placeholder={t.phrase} className="col-span-2 sm:col-span-1 rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
-              <input value={vocabDraft.meaning} onChange={(e) => setVocabDraft((d) => ({ ...d, meaning: e.target.value }))} placeholder={t.meaning} className="col-span-2 sm:col-span-1 rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
-              <input value={vocabDraft.article} onChange={(e) => setVocabDraft((d) => ({ ...d, article: e.target.value }))} placeholder={t.article} className="rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
-              <input value={vocabDraft.plural} onChange={(e) => setVocabDraft((d) => ({ ...d, plural: e.target.value }))} placeholder={t.plural} className="rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
-              <button type="button" onClick={() => void addVocab()} className="rounded-lg bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18] text-xs font-bold px-3">{t.addWord}</button>
-              <input value={vocabDraft.example} onChange={(e) => setVocabDraft((d) => ({ ...d, example: e.target.value }))} placeholder={t.example} className="col-span-2 sm:col-span-4 rounded-lg border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-1.5 text-xs" />
+          {friendsLoading ? (
+            <div className="grid place-items-center py-6"><Loader2 className="h-6 w-6 animate-spin text-[#C8962E]" /></div>
+          ) : friends.length === 0 ? (
+            <p className="py-4 text-center text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.noFriends}</p>
+          ) : (
+            <div className="max-h-56 space-y-1.5 overflow-y-auto">
+              {friends.map((f) => (
+                <div key={f.userId} className="flex items-center gap-2 rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/10 px-2.5 py-2">
+                  <span className="h-8 w-8 overflow-hidden rounded-full bg-[#0D4A42]/10 dark:bg-[#3EF2DF]/10">
+                    <img src={usernameAvatarUrl(f.username, f.avatarV)} alt={f.displayName} className="h-full w-full object-cover" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs font-bold text-[#093D38] dark:text-white">{f.displayName}</span>
+                  {inviteStatus[f.userId] === 'sent' ? (
+                    <span className="text-[11px] font-bold text-emerald-600">{t.invited}</span>
+                  ) : (
+                    <button type="button" onClick={() => void inviteFriend(f.userId)} className="rounded-lg bg-gradient-to-br from-[#F3CF68] to-[#C8962E] px-3 py-1.5 text-[11px] font-bold text-[#041B18]">
+                      {t.invite}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* ======== VOCABULARY board (§13, mockup #9) ======== */}
+      {vocabOpen ? (
+        <div className="df-module-card mt-2 rounded-2xl p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#093D38] dark:text-white">{t.vocab}</h3>
+            <button type="button" onClick={() => setVocabOpen(false)}><X className="h-4 w-4 text-[#52615D]" /></button>
+          </div>
+          <div className="mb-3 flex gap-1.5">
+            {([['all', t.all], ['new', t.new], ['saved', t.saved]] as const).map(([v, label]) => (
+              <button key={v} type="button" onClick={() => setVocabFilter(v)}
+                className={`rounded-full px-4 py-1.5 text-[11px] font-bold ${vocabFilter === v ? 'bg-gradient-to-br from-[#F3CF68] to-[#C8962E] text-[#041B18]' : 'bg-white dark:bg-[#062924] border border-[#0D4A42]/15 text-[#52615D] dark:text-[#A9C9C3]'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {isStage ? (
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <input value={vocabDraft.phrase} onChange={(e) => setVocabDraft((d) => ({ ...d, phrase: e.target.value }))} placeholder={t.phrase} className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-2 text-xs" />
+              <input value={vocabDraft.meaning} onChange={(e) => setVocabDraft((d) => ({ ...d, meaning: e.target.value }))} placeholder={t.meaning} className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-2 text-xs" />
+              <input value={vocabDraft.article} onChange={(e) => setVocabDraft((d) => ({ ...d, article: e.target.value }))} placeholder={t.article} className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-2 text-xs" />
+              <input value={vocabDraft.plural} onChange={(e) => setVocabDraft((d) => ({ ...d, plural: e.target.value }))} placeholder={t.plural} className="rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-2 text-xs" />
+              <input value={vocabDraft.example} onChange={(e) => setVocabDraft((d) => ({ ...d, example: e.target.value }))} placeholder={t.example} className="col-span-2 rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-2.5 py-2 text-xs" />
+              <button type="button" onClick={() => void submitVocab()} disabled={vocabBusy || !vocabDraft.phrase.trim()}
+                className="col-span-2 rounded-xl bg-[#0D4A42] py-2 text-xs font-bold text-white disabled:opacity-50">
+                {vocabBusy ? <Loader2 className="mx-auto h-4 w-4 animate-spin" /> : <><Plus className="me-1 inline h-3.5 w-3.5" />{t.addWord}</>}
+              </button>
             </div>
           ) : null}
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {vocab.map((v) => (
-              <div key={v.id} className="rounded-xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#093D38] dark:text-white">
-                      {v.article ? <span className="text-[#C8962E] me-1">{v.article}</span> : null}
-                      {v.phrase} {v.plural ? <span className="text-[11px] font-semibold text-[#52615D]">({v.plural})</span> : null}
-                    </p>
-                    {v.meaning ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{v.meaning}</p> : null}
-                    {v.example ? <p className="text-[11px] italic text-[#52615D] dark:text-[#A9C9C3] mt-0.5">{v.example}</p> : null}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void saveToDictionary(v)}
-                    disabled={Boolean(dictSaved[v.id])}
-                    className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${
-                      dictSaved[v.id] ? 'bg-[#0D4A42]/10 text-[#0D4A42]/50 dark:text-[#3EF2DF]/40' : 'bg-[#0D4A42] text-white'
-                    }`}
-                  >
-                    {dictSaved[v.id] ? t.saved : t.saveDict}
-                  </button>
+          <div className="max-h-72 space-y-2 overflow-y-auto">
+            {visibleVocab.map((v) => (
+              <div key={v.id} className="flex items-center gap-3 rounded-2xl bg-white dark:bg-[#062924] border border-[#0D4A42]/12 p-3">
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[#0D4A42] to-[#041B18]">
+                  <span className={`text-sm font-extrabold ${v.article === 'der' ? 'text-sky-300' : v.article === 'die' ? 'text-red-300' : v.article === 'das' ? 'text-emerald-300' : 'text-[#F3CF68]'}`}>
+                    {v.article ? v.article.slice(0, 2) : (v.phrase[0] || '?').toUpperCase()}
+                  </span>
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-extrabold text-[#093D38] dark:text-white">
+                    {v.article ? <span className={`me-1.5 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${ARTICLE_COLORS[v.article] || 'bg-[#C8962E]/15 text-[#8A6A14]'}`}>{v.article}</span> : null}
+                    {v.phrase} {v.plural ? <span className="text-[11px] font-semibold text-[#52615D]">({v.plural})</span> : null}
+                  </p>
+                  {v.meaning ? <p className="truncate text-xs text-[#52615D] dark:text-[#A9C9C3]">{v.meaning}</p> : null}
+                  {v.example ? <p className="truncate text-[10px] italic text-[#52615D]/80 dark:text-[#A9C9C3]/80">“{v.example}”</p> : null}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void ctx.saveVocabToDictionary(v)}
+                  disabled={Boolean(ctx.dictSaved[v.id])}
+                  className={`shrink-0 rounded-xl px-3 py-2 text-[11px] font-bold ${ctx.dictSaved[v.id] ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-[#0D4A42] text-white'}`}
+                >
+                  {ctx.dictSaved[v.id] ? <><Check className="me-1 inline h-3 w-3" />{t.savedDict}</> : t.saveDict}
+                </button>
               </div>
             ))}
-            {vocab.length === 0 ? <p className="text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.emptyVocab}</p> : null}
+            {visibleVocab.length === 0 ? (
+              <p className="rounded-2xl bg-emerald-500/10 px-4 py-3 text-center text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                {t.emptyVocab}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* ======== REQUEST sheet (optional introduction, §5 State 2) ======== */}
+      {reqSheet && ctx.requestState === 'idle' ? (
+        <div className="fixed inset-0 z-[90] grid place-items-end bg-black/45 sm:place-items-center" onClick={() => setReqSheet(false)}>
+          <div className="w-full max-w-sm rounded-t-3xl bg-white dark:bg-[#062924] p-5 pb-8 sm:rounded-3xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-[radial-gradient(circle,rgba(229,185,79,0.35),transparent_70%)] ring-2 ring-[#E5B94F]/60">
+              <Mic className="h-7 w-7 text-[#C8962E]" />
+            </div>
+            <h3 className="text-center text-base font-extrabold text-[#093D38] dark:text-white">{t.reqTitle}</h3>
+            <p className="mt-1 text-center text-xs text-[#52615D] dark:text-[#A9C9C3]">{t.reqPendingSub}</p>
+            <input
+              value={reqIntro}
+              onChange={(e) => setReqIntro(e.target.value)}
+              placeholder={t.reqIntro}
+              maxLength={140}
+              className="mt-4 w-full rounded-xl border border-[#0D4A42]/15 dark:border-[#3EF2DF]/25 bg-white dark:bg-[#041B18] px-3 py-2.5 text-sm"
+            />
+            <button
+              type="button"
+              onClick={() => { ctx.requestToSpeak(reqIntro.trim()); setReqIntro(''); setReqSheet(false); }}
+              className="mt-3 w-full rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] py-3 text-sm font-extrabold text-[#041B18]"
+            >
+              <Radio className="me-1.5 inline h-4 w-4" /> {t.reqSend}
+            </button>
+            <button type="button" onClick={() => setReqSheet(false)} className="mt-2 w-full rounded-xl border border-[#0D4A42]/15 py-2.5 text-sm font-bold text-[#52615D] dark:text-[#A9C9C3]">
+              {t.reqCancel}
+            </button>
           </div>
         </div>
       ) : null}
     </div>
   );
-
-  async function changeRole(userId: string, role: 'speaker' | 'listener') {
-    await changeParticipantRole(room.id, userId, role);
-  }
-
-  async function decide(requestId: number, decision: 'approved' | 'declined') {
-    await decideSpeakingRequest(room.id, requestId, decision);
-  }
 };
