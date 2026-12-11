@@ -20,17 +20,22 @@ import {
   Crown,
   Hand,
   Loader2,
+  Lock,
   MessageSquare,
   Mic,
   MicOff,
+  MonitorUp,
   PhoneOff,
   Plus,
   Radio,
+  RefreshCw,
   Send,
   Settings2,
   Shield,
   ShieldAlert,
   Sparkles,
+  Square,
+  Unlock,
   UserMinus,
   Users,
   Volume2,
@@ -40,6 +45,11 @@ import { useLiveRoom } from '../../services/liveRoomContext';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
 import { usernameAvatarUrl } from '../../services/accountApi';
 import { fetchPartnerCandidates, sendPartnerInvitation, type PartnerCandidate } from '../../services/liveCommunityApi';
+import {
+  ScreenSharePickerModal,
+  ScreenShareStage,
+  useLessonPresenter,
+} from './ScreenShareStage';
 import type { UILanguage } from '../../types/media';
 
 const T = {
@@ -132,6 +142,22 @@ const T = {
     stageInviteSent: 'تم إرسال دعوة الصعود إلى المسرح',
     stageInviteAccepted: 'قبل دعوة المسرح وهو متحدث الآن 🎙️',
     stageInviteDeclined: 'فضّل البقاء في وضع الاستماع',
+    shareBtn: 'مشاركة الشاشة',
+    shareStartNow: 'اختر الشاشة / الملف',
+    sharePending: 'بانتظار موافقة المضيف…',
+    shareLocked: 'مشاركة الشاشة مقفلة',
+    shareApprovedToast: 'تمت الموافقة على مشاركة الشاشة — اضغط للبدء',
+    shareDeclinedToast: 'رفض المضيف طلب مشاركة الشاشة حالياً.',
+    shareLockedToast: 'أقفل المضيف مشاركة الشاشة للجميع.',
+    shareStoppedToast: 'أوقف المضيف مشاركة الشاشة.',
+    shareReqTitle: 'يطلب مشاركة الشاشة',
+    lockScreenLbl: 'قفل مشاركة الشاشة للمشاركين',
+    forceStopShare: 'إيقاف مشاركة الشاشة',
+    audioHdBtn: 'صوت HD',
+    audioResyncTitle: 'نقاء صوت Zoom (منع الصدى والتأخير)',
+    audioResyncSub: 'تعمل الغرفة بصوت Opus 48kHz منخفض التأخير مع عزل الصدى التلقائي.',
+    audioResyncAction: 'إعادة مزامنة الصوت الآن',
+    audioResyncDone: 'تمت مزامنة مسار الصوت ✓',
   },
   en: {
     lobby: 'Lobby',
@@ -222,6 +248,22 @@ const T = {
     stageInviteSent: 'Stage invitation sent',
     stageInviteAccepted: 'accepted the stage invite 🎙️',
     stageInviteDeclined: 'chose to stay in listening mode',
+    shareBtn: 'Share Screen',
+    shareStartNow: 'Choose Screen / File',
+    sharePending: 'Waiting for host approval…',
+    shareLocked: 'Screen share locked',
+    shareApprovedToast: 'Host approved your screen share — tap to start',
+    shareDeclinedToast: 'Host declined your screen share request.',
+    shareLockedToast: 'Host locked screen sharing for participants.',
+    shareStoppedToast: 'Host stopped screen sharing.',
+    shareReqTitle: 'wants to share screen',
+    lockScreenLbl: 'Lock screen sharing for participants',
+    forceStopShare: 'Stop Screen Share',
+    audioHdBtn: 'HD Audio',
+    audioResyncTitle: 'Zoom-Class Crystal Audio',
+    audioResyncSub: '48kHz fullband Opus with hardware echo cancellation & 20ms jitter buffer.',
+    audioResyncAction: 'Resync Audio Now',
+    audioResyncDone: 'Audio synchronized ✓',
   },
   de: {
     lobby: 'Lobby',
@@ -312,6 +354,22 @@ const T = {
     stageInviteSent: 'Bühnen-Einladung gesendet',
     stageInviteAccepted: 'ist jetzt auf der Bühne 🎙️',
     stageInviteDeclined: 'bleibt im Zuhörermodus',
+    shareBtn: 'Bildschirm teilen',
+    shareStartNow: 'Bildschirm / Datei wählen',
+    sharePending: 'Warte auf Freigabe…',
+    shareLocked: 'Teilen gesperrt',
+    shareApprovedToast: 'Freigabe erteilt — zum Starten tippen',
+    shareDeclinedToast: 'Bildschirmfreigabe wurde abgelehnt.',
+    shareLockedToast: 'Bildschirmteilen wurde vom Gastgeber gesperrt.',
+    shareStoppedToast: 'Bildschirmteilen vom Gastgeber beendet.',
+    shareReqTitle: 'möchte Bildschirm teilen',
+    lockScreenLbl: 'Bildschirmteilen für Teilnehmer sperren',
+    forceStopShare: 'Bildschirmteilen beenden',
+    audioHdBtn: 'HD Audio',
+    audioResyncTitle: 'Kristallklares Audio (Zero-Echo)',
+    audioResyncSub: '48kHz Opus mit Hardware-Echounterdrückung und 20ms Jitter-Puffer.',
+    audioResyncAction: 'Audio jetzt synchronisieren',
+    audioResyncDone: 'Audio synchronisiert ✓',
   },
 } as const;
 
@@ -446,11 +504,28 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [stageInviteBusy, setStageInviteBusy] = useState(false);
   const [stepDownBusy, setStepDownBusy] = useState(false);
+  const [sharePickerOpen, setSharePickerOpen] = useState(false);
+  const [shareBoardEditMode, setShareBoardEditMode] = useState(false);
+  const [audioSheetOpen, setAudioSheetOpen] = useState(false);
+  const [audioResyncBusy, setAudioResyncBusy] = useState(false);
+  const [audioResyncDone, setAudioResyncDone] = useState(false);
+
+  const presenter = useLessonPresenter({
+    startCustomScreenStream: ctx.startCustomScreenStream,
+    pushScreenFrame: ctx.pushScreenFrame,
+    stopScreenShare: ctx.stopScreenShare,
+  });
 
   const [speakingPulse, setSpeakingPulse] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!ctx.activeScreenShare || ctx.activeScreenShare.sharerUserId !== ctx.myUserId) {
+      presenter.clearPresenter();
+    }
+  }, [ctx.activeScreenShare, ctx.myUserId, presenter.clearPresenter]);
 
   useEffect(() => {
     if (ctx.micState !== 'on') {
@@ -659,28 +734,93 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     );
   };
 
+  const nativeShareSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+
+  const isMyScreenShare = Boolean(
+    ctx.activeScreenShare && ctx.activeScreenShare.sharerUserId === ctx.myUserId
+  );
+
+  const handleShareButtonClick = () => {
+    if (isMyScreenShare) {
+      presenter.stopPresenting();
+      return;
+    }
+    if (isHost || ctx.screenShareApproved) {
+      setShareBoardEditMode(false);
+      setSharePickerOpen(true);
+      return;
+    }
+    if (ctx.screenShareLocked) return;
+    if (ctx.screenRequestState === 'pending') {
+      ctx.cancelScreenShareRequest();
+      return;
+    }
+    ctx.requestScreenShare();
+  };
+
+  const handleResyncAudio = async () => {
+    setAudioResyncBusy(true);
+    setAudioResyncDone(false);
+    await ctx.resyncAudio();
+    setAudioResyncBusy(false);
+    setAudioResyncDone(true);
+    window.setTimeout(() => setAudioResyncDone(false), 3000);
+  };
+
   // Reusable Stage + Listeners block
-  const renderStage = () => (
+  const renderStage = () => {
+    const hasShare = Boolean(ctx.activeScreenShare);
+    return (
     <div className="relative flex-1 flex flex-col">
-      {/* Theatrical stage spotlights + 3D golden circular podium (IMG_95e88d9d) */}
-      <div className="relative mx-auto w-full max-w-lg px-3 pt-1 pb-5 overflow-hidden">
-        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
-          {/* Upper theatrical beam lights */}
-          <div className="absolute left-[8%] -top-4 h-48 w-16 -rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
-          <div className="absolute left-[29%] top-2 h-40 w-12 -rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
-          <div className="absolute right-[29%] top-2 h-40 w-12 rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
-          <div className="absolute right-[8%] -top-4 h-48 w-16 rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
-          {/* Warm overhead crown beam above Host */}
-          <div className="absolute left-1/2 -top-2 h-52 w-44 -translate-x-1/2 bg-gradient-to-b from-[#F3CF68]/20 via-[#E5B94F]/8 to-transparent blur-md" />
-          {/* 3D Illuminated Gold Circular Stage Podium */}
-          <div className="absolute -bottom-3 left-1/2 h-16 w-[88%] max-w-[340px] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(243,207,104,0.34),rgba(229,185,79,0.09)_58%,transparent_75%)]" />
-          <div className="absolute bottom-1 left-1/2 h-9 w-[86%] max-w-[320px] -translate-x-1/2 rounded-[50%] border border-[#F3CF68]/55 shadow-[0_0_24px_rgba(243,207,104,0.35)]" />
-          <div className="absolute bottom-2.5 left-1/2 h-7 w-[64%] max-w-[230px] -translate-x-1/2 rounded-[50%] border-2 border-[#FCE188]/75 bg-gradient-to-b from-[#F3CF68]/25 to-[#8A5A0A]/25 shadow-[0_0_20px_rgba(243,207,104,0.5)]" />
-          <div className="absolute bottom-4 left-1/2 h-3.5 w-[58%] max-w-[210px] -translate-x-1/2 rounded-[50%] bg-[#FFF2B0]/25 blur-[1px]" />
-        </div>
+      {/* Zoom-style Live Screen / Presentation Viewport */}
+      {ctx.activeScreenShare ? (
+        <ScreenShareStage
+          lang={lang}
+          activeShare={ctx.activeScreenShare}
+          isMine={isMyScreenShare}
+          isHost={isHost}
+          locked={ctx.screenShareLocked}
+          remoteStream={ctx.remoteScreenStream}
+          localStream={ctx.localScreenStream}
+          frame={ctx.screenFrame}
+          presenter={presenter}
+          onStopMine={() => presenter.stopPresenting()}
+          onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}
+          onHostToggleLock={() => ctx.hostForceStopScreenShare(undefined, !ctx.screenShareLocked)}
+          onOpenBoardEditor={() => {
+            setShareBoardEditMode(true);
+            setSharePickerOpen(true);
+          }}
+          onSwitchFile={() => {
+            setShareBoardEditMode(false);
+            setSharePickerOpen(true);
+          }}
+        />
+      ) : null}
+
+      {/* Theatrical stage spotlights + 3D golden circular podium (compacted smoothly while presenting) */}
+      <div className={`relative mx-auto w-full max-w-lg px-3 overflow-hidden ${hasShare ? 'pt-2 pb-2' : 'pt-1 pb-5'}`}>
+        {!hasShare ? (
+          <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+            {/* Upper theatrical beam lights */}
+            <div className="absolute left-[8%] -top-4 h-48 w-16 -rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
+            <div className="absolute left-[29%] top-2 h-40 w-12 -rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
+            <div className="absolute right-[29%] top-2 h-40 w-12 rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
+            <div className="absolute right-[8%] -top-4 h-48 w-16 rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
+            {/* Warm overhead crown beam above Host */}
+            <div className="absolute left-1/2 -top-2 h-52 w-44 -translate-x-1/2 bg-gradient-to-b from-[#F3CF68]/20 via-[#E5B94F]/8 to-transparent blur-md" />
+            {/* 3D Illuminated Gold Circular Stage Podium */}
+            <div className="absolute -bottom-3 left-1/2 h-16 w-[88%] max-w-[340px] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(243,207,104,0.34),rgba(229,185,79,0.09)_58%,transparent_75%)]" />
+            <div className="absolute bottom-1 left-1/2 h-9 w-[86%] max-w-[320px] -translate-x-1/2 rounded-[50%] border border-[#F3CF68]/55 shadow-[0_0_24px_rgba(243,207,104,0.35)]" />
+            <div className="absolute bottom-2.5 left-1/2 h-7 w-[64%] max-w-[230px] -translate-x-1/2 rounded-[50%] border-2 border-[#FCE188]/75 bg-gradient-to-b from-[#F3CF68]/25 to-[#8A5A0A]/25 shadow-[0_0_20px_rgba(243,207,104,0.5)]" />
+            <div className="absolute bottom-4 left-1/2 h-3.5 w-[58%] max-w-[210px] -translate-x-1/2 rounded-[50%] bg-[#FFF2B0]/25 blur-[1px]" />
+          </div>
+        ) : null}
 
         {/* Speakers Stage Arrangement */}
-        <div className="relative flex flex-wrap items-end justify-center gap-3 pt-4 pb-6">
+        <div className={`relative flex flex-wrap items-end justify-center gap-3 ${hasShare ? 'pt-1 pb-1 scale-90 origin-center' : 'pt-4 pb-6'}`}>
           {stageRowSpeakers.map(renderSpeakerAvatarCard)}
           {speakers.length === 0 ? (
             <p className="py-10 text-xs font-semibold text-white/50">{t.stage} — …</p>
@@ -823,7 +963,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
     </div>
-  );
+    );
+  };
 
   // Reusable Vocabulary Modal / Drawer (IMG_e65c5fd2)
   const renderVocabCards = (compact = false) => (
@@ -1092,6 +1233,61 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </span>
 
             <div className="flex items-center gap-1.5">
+              {/* HD Audio Resync trigger (all participants) */}
+              <button
+                type="button"
+                onClick={() => setAudioSheetOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-full bg-[#083029] border border-[#3EF2DF]/25 px-2.5 text-[10px] font-extrabold text-[#3EF2DF] hover:bg-[#0B453B]"
+                title={t.audioResyncTitle}
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{t.audioHdBtn}</span>
+              </button>
+
+              {/* Share Screen button (Host direct; Non-Host request -> approve -> share) */}
+              <button
+                type="button"
+                onClick={handleShareButtonClick}
+                disabled={!isHost && ctx.screenShareLocked && !isMyScreenShare}
+                title={
+                  isMyScreenShare
+                    ? t.forceStopShare
+                    : ctx.screenShareLocked && !isHost
+                      ? t.shareLocked
+                      : ctx.screenRequestState === 'pending'
+                        ? t.sharePending
+                        : ctx.screenShareApproved && !isHost
+                          ? t.shareStartNow
+                          : t.shareBtn
+                }
+                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[10px] font-extrabold transition ${
+                  isMyScreenShare
+                    ? 'bg-red-600 text-white shadow'
+                    : ctx.screenRequestState === 'pending'
+                      ? 'bg-amber-400/20 border border-amber-400/60 text-amber-200 animate-pulse'
+                      : ctx.screenShareApproved && !isHost
+                        ? 'bg-gradient-to-r from-[#3EF2DF] to-[#23C2B2] text-[#041B18] shadow'
+                        : ctx.screenShareLocked && !isHost
+                          ? 'bg-white/5 text-white/40 cursor-not-allowed'
+                          : 'bg-white/10 text-white/90 hover:bg-white/20'
+                }`}
+              >
+                {ctx.screenShareLocked && !isHost && !isMyScreenShare ? (
+                  <Lock className="h-3.5 w-3.5" />
+                ) : (
+                  <MonitorUp className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isMyScreenShare
+                    ? t.forceStopShare
+                    : ctx.screenRequestState === 'pending'
+                      ? t.reqCancel
+                      : ctx.screenShareApproved && !isHost
+                        ? t.shareStartNow
+                        : t.shareBtn}
+                </span>
+              </button>
+
               {canMod ? (
                 <>
                   <button
@@ -1138,6 +1334,102 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               </p>
             </div>
           </div>
+
+          {/* Host Real-Time Screen Share Request Notifications */}
+          {isHost && ctx.screenRequests.length > 0 ? (
+            <div className="relative z-20 mx-3 mt-2 space-y-1.5">
+              {ctx.screenRequests.map((req) => (
+                <div
+                  key={req.userId}
+                  className="flex items-center justify-between gap-2 rounded-2xl border border-[#3EF2DF]/50 bg-[#062E37]/95 px-3.5 py-2 shadow-lg"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#3EF2DF]/20 text-[#3EF2DF]">
+                      <MonitorUp className="h-4 w-4" />
+                    </span>
+                    <p className="truncate text-xs font-bold text-white">
+                      <strong className="text-[#F3CF68]">{req.name}</strong> {t.shareReqTitle}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => ctx.decideScreenShare(req.userId, 'approved')}
+                      className="rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
+                    >
+                      {t.approve}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => ctx.decideScreenShare(req.userId, 'declined')}
+                      className="rounded-full border border-white/25 bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white/85"
+                    >
+                      {t.decline}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {/* Non-host Screen Share Request Pending / Approved / Toast Banner */}
+          {!isHost && ctx.screenRequestState === 'pending' ? (
+            <div className="relative z-20 mx-3 mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/45 bg-amber-950/75 px-3.5 py-2 text-xs font-bold text-amber-200">
+              <span className="flex items-center gap-2 truncate">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span className="truncate">{t.sharePending}</span>
+              </span>
+              <button
+                type="button"
+                onClick={ctx.cancelScreenShareRequest}
+                className="shrink-0 rounded-full border border-amber-300/45 px-2.5 py-0.5 text-[10px] font-extrabold text-white"
+              >
+                {t.reqCancel}
+              </button>
+            </div>
+          ) : null}
+
+          {ctx.screenPermissionToast ? (
+            <div
+              className={`relative z-20 mx-3 mt-2 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs font-bold shadow-lg ${
+                ctx.screenPermissionToast.kind === 'approved'
+                  ? 'border-[#3EF2DF]/55 bg-[#063A35]/95 text-[#3EF2DF]'
+                  : 'border-amber-400/50 bg-[#2A190C]/95 text-amber-200'
+              }`}
+            >
+              <span className="truncate">
+                {ctx.screenPermissionToast.kind === 'approved'
+                  ? t.shareApprovedToast
+                  : ctx.screenPermissionToast.kind === 'declined'
+                    ? t.shareDeclinedToast
+                    : ctx.screenPermissionToast.kind === 'locked'
+                      ? t.shareLockedToast
+                      : t.shareStoppedToast}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {ctx.screenPermissionToast.kind === 'approved' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ctx.clearScreenPermissionToast();
+                      setShareBoardEditMode(false);
+                      setSharePickerOpen(true);
+                    }}
+                    className="rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
+                  >
+                    {t.shareStartNow}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={ctx.clearScreenPermissionToast}
+                  className="grid h-6 w-6 place-items-center rounded-full bg-white/10 text-white/80"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {/* Autoplay unblock CTA if mobile browser blocked audio */}
           {ctx.audioBlocked ? (
@@ -1731,6 +2023,19 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   </>
                 )}
 
+                {isHost && ctx.activeScreenShare?.sharerUserId === selectedPeer.userId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ctx.hostForceStopScreenShare(selectedPeer.userId);
+                      setSelectedPeer(null);
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-red-600/15 py-2.5 text-xs font-extrabold text-red-600"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" /> {t.forceStopShare}
+                  </button>
+                ) : null}
+
                 {isHost ? (
                   <button
                     type="button"
@@ -1836,6 +2141,20 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               />
               {t.allowReqLbl}
             </label>
+            {isHost ? (
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#52615D] dark:text-[#A9C9C3]">
+                <input
+                  type="checkbox"
+                  checked={ctx.screenShareLocked}
+                  onChange={(e) => ctx.hostForceStopScreenShare(undefined, e.target.checked)}
+                  className="h-4 w-4 accent-[#064E42]"
+                />
+                <span className="flex items-center gap-1.5">
+                  {ctx.screenShareLocked ? <Lock className="h-3.5 w-3.5 text-amber-500" /> : <Unlock className="h-3.5 w-3.5" />}
+                  {t.lockScreenLbl}
+                </span>
+              </label>
+            ) : null}
             <button
               type="button"
               onClick={() => void handleSaveSettings()}
@@ -1844,6 +2163,18 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             >
               {settingsBusy ? <Loader2 className="mx-auto h-4 w-4 animate-spin" /> : t.saveSettings}
             </button>
+            {isHost && ctx.activeScreenShare ? (
+              <button
+                type="button"
+                onClick={() => {
+                  ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId);
+                  setSettingsOpen(false);
+                }}
+                className="w-full rounded-full bg-amber-500/15 py-2.5 text-xs font-extrabold text-amber-700 dark:text-amber-300"
+              >
+                {t.forceStopShare}
+              </button>
+            ) : null}
             {isHost ? (
               <button
                 type="button"
@@ -1948,6 +2279,49 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           </div>
         </div>
       ) : null}
+
+      {/* ======== HD AUDIO CLARITY & RESYNC MODAL ======== */}
+      {audioSheetOpen ? (
+        <div className="fixed inset-0 z-[93] flex items-end justify-center bg-black/60 sm:items-center" onClick={() => setAudioSheetOpen(false)}>
+          <div
+            className="w-full max-w-sm rounded-t-[28px] sm:rounded-[28px] bg-[#071C2B] text-white p-5 pb-7 shadow-2xl border border-[#3EF2DF]/25 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#064E42] text-[#3EF2DF]">
+                  <Volume2 className="h-5 w-5" />
+                </span>
+                <h3 className="text-sm font-extrabold text-white">{t.audioResyncTitle}</h3>
+              </div>
+              <button type="button" onClick={() => setAudioSheetOpen(false)} className="text-white/70">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-white/75">{t.audioResyncSub}</p>
+            <button
+              type="button"
+              disabled={audioResyncBusy}
+              onClick={() => void handleResyncAudio()}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#3EF2DF] to-[#23C2B2] py-2.5 text-sm font-extrabold text-[#041B18] shadow disabled:opacity-60"
+            >
+              {audioResyncBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              <span>{audioResyncDone ? t.audioResyncDone : t.audioResyncAction}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ======== SCREEN / FILE / LESSON BOARD PICKER ======== */}
+      <ScreenSharePickerModal
+        lang={lang}
+        open={sharePickerOpen}
+        onClose={() => setSharePickerOpen(false)}
+        nativeSupported={nativeShareSupported}
+        startNativeShare={() => ctx.startNativeScreenShare(room.title)}
+        presenter={presenter}
+        initialBoardMode={shareBoardEditMode}
+      />
     </div>
   );
 };

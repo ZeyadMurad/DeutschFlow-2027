@@ -16,8 +16,10 @@ import React, {
 import { Loader2, Mic, MicOff, X } from 'lucide-react';
 import {
   LiveAudioSession,
+  type ActiveScreenShare,
   type LiveAudioConnectionState,
   type LivePeerInfo,
+  type ScreenShareRequest,
   type SpeakingQueueItem,
 } from './liveAudioClient';
 import {
@@ -57,6 +59,18 @@ interface ActiveRoom {
   joinedRole: 'host' | 'speaker' | 'listener';
 }
 
+export interface ScreenFrameState {
+  from: string;
+  seq: number;
+  dataUrl: string;
+  label?: string;
+}
+
+export type ScreenPermissionToast = {
+  kind: 'approved' | 'declined' | 'locked' | 'revoked' | 'stopped';
+  by?: string;
+} | null;
+
 interface LiveRoomContextValue {
   active: ActiveRoom | null;
   entering: boolean;
@@ -81,6 +95,28 @@ interface LiveRoomContextValue {
   muteReqToast: string;
   audioBlocked: boolean;
   enableAudioPlayback: () => Promise<void>;
+  resyncAudio: () => Promise<void>;
+  activeScreenShare: ActiveScreenShare | null;
+  localScreenStream: MediaStream | null;
+  remoteScreenStream: MediaStream | null;
+  screenFrame: ScreenFrameState | null;
+  screenShareApproved: boolean;
+  screenRequestState: 'idle' | 'pending';
+  screenShareLocked: boolean;
+  screenRequests: ScreenShareRequest[];
+  screenPermissionToast: ScreenPermissionToast;
+  clearScreenPermissionToast: () => void;
+  requestScreenShare: () => void;
+  cancelScreenShareRequest: () => void;
+  decideScreenShare: (targetUserId: string, decision: 'approved' | 'declined') => void;
+  startNativeScreenShare: (title?: string) => Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'unauthorized' }>;
+  startCustomScreenStream: (
+    stream: MediaStream,
+    opts: { mode: 'screen' | 'file'; title: string; sendSnapshots?: boolean }
+  ) => Promise<boolean>;
+  pushScreenFrame: (dataUrl: string, label?: string) => void;
+  stopScreenShare: () => void;
+  hostForceStopScreenShare: (targetUserId?: string, lockRoom?: boolean) => void;
   vocab: SharedVocabItem[];
   dictSaved: Record<number, string>;
   lastInvitation: { invitationId: string; from: string; senderId: string } | null;
@@ -205,14 +241,56 @@ export const LiveRoomProvider: React.FC<{
   const [roomViewOpen, setRoomViewOpen] = useState(false);
   const [audioTick, setAudioTick] = useState(0);
 
+  // Screen share state (Zoom-style presentation + host controls)
+  const [activeScreenShare, setActiveScreenShare] = useState<ActiveScreenShare | null>(null);
+  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
+  const [screenFrame, setScreenFrame] = useState<ScreenFrameState | null>(null);
+  const [screenShareApproved, setScreenShareApproved] = useState(false);
+  const [screenRequestState, setScreenRequestState] = useState<'idle' | 'pending'>('idle');
+  const [screenShareLocked, setScreenShareLocked] = useState(false);
+  const [screenRequests, setScreenRequests] = useState<ScreenShareRequest[]>([]);
+  const [screenPermissionToast, setScreenPermissionToast] = useState<ScreenPermissionToast>(null);
+
   const sessionRef = useRef<LiveAudioSession | null>(null);
   const activeRef = useRef<ActiveRoom | null>(null);
   const participantsRef = useRef<LivePeerInfo[]>([]);
   const rejoinTimerRef = useRef<number | null>(null);
+  const screenToastTimerRef = useRef<number | null>(null);
   const rejoinAttemptsRef = useRef(0);
   const autoMicDoneRef = useRef(false);
   const myRoleRef = useRef<'host' | 'speaker' | 'listener'>('listener');
   const audioElsMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  const showScreenToast = useCallback((toast: ScreenPermissionToast) => {
+    if (screenToastTimerRef.current !== null) {
+      window.clearTimeout(screenToastTimerRef.current);
+      screenToastTimerRef.current = null;
+    }
+    setScreenPermissionToast(toast);
+    if (toast) {
+      screenToastTimerRef.current = window.setTimeout(() => {
+        screenToastTimerRef.current = null;
+        setScreenPermissionToast(null);
+      }, 5500);
+    }
+  }, []);
+
+  const clearScreenPermissionToast = useCallback(() => {
+    showScreenToast(null);
+  }, [showScreenToast]);
+
+  const resetScreenState = useCallback(() => {
+    setActiveScreenShare(null);
+    setLocalScreenStream(null);
+    setRemoteScreenStreams({});
+    setScreenFrame(null);
+    setScreenShareApproved(false);
+    setScreenRequestState('idle');
+    setScreenShareLocked(false);
+    setScreenRequests([]);
+    showScreenToast(null);
+  }, [showScreenToast]);
 
   // Pre-mark any room vocabulary words already inside the user's Smart Dictionary
   const dictSaved = useMemo(() => {
@@ -265,11 +343,27 @@ export const LiveRoomProvider: React.FC<{
 
   const buildSession = useCallback((): LiveAudioSession => {
     return new LiveAudioSession({
-      onJoined: ({ you, participants: ps, queue: q, recentChat }) => {
+      onJoined: ({ you, participants: ps, queue: q, recentChat, screenShare, screenShareLocked: locked, screenRequests: reqs }) => {
         setMyUserId(you.userId);
         setMyRole(you.role);
         myRoleRef.current = you.role;
         setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
+        setScreenShareApproved(you.role === 'host' || Boolean(you.screenShareApproved));
+        setActiveScreenShare(screenShare || null);
+        setScreenShareLocked(Boolean(locked));
+        setScreenRequests(Array.isArray(reqs) ? reqs : []);
+        setScreenRequestState('idle');
+        setLocalScreenStream(null);
+        setScreenFrame(
+          screenShare?.lastFrame
+            ? {
+                from: screenShare.sharerUserId,
+                seq: screenShare.lastSeq || 0,
+                dataUrl: screenShare.lastFrame,
+                label: screenShare.lastLabel || screenShare.title,
+              }
+            : null
+        );
         participantsRef.current = ps;
         setParticipants(ps);
         setMicMutedPeers((prev) => {
@@ -364,6 +458,7 @@ export const LiveRoomProvider: React.FC<{
         if (userId === myUserIdOf()) {
           setMyRole(role);
           myRoleRef.current = role;
+          if (role === 'host') setScreenShareApproved(true);
           if (role === 'listener') setMicState('off');
           if (typeof isMod === 'boolean' || role === 'host') {
             setMyIsModerator(role === 'host' || Boolean(isMod));
@@ -387,6 +482,7 @@ export const LiveRoomProvider: React.FC<{
         setMyRole(role);
         myRoleRef.current = role;
         setMyIsModerator(role === 'host' || isModerator);
+        if (role === 'host') setScreenShareApproved(true);
         if (role === 'listener') setMicState('off');
       },
       onRoomUpdated: (updatedRoom) => {
@@ -410,10 +506,12 @@ export const LiveRoomProvider: React.FC<{
         setMicState('off');
       },
       onRemoved: (reason) => {
+        resetScreenState();
         setClosed({ reason: reason === 'removed' ? 'removed' : reason === 'replaced' ? 'replaced' : 'removed' });
         finishSession(false);
       },
       onRoomEnded: (reason) => {
+        resetScreenState();
         setClosed({ reason: reason === 'host_left' ? 'hostLeft' : 'hostEnded' });
         finishSession(false);
       },
@@ -421,6 +519,57 @@ export const LiveRoomProvider: React.FC<{
       onError: (m) => setMicError(m),
       onPeerAudio: () => {
         setAudioTick((k) => k + 1);
+      },
+      onPeerScreenStream: (userId, stream) => {
+        setRemoteScreenStreams((prev) => {
+          const next = { ...prev };
+          if (stream) next[userId] = stream;
+          else delete next[userId];
+          return next;
+        });
+      },
+      onScreenShareState: ({ share, locked, stoppedByHost, stoppedUserId }) => {
+        setActiveScreenShare(share);
+        setScreenShareLocked(locked);
+        if (!share) {
+          setScreenFrame(null);
+          setRemoteScreenStreams({});
+        }
+        if (stoppedByHost && stoppedUserId && stoppedUserId === myUserIdOf()) {
+          setLocalScreenStream(null);
+        }
+      },
+      onScreenSharePermission: ({ approved, reason, by }) => {
+        const isAllowed = myRoleRef.current === 'host' || approved;
+        setScreenShareApproved(isAllowed);
+        setScreenRequestState('idle');
+        if (!approved) {
+          setLocalScreenStream(null);
+          showScreenToast({
+            kind: reason === 'locked' ? 'locked' : reason === 'revoked' ? 'revoked' : 'declined',
+            by,
+          });
+        } else if (myRoleRef.current !== 'host') {
+          showScreenToast({ kind: 'approved', by });
+        }
+      },
+      onScreenShareRequestStatus: (status) => {
+        setScreenRequestState(status);
+      },
+      onScreenShareRequests: (requests) => {
+        setScreenRequests(requests);
+      },
+      onScreenShareForceStopped: ({ byHost, by }) => {
+        setLocalScreenStream(null);
+        if (myRoleRef.current !== 'host') {
+          setScreenShareApproved(false);
+        }
+        if (byHost) {
+          showScreenToast({ kind: 'stopped', by });
+        }
+      },
+      onScreenFrame: (frame) => {
+        setScreenFrame(frame);
       },
       onPlaybackBlocked: (blocked) => {
         setAudioBlocked(blocked);
@@ -458,7 +607,7 @@ export const LiveRoomProvider: React.FC<{
     function myUserIdOf(): string {
       return sessionRef.current?.myId || '';
     }
-  }, [finishSession, scheduleRejoin, t.noMicDev, t.noMicPerm, t.noMicUnavail]);
+  }, [finishSession, resetScreenState, scheduleRejoin, showScreenToast, t.noMicDev, t.noMicPerm, t.noMicUnavail]);
 
   // --- actions -------------------------------------------------------------
 
@@ -466,6 +615,8 @@ export const LiveRoomProvider: React.FC<{
     const unlocked = await sessionRef.current?.resumePlayback();
     let blocked = unlocked === false;
     for (const el of audioElsMapRef.current.values()) {
+      el.muted = false;
+      el.volume = 1;
       if (el.srcObject && el.paused) {
         try {
           await el.play();
@@ -478,11 +629,121 @@ export const LiveRoomProvider: React.FC<{
     setAudioTick((k) => k + 1);
   }, []);
 
+  const resyncAudio = useCallback(async () => {
+    const res = await sessionRef.current?.resyncAudio();
+    if (res && !res.ok && myRoleRef.current !== 'listener') {
+      setMicState('error');
+    }
+    for (const [peerId, el] of audioElsMapRef.current.entries()) {
+      const stream = sessionRef.current?.getRemoteStream(peerId);
+      if (stream) {
+        el.srcObject = null;
+        el.srcObject = stream;
+        el.muted = false;
+        el.volume = 1;
+        await el.play().catch(() => setAudioBlocked(true));
+      }
+    }
+    setAudioTick((k) => k + 1);
+  }, []);
+
+  const requestScreenShare = useCallback(() => {
+    sessionRef.current?.requestScreenShare();
+  }, []);
+
+  const cancelScreenShareRequest = useCallback(() => {
+    sessionRef.current?.cancelScreenShareRequest();
+    setScreenRequestState('idle');
+  }, []);
+
+  const decideScreenShare = useCallback((targetUserId: string, decision: 'approved' | 'declined') => {
+    sessionRef.current?.decideScreenShare(targetUserId, decision);
+    setScreenRequests((prev) => prev.filter((r) => r.userId !== targetUserId));
+  }, []);
+
+  const startCustomScreenStream = useCallback(
+    async (
+      stream: MediaStream,
+      opts: { mode: 'screen' | 'file'; title: string; sendSnapshots?: boolean }
+    ): Promise<boolean> => {
+      const s = sessionRef.current;
+      if (!s) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        return false;
+      }
+      const ok = await s.startScreenStream(stream, opts);
+      if (!ok) return false;
+      setLocalScreenStream(stream);
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.addEventListener('ended', () => {
+          setLocalScreenStream((cur) => (cur === stream ? null : cur));
+        });
+      }
+      return true;
+    },
+    []
+  );
+
+  const startNativeScreenShare = useCallback(
+    async (title?: string): Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'unauthorized' }> => {
+      const s = sessionRef.current;
+      if (!s || !s.isScreenApproved) {
+        return { ok: false, reason: 'unauthorized' };
+      }
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+      ) {
+        return { ok: false, reason: 'unsupported' };
+      }
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            frameRate: { ideal: 15, max: 30 },
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+          },
+          audio: false,
+        });
+        const label =
+          (title || '').trim() ||
+          stream.getVideoTracks()[0]?.label ||
+          activeRef.current?.room.title ||
+          'Screen';
+        const ok = await startCustomScreenStream(stream, {
+          mode: 'screen',
+          title: label,
+          sendSnapshots: true,
+        });
+        return ok ? { ok: true } : { ok: false, reason: 'unauthorized' };
+      } catch {
+        return { ok: false, reason: 'denied' };
+      }
+    },
+    [startCustomScreenStream]
+  );
+
+  const pushScreenFrame = useCallback((dataUrl: string, label?: string) => {
+    sessionRef.current?.pushScreenFrame(dataUrl, label);
+  }, []);
+
+  const stopScreenShare = useCallback(() => {
+    sessionRef.current?.stopScreenShare();
+    setLocalScreenStream(null);
+  }, []);
+
+  const hostForceStopScreenShare = useCallback((targetUserId?: string, lockRoom?: boolean) => {
+    sessionRef.current?.forceStopScreenShare(targetUserId, lockRoom);
+  }, []);
+
   const joinRoom = useCallback(
     async (roomId: string): Promise<boolean> => {
       setEntering(true);
       try {
         finishSession(true);
+        resetScreenState();
         const session = buildSession();
         // Unlock playback AudioContext synchronously inside user's Join/Create click gesture!
         void session.resumePlayback();
@@ -493,6 +754,7 @@ export const LiveRoomProvider: React.FC<{
         setMyRole(res.role);
         myRoleRef.current = res.role;
         setMyIsModerator(res.role === 'host' || Boolean(res.isModerator));
+        setScreenShareApproved(res.role === 'host');
         setClosed(null);
         setChat([]);
         setUnreadChatCount(0);
@@ -517,12 +779,13 @@ export const LiveRoomProvider: React.FC<{
         setEntering(false);
       }
     },
-    [buildSession, finishSession]
+    [buildSession, finishSession, resetScreenState]
   );
 
   const leaveRoom = useCallback(async () => {
     const act = activeRef.current;
     finishSession(true);
+    resetScreenState();
     activeRef.current = null;
     participantsRef.current = [];
     setActive(null);
@@ -540,9 +803,10 @@ export const LiveRoomProvider: React.FC<{
         // best-effort
       }
     }
-  }, [finishSession]);
+  }, [finishSession, resetScreenState]);
 
   const dismissClosed = useCallback(() => {
+    resetScreenState();
     activeRef.current = null;
     participantsRef.current = [];
     setActive(null);
@@ -550,7 +814,7 @@ export const LiveRoomProvider: React.FC<{
     setClosed(null);
     setMyIsModerator(false);
     setIncomingStageInvite(null);
-  }, []);
+  }, [resetScreenState]);
 
   const toggleMic = useCallback(async () => {
     const s = sessionRef.current;
@@ -680,11 +944,12 @@ export const LiveRoomProvider: React.FC<{
       await endLiveRoom(act.room.id).catch(() => undefined);
     }
     finishSession(false);
+    resetScreenState();
     activeRef.current = null;
     setActive(null);
     setRoomViewOpen(false);
     setMyIsModerator(false);
-  }, [finishSession]);
+  }, [finishSession, resetScreenState]);
 
   const updateRoomSettings = useCallback(
     async (patch: {
@@ -823,6 +1088,8 @@ export const LiveRoomProvider: React.FC<{
               return;
             }
             audioElsMapRef.current.set(p.userId, el);
+            el.muted = false;
+            el.volume = 1;
             const stream = sessionRef.current?.getRemoteStream(p.userId);
             if (stream && el.srcObject !== stream) {
               el.srcObject = stream;
@@ -837,6 +1104,8 @@ export const LiveRoomProvider: React.FC<{
           playsInline
           onLoadedMetadata={(e) => {
             const el = e.currentTarget;
+            el.muted = false;
+            el.volume = 1;
             if (el.paused) {
               el.play()
                 .then(() => setAudioBlocked(false))
@@ -850,6 +1119,10 @@ export const LiveRoomProvider: React.FC<{
   }, [active, audioTick, participants, myUserId]);
 
   const canModerate = myRole === 'host' || myIsModerator;
+  const remoteScreenStream =
+    activeScreenShare && activeScreenShare.sharerUserId !== myUserId
+      ? remoteScreenStreams[activeScreenShare.sharerUserId] || null
+      : null;
 
   const value: LiveRoomContextValue = {
     active,
@@ -875,6 +1148,25 @@ export const LiveRoomProvider: React.FC<{
     muteReqToast,
     audioBlocked,
     enableAudioPlayback,
+    resyncAudio,
+    activeScreenShare,
+    localScreenStream,
+    remoteScreenStream,
+    screenFrame,
+    screenShareApproved,
+    screenRequestState,
+    screenShareLocked,
+    screenRequests,
+    screenPermissionToast,
+    clearScreenPermissionToast,
+    requestScreenShare,
+    cancelScreenShareRequest,
+    decideScreenShare,
+    startNativeScreenShare,
+    startCustomScreenStream,
+    pushScreenFrame,
+    stopScreenShare,
+    hostForceStopScreenShare,
     vocab,
     dictSaved,
     lastInvitation,
