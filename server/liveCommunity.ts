@@ -548,7 +548,7 @@ export function createLiveCommunityRouter(): express.Router {
               ) sub) AS participant_previews
        FROM live_rooms r JOIN user_profiles up ON up.user_id = r.owner_id
        WHERE r.status IN ('live','scheduled') AND ${visibility}
-       ORDER BY r.status = 'live' DESC, r.created_at DESC
+       ORDER BY (r.owner_id = $1 AND r.status = 'live') DESC, r.status = 'live' DESC, r.created_at DESC
        LIMIT 60`,
       params
     );
@@ -565,6 +565,7 @@ export function createLiveCommunityRouter(): express.Router {
       const hasCover = Boolean(room.cover_data && room.cover_data.length > 0);
       delete room.cover_data;
       return publicRoom(room, {
+        isOwner: room.owner_id === session.sub,
         hostName: room.owner_name || room.owner_username,
         hostUsername: room.owner_username,
         hostAvatarV: Date.parse(String(room.owner_updated_at || '')) || 0,
@@ -764,7 +765,7 @@ export function createLiveCommunityRouter(): express.Router {
     });
   });
 
-  // ----- rooms: leave -----
+  // ----- rooms: leave (even Host temporary leave preserves the live room!) -----
   router.post('/api/live/rooms/:id/leave', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);
@@ -772,11 +773,12 @@ export function createLiveCommunityRouter(): express.Router {
       res.json({ ok: true });
       return;
     }
-    if (room.owner_id === session.sub && room.status === 'live') {
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (body.endRoom === true && room.owner_id === session.sub && room.status === 'live') {
       await query(`UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1`, [room.id]);
       await closeParticipantRows(room.id, session.sub);
       await query(`UPDATE live_room_participants SET left_at = now() WHERE room_id = $1 AND user_id = $2`, [room.id, session.sub]);
-      closeRoom(room.id, 'host_left');
+      closeRoom(room.id, 'host_ended');
       res.json({ ok: true, ended: true });
       return;
     }
@@ -789,7 +791,7 @@ export function createLiveCommunityRouter(): express.Router {
       type: 'presence',
       participants: participants.map((p) => ({ ...p, live: isUserLiveNow(p.userId) })),
     });
-    res.json({ ok: true });
+    res.json({ ok: true, ended: false });
   });
 
   // ----- rooms: end (host) -----

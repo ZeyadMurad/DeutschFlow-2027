@@ -158,6 +158,13 @@ const T = {
     audioResyncSub: 'تعمل الغرفة بصوت Opus 48kHz منخفض التأخير مع عزل الصدى التلقائي.',
     audioResyncAction: 'إعادة مزامنة الصوت الآن',
     audioResyncDone: 'تمت مزامنة مسار الصوت ✓',
+    hostExitTitle: 'مغادرة الغرفة',
+    hostExitSub: 'اختر إن كنت تريد إبقاء الغرفة مفتوحة للعودة لاحقاً أم إنهاءها للجميع.',
+    hostExitKeep: 'مغادرة مؤقتة (تبقى الغرفة مفتوحة)',
+    hostExitKeepSub: 'يبقى المشاركون في الغرفة ويمكنك إعادة الانضمام في أي وقت.',
+    hostExitEnd: 'إنهاء الغرفة للجميع',
+    hostExitEndSub: 'تُغلق الجلسة فوراً ويخرج جميع المشاركين.',
+    stayInRoom: 'البقاء في الغرفة',
   },
   en: {
     lobby: 'Lobby',
@@ -264,6 +271,13 @@ const T = {
     audioResyncSub: '48kHz fullband Opus with hardware echo cancellation & 20ms jitter buffer.',
     audioResyncAction: 'Resync Audio Now',
     audioResyncDone: 'Audio synchronized ✓',
+    hostExitTitle: 'Leave Room',
+    hostExitSub: 'Choose whether to keep the room live so you can rejoin later, or end it for everyone.',
+    hostExitKeep: 'Leave Temporarily (Keep Room Live)',
+    hostExitKeepSub: 'Participants stay inside and you can rejoin anytime from Live Rooms.',
+    hostExitEnd: 'End Room for Everyone',
+    hostExitEndSub: 'Closes the session immediately for all participants.',
+    stayInRoom: 'Stay in Room',
   },
   de: {
     lobby: 'Lobby',
@@ -370,6 +384,13 @@ const T = {
     audioResyncSub: '48kHz Opus mit Hardware-Echounterdrückung und 20ms Jitter-Puffer.',
     audioResyncAction: 'Audio jetzt synchronisieren',
     audioResyncDone: 'Audio synchronisiert ✓',
+    hostExitTitle: 'Raum verlassen',
+    hostExitSub: 'Wähle, ob der Raum offen bleibt oder für alle beendet wird.',
+    hostExitKeep: 'Vorübergehend verlassen (Raum bleibt offen)',
+    hostExitKeepSub: 'Teilnehmer bleiben im Raum und du kannst jederzeit wieder beitreten.',
+    hostExitEnd: 'Raum für alle beenden',
+    hostExitEndSub: 'Beendet die Sitzung sofort für alle Teilnehmer.',
+    stayInRoom: 'Im Raum bleiben',
   },
 } as const;
 
@@ -509,6 +530,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [audioSheetOpen, setAudioSheetOpen] = useState(false);
   const [audioResyncBusy, setAudioResyncBusy] = useState(false);
   const [audioResyncDone, setAudioResyncDone] = useState(false);
+  const [hostExitModalOpen, setHostExitModalOpen] = useState(false);
+  const [hostExitBusy, setHostExitBusy] = useState(false);
 
   const presenter = useLessonPresenter({
     startCustomScreenStream: ctx.startCustomScreenStream,
@@ -521,9 +544,14 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
+  const wasSharingRef = useRef(false);
 
   useEffect(() => {
-    if (!ctx.activeScreenShare || ctx.activeScreenShare.sharerUserId !== ctx.myUserId) {
+    const sharingMine = Boolean(ctx.activeScreenShare && ctx.activeScreenShare.sharerUserId === ctx.myUserId);
+    if (sharingMine) {
+      wasSharingRef.current = true;
+    } else if (wasSharingRef.current) {
+      wasSharingRef.current = false;
       presenter.clearPresenter();
     }
   }, [ctx.activeScreenShare, ctx.myUserId, presenter.clearPresenter]);
@@ -768,6 +796,14 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     setAudioResyncBusy(false);
     setAudioResyncDone(true);
     window.setTimeout(() => setAudioResyncDone(false), 3000);
+  };
+
+  const handleLeavePress = () => {
+    if (isHost) {
+      setHostExitModalOpen(true);
+    } else {
+      void ctx.leaveRoom();
+    }
   };
 
   // Reusable Stage + Listeners block
@@ -1312,7 +1348,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               ) : null}
               <button
                 type="button"
-                onClick={() => void ctx.leaveRoom()}
+                onClick={handleLeavePress}
                 className="grid h-8 w-8 place-items-center rounded-full text-white/90 hover:bg-red-600/80"
                 aria-label={t.leave}
               >
@@ -1574,7 +1610,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
 
             <button
               type="button"
-              onClick={() => void ctx.leaveRoom()}
+              onClick={handleLeavePress}
               className="flex flex-col items-center gap-1"
               title={t.leave}
             >
@@ -2304,6 +2340,80 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             >
               {audioResyncBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               <span>{audioResyncDone ? t.audioResyncDone : t.audioResyncAction}</span>
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ======== HOST EXIT CHOICE MODAL (Keep Room Live vs End for Everyone) ======== */}
+      {hostExitModalOpen && isHost ? (
+        <div
+          className="fixed inset-0 z-[94] flex items-end justify-center bg-black/65 sm:items-center"
+          onClick={() => {
+            if (!hostExitBusy) setHostExitModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-t-[28px] sm:rounded-[28px] bg-[#071C2B] text-white p-5 pb-7 shadow-2xl border border-[#E5B94F]/35 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#E5B94F]/15 text-[#F3CF68]">
+                  <Crown className="h-5 w-5" />
+                </span>
+                <h3 className="text-base font-extrabold text-white">{t.hostExitTitle}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={hostExitBusy}
+                onClick={() => setHostExitModalOpen(false)}
+                className="text-white/70 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-white/75">{t.hostExitSub}</p>
+
+            <button
+              type="button"
+              disabled={hostExitBusy}
+              onClick={() => {
+                setHostExitBusy(true);
+                void ctx.leaveRoom({ endRoom: false }).finally(() => {
+                  setHostExitBusy(false);
+                  setHostExitModalOpen(false);
+                });
+              }}
+              className="w-full rounded-2xl border border-[#E5B94F]/60 bg-gradient-to-r from-[#064E42] to-[#083B33] p-3.5 text-start transition hover:border-[#F3CF68] disabled:opacity-50"
+            >
+              <span className="block text-sm font-extrabold text-[#F3CF68]">{t.hostExitKeep}</span>
+              <span className="mt-0.5 block text-[11px] font-medium text-white/75">{t.hostExitKeepSub}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={hostExitBusy}
+              onClick={() => {
+                setHostExitBusy(true);
+                void ctx.hostEnd().finally(() => {
+                  setHostExitBusy(false);
+                  setHostExitModalOpen(false);
+                });
+              }}
+              className="w-full rounded-2xl border border-red-500/45 bg-red-950/55 p-3.5 text-start transition hover:bg-red-900/60 disabled:opacity-50"
+            >
+              <span className="block text-sm font-extrabold text-red-300">{t.hostExitEnd}</span>
+              <span className="mt-0.5 block text-[11px] font-medium text-red-200/75">{t.hostExitEndSub}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={hostExitBusy}
+              onClick={() => setHostExitModalOpen(false)}
+              className="w-full rounded-full border border-white/15 bg-white/5 py-2.5 text-xs font-bold text-white/80 hover:bg-white/10"
+            >
+              {t.stayInRoom}
             </button>
           </div>
         </div>

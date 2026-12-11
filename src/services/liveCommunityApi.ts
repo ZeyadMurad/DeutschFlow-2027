@@ -52,6 +52,7 @@ export interface LiveRoom {
   hostName?: string;
   hostUsername?: string;
   hostAvatarV?: number;
+  isOwner?: boolean;
   participants?: number;
   speakerCount?: number;
   liveCount?: number;
@@ -264,8 +265,14 @@ export function joinLiveRoom(roomId: string): Promise<{
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
 }
 
-export function leaveLiveRoom(roomId: string): Promise<{ ok: boolean; ended?: boolean }> {
-  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/leave`, { method: 'POST' });
+export function leaveLiveRoom(
+  roomId: string,
+  opts: { endRoom?: boolean } = {}
+): Promise<{ ok: boolean; ended?: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/leave`, {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
 }
 
 export function endLiveRoom(roomId: string): Promise<{ ok: boolean }> {

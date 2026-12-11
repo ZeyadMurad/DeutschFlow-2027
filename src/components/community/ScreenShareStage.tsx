@@ -15,9 +15,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  Clock,
   Columns2,
+  Download,
   Edit3,
   Eraser,
+  Eye,
+  EyeOff,
+  FilePlus2,
   FileText,
   Film,
   Highlighter,
@@ -38,6 +43,7 @@ import {
   Presentation,
   Radio,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -128,6 +134,18 @@ const T_SHARE = {
     fileErr: 'تعذر قراءة الملف — جرب PowerPoint (.pptx) أو PDF أو صورة أو فيديو.',
     pptLegacyHint: 'ملفات .ppt القديمة غير مدعومة مباشرة؛ احفظ الملف بصيغة .pptx أو PDF.',
     close: 'إغلاق',
+    toolRadial: 'أدوات السبورة',
+    toolAddPage: 'إضافة صفحة جديدة',
+    toolCurtain: 'ستارة الشرح',
+    toolTimer: 'مؤقت الحصة',
+    toolDownload: 'حفظ لقطة PNG',
+    templateLabel: 'تخطيط السبورة',
+    tplBlank: 'حرة',
+    tplGrid: 'مسطرة',
+    tplVocab: 'مفردات',
+    tplDialogue: 'حوار',
+    timerStop: 'إيقاف المؤقت',
+    curtainDrag: 'اسحب الستارة للكشف',
   },
   en: {
     shareTitle: 'Share Screen, Whiteboard & Slides',
@@ -196,6 +214,18 @@ const T_SHARE = {
     fileErr: 'Could not load file — try .pptx, .pdf, image, or video.',
     pptLegacyHint: 'Legacy .ppt format is unsupported; save/export as .pptx or .pdf.',
     close: 'Close',
+    toolRadial: 'Studio Tools',
+    toolAddPage: 'Add New Page',
+    toolCurtain: 'Reveal Curtain',
+    toolTimer: 'Lesson Timer',
+    toolDownload: 'Save PNG Snapshot',
+    templateLabel: 'Board Layout',
+    tplBlank: 'Clean',
+    tplGrid: 'Lines',
+    tplVocab: 'Vocab',
+    tplDialogue: 'Dialogue',
+    timerStop: 'Stop Timer',
+    curtainDrag: 'Drag curtain to reveal',
   },
   de: {
     shareTitle: 'Bildschirm, Tafel & Präsentation teilen',
@@ -264,13 +294,33 @@ const T_SHARE = {
     fileErr: 'Datei konnte nicht geladen werden — bitte .pptx, .pdf, Bild oder Video wählen.',
     pptLegacyHint: 'Altes .ppt-Format wird nicht unterstützt — bitte als .pptx oder .pdf speichern.',
     close: 'Schließen',
+    toolRadial: 'Tafel-Werkzeuge',
+    toolAddPage: 'Neue Seite',
+    toolCurtain: 'Abdeckvorhang',
+    toolTimer: 'Unterrichts-Timer',
+    toolDownload: 'PNG speichern',
+    templateLabel: 'Tafel-Layout',
+    tplBlank: 'Frei',
+    tplGrid: 'Liniert',
+    tplVocab: 'Vokabeln',
+    tplDialogue: 'Dialog',
+    timerStop: 'Timer stoppen',
+    curtainDrag: 'Zum Aufdecken ziehen',
   },
 } as const;
 
 export type DrawTool = 'pen' | 'highlighter' | 'select' | 'eraser' | 'shape' | 'text' | 'laser';
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'circle';
 export type BoardTheme = 'dark' | 'emerald' | 'light';
+export type BoardTemplate = 'blank' | 'grid' | 'vocab' | 'dialogue';
 export type VideoFitMode = 'contain' | 'cover' | 'sticker';
+
+export interface BoardPageData {
+  heading: string;
+  body: string;
+  theme: BoardTheme;
+  template: BoardTemplate;
+}
 
 export interface StickerBox {
   x: number; // normalized 0..1 of canvas width
@@ -350,6 +400,7 @@ export type PresentationSource =
       heading: string;
       body: string;
       theme: BoardTheme;
+      template?: BoardTemplate;
     };
 
 const BROADCAST_COLORS = [
@@ -542,7 +593,13 @@ function estimateTextNormBox(item: TextAnnotation, W = 1280, H = 720): StickerBo
   };
 }
 
-function drawBoardBackdrop(g: CanvasRenderingContext2D, W: number, H: number, theme: BoardTheme) {
+function drawBoardBackdrop(
+  g: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  theme: BoardTheme,
+  template: BoardTemplate = 'blank'
+) {
   if (theme === 'light') {
     g.fillStyle = '#F8F6EF';
     g.fillRect(0, 0, W, H);
@@ -569,6 +626,57 @@ function drawBoardBackdrop(g: CanvasRenderingContext2D, W: number, H: number, th
     }
   }
   g.restore();
+
+  if (template === 'grid') {
+    g.save();
+    g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.14)' : 'rgba(62,242,223,0.12)';
+    g.lineWidth = 1.25;
+    for (let ly = 84; ly < H - 30; ly += 52) {
+      g.beginPath();
+      g.moveTo(40, ly);
+      g.lineTo(W - 40, ly);
+      g.stroke();
+    }
+    g.restore();
+  } else if (template === 'vocab') {
+    g.save();
+    const inkCol = theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(229,185,79,0.28)';
+    g.strokeStyle = inkCol;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(W * 0.44, 54);
+    g.lineTo(W * 0.44, H - 40);
+    g.moveTo(44, 108);
+    g.lineTo(W - 44, 108);
+    g.stroke();
+
+    g.fillStyle = theme === 'light' ? '#064E42' : '#F3CF68';
+    g.font = '800 22px system-ui, -apple-system, sans-serif';
+    g.textAlign = 'start';
+    g.fillText('Das Wort / المصطلح', 54, 88);
+    g.fillText('Bedeutung & Beispiel / المعنى والمثال', W * 0.44 + 24, 88);
+    g.restore();
+  } else if (template === 'dialogue') {
+    g.save();
+    const cardBg = theme === 'light' ? 'rgba(6,78,66,0.05)' : 'rgba(255,255,255,0.04)';
+    const cardBorder = theme === 'light' ? 'rgba(6,78,66,0.18)' : 'rgba(62,242,223,0.22)';
+    g.fillStyle = cardBg;
+    g.strokeStyle = cardBorder;
+    g.lineWidth = 2;
+    drawRoundedRect(g, 42, 46, W * 0.44, H - 92, 18);
+    g.fill();
+    g.stroke();
+    drawRoundedRect(g, W * 0.52, 46, W * 0.44, H - 92, 18);
+    g.fill();
+    g.stroke();
+    g.fillStyle = theme === 'light' ? '#064E42' : '#3EF2DF';
+    g.font = '800 22px system-ui, -apple-system, sans-serif';
+    g.textAlign = 'start';
+    g.fillText('Person A', 66, 86);
+    g.fillStyle = theme === 'light' ? '#A46F10' : '#F3CF68';
+    g.fillText('Person B', W * 0.52 + 24, 86);
+    g.restore();
+  }
 
   g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.12)' : 'rgba(62,242,223,0.18)';
   g.lineWidth = 2;
@@ -626,6 +734,13 @@ export function useLessonPresenter(opts: {
   const [videoTime, setVideoTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
 
+  // Multi-page whiteboard & studio widgets
+  const [boardTotalPages, setBoardTotalPages] = useState(1);
+  const [curtainOpen, setCurtainOpen] = useState(false);
+  const [curtainFraction, setCurtainFraction] = useState(0.45);
+  const [timerRemaining, setTimerRemaining] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+
   // PPTX slide audio playback state
   const [slideAudioPlaying, setSlideAudioPlaying] = useState(false);
 
@@ -641,12 +756,16 @@ export function useLessonPresenter(opts: {
   // Mutable refs for 120fps O(1) drawing loop without React re-render stalls
   const laserPosRef = useRef<{ x: number; y: number } | null>(null);
   const annotationsByPageRef = useRef<Map<number, Array<StrokeAnnotation | ShapeAnnotation>>>(new Map());
+  const textItemsByPageRef = useRef<Map<number, TextAnnotation[]>>(new Map());
+  const stickersByPageRef = useRef<Map<number, BoardImageSticker[]>>(new Map());
+  const boardPagesRef = useRef<BoardPageData[]>([]);
   const textItemsRef = useRef<TextAnnotation[]>([]);
   const stickersRef = useRef<BoardImageSticker[]>([]);
   const draftItemRef = useRef<StrokeAnnotation | ShapeAnnotation | null>(null);
   const lastDrawnPointIdxRef = useRef(0);
 
-  // WebAudio media router for video & PPTX slide audio broadcast
+  // WebAudio media router + hidden DOM host so mobile browsers never throttle background video audio
+  const hiddenMediaHostRef = useRef<HTMLDivElement | null>(null);
   const mediaAudioCtxRef = useRef<AudioContext | null>(null);
   const mediaMonitorGainRef = useRef<GainNode | null>(null);
   const videoUrlRef = useRef<string | null>(null);
@@ -661,6 +780,9 @@ export function useLessonPresenter(opts: {
   const videoFitModeRef = useRef<VideoFitMode>('contain');
   const videoBoxRef = useRef<StickerBox>({ x: 0.04, y: 0.07, w: 0.44, h: 0.48 });
   const spotlightIdRef = useRef<string | null>(null);
+  const curtainOpenRef = useRef(false);
+  const curtainFracRef = useRef(0.45);
+  const timerRemRef = useRef(0);
 
   sourceRef.current = source;
   pageRef.current = page;
@@ -670,8 +792,37 @@ export function useLessonPresenter(opts: {
   videoFitModeRef.current = videoFitMode;
   videoBoxRef.current = videoBox;
   spotlightIdRef.current = spotlightStickerId;
+  curtainOpenRef.current = curtainOpen;
+  curtainFracRef.current = curtainFraction;
+  timerRemRef.current = timerRemaining;
   textItemsRef.current = textItems;
   stickersRef.current = stickers;
+
+  const ensureHiddenMediaHost = useCallback((): HTMLDivElement | null => {
+    if (typeof document === 'undefined') return null;
+    if (!hiddenMediaHostRef.current) {
+      const div = document.createElement('div');
+      div.setAttribute('aria-hidden', 'true');
+      div.style.cssText =
+        'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:-1;';
+      document.body.appendChild(div);
+      hiddenMediaHostRef.current = div;
+    }
+    return hiddenMediaHostRef.current;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hiddenMediaHostRef.current) {
+        try {
+          hiddenMediaHostRef.current.remove();
+        } catch {
+          // ignore
+        }
+        hiddenMediaHostRef.current = null;
+      }
+    };
+  }, []);
 
   const ensureCanvases = useCallback(() => {
     if (!canvasRef.current) {
@@ -910,7 +1061,40 @@ export function useLessonPresenter(opts: {
     ctx.drawImage(ink, 0, 0, W, H);
     ctx.restore();
 
-    // 6. Spotlight Lightbox Popup (when teacher taps a pinned sticker to inspect full screen!)
+    // 6. Presentation Spotlight Reveal Curtain (when enabled by presenter!)
+    if (curtainOpenRef.current && !spotlightIdRef.current) {
+      const cy = Math.max(0.05, Math.min(0.95, curtainFracRef.current)) * H;
+      ctx.save();
+      ctx.fillStyle = 'rgba(2, 14, 22, 0.94)';
+      ctx.fillRect(0, cy, W, H - cy);
+      ctx.strokeStyle = '#F3CF68';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, cy);
+      ctx.lineTo(W, cy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 7. Broadcast Lesson Timer Badge (visible to all participants on the composite frame)
+    if (timerRemRef.current > 0) {
+      const lbl = formatVideoTime(timerRemRef.current);
+      ctx.save();
+      drawRoundedRect(ctx, W - 134, 20, 114, 40, 20);
+      ctx.fillStyle = 'rgba(3, 19, 29, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = timerRemRef.current <= 10 ? '#FF453A' : '#F3CF68';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = timerRemRef.current <= 10 ? '#FCA5A5' : '#F3CF68';
+      ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, W - 77, 41);
+      ctx.restore();
+    }
+
+    // 8. Spotlight Lightbox Popup (when teacher taps a pinned sticker to inspect full screen!)
     if (spotlightIdRef.current) {
       const spot = stickersRef.current.find((s) => s.id === spotlightIdRef.current);
       if (spot) {
@@ -937,7 +1121,7 @@ export function useLessonPresenter(opts: {
       }
     }
 
-    // 7. Broadcast Red Laser Pointer (in screen space so tip always tracks pointer!)
+    // 9. Broadcast Red Laser Pointer (in screen space so tip always tracks pointer!)
     const lp = laserPosRef.current;
     if (lp) {
       const lx = ((lp.x + p.x - 0.5) * z + 0.5) * W;
@@ -988,12 +1172,41 @@ export function useLessonPresenter(opts: {
     [renderCompositeOnly, ensureCanvases, pushScreenFrame, currentLabel]
   );
 
-  // Sync composite whenever reactive UI layers change (stickers, text, spotlight, zoom, pan, fit mode)
+  // Sync composite whenever reactive UI layers change (stickers, text, spotlight, curtain, timer, zoom, pan, fit mode)
   useEffect(() => {
     if (!source) return;
     redrawInkLayer();
     flushComposite(true, 0);
-  }, [source, stickers, textItems, spotlightStickerId, videoFitMode, videoBox, zoom, pan, redrawInkLayer, flushComposite]);
+  }, [
+    source,
+    stickers,
+    textItems,
+    spotlightStickerId,
+    curtainOpen,
+    curtainFraction,
+    timerRemaining,
+    videoFitMode,
+    videoBox,
+    zoom,
+    pan,
+    redrawInkLayer,
+    flushComposite,
+  ]);
+
+  // Countdown tick for Broadcast Lesson Timer
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => {
+      setTimerRemaining((prev) => {
+        if (prev <= 1) {
+          setTimerRunning(false);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
 
   // Render static base layer (board backdrop, PDF full height, PPTX slide, or text slide)
   useEffect(() => {
@@ -1071,7 +1284,7 @@ export function useLessonPresenter(opts: {
           if (y > H - 40) break;
         }
       } else if (source.kind === 'board') {
-        drawBoardBackdrop(g, W, H, source.theme);
+        drawBoardBackdrop(g, W, H, source.theme, source.template || 'blank');
         if (source.heading.trim() || source.body.trim()) {
           let curY = 72;
           if (source.heading.trim()) {
@@ -1161,36 +1374,42 @@ export function useLessonPresenter(opts: {
     setSlideAudioPlaying(false);
   }, []);
 
-  const disposeVideoOnly = useCallback(() => {
-    void setMediaAudioTrack(null);
-    if (mediaAudioCtxRef.current) {
-      try {
-        void mediaAudioCtxRef.current.close();
-      } catch {
-        // ignore
+  const disposeVideoOnly = useCallback(
+    (clearRemoteAudio = true) => {
+      if (clearRemoteAudio) {
+        void setMediaAudioTrack(null);
       }
-      mediaAudioCtxRef.current = null;
-      mediaMonitorGainRef.current = null;
-    }
-    if (boardVideoRef.current) {
-      try {
-        boardVideoRef.current.el.pause();
-        boardVideoRef.current.el.removeAttribute('src');
-        boardVideoRef.current.el.load();
-      } catch {
-        // ignore
+      if (mediaAudioCtxRef.current) {
+        try {
+          void mediaAudioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+        mediaAudioCtxRef.current = null;
+        mediaMonitorGainRef.current = null;
       }
-    }
-    if (videoUrlRef.current) {
-      URL.revokeObjectURL(videoUrlRef.current);
-      videoUrlRef.current = null;
-    }
-    boardVideoRef.current = null;
-    setBoardVideo(null);
-    setVideoPlaying(false);
-    setVideoTime(0);
-    setVideoDuration(0);
-  }, [setMediaAudioTrack]);
+      if (boardVideoRef.current) {
+        try {
+          boardVideoRef.current.el.pause();
+          boardVideoRef.current.el.removeAttribute('src');
+          boardVideoRef.current.el.load();
+          boardVideoRef.current.el.remove();
+        } catch {
+          // ignore
+        }
+      }
+      if (videoUrlRef.current) {
+        URL.revokeObjectURL(videoUrlRef.current);
+        videoUrlRef.current = null;
+      }
+      boardVideoRef.current = null;
+      setBoardVideo(null);
+      setVideoPlaying(false);
+      setVideoTime(0);
+      setVideoDuration(0);
+    },
+    [setMediaAudioTrack]
+  );
 
   // Stop PPTX slide audio cleanly whenever slide changes
   useEffect(() => {
@@ -1201,11 +1420,62 @@ export function useLessonPresenter(opts: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
+  // Restore per-page text/stickers/heading/theme when navigating multi-page whiteboard
+  useEffect(() => {
+    if (sourceRef.current?.kind !== 'board') return;
+    const pgText = textItemsByPageRef.current.get(page) || [];
+    const pgStickers = stickersByPageRef.current.get(page) || [];
+    textItemsRef.current = pgText;
+    setTextItems(pgText);
+    stickersRef.current = pgStickers;
+    setStickers(pgStickers);
+    setAnnotationsCount((annotationsByPageRef.current.get(page)?.length || 0) + pgText.length);
+    const pgMeta = boardPagesRef.current[page - 1];
+    if (pgMeta) {
+      setSource((prev) =>
+        prev?.kind === 'board' &&
+        (prev.heading !== pgMeta.heading ||
+          prev.body !== pgMeta.body ||
+          prev.theme !== pgMeta.theme ||
+          (prev.template || 'blank') !== pgMeta.template)
+          ? {
+              ...prev,
+              heading: pgMeta.heading,
+              body: pgMeta.body,
+              theme: pgMeta.theme,
+              template: pgMeta.template,
+            }
+          : prev
+      );
+    }
+  }, [page]);
+
   const beginPresentingSource = useCallback(
     async (src: PresentationSource, initialPage = 1, keepAnnotations = false): Promise<boolean> => {
       const { canvas } = ensureCanvases();
       if (sourceRef.current?.kind === 'pptx' && sourceRef.current !== src) {
         revokePptxDeck(sourceRef.current.deck);
+      }
+      if (src.kind === 'board') {
+        if (!keepAnnotations || boardPagesRef.current.length === 0) {
+          boardPagesRef.current = [
+            {
+              heading: src.heading,
+              body: src.body,
+              theme: src.theme,
+              template: src.template || 'blank',
+            },
+          ];
+          setBoardTotalPages(1);
+        } else {
+          const curIdx = Math.max(0, initialPage - 1);
+          boardPagesRef.current[curIdx] = {
+            heading: src.heading,
+            body: src.body,
+            theme: src.theme,
+            template: src.template || boardPagesRef.current[curIdx]?.template || 'blank',
+          };
+        }
       }
       setSource(src);
       sourceRef.current = src;
@@ -1220,6 +1490,8 @@ export function useLessonPresenter(opts: {
       setSelectedObjectId(null);
       if (!keepAnnotations) {
         annotationsByPageRef.current.clear();
+        textItemsByPageRef.current.clear();
+        stickersByPageRef.current.clear();
         draftItemRef.current = null;
         setTextItems([]);
         textItemsRef.current = [];
@@ -1296,6 +1568,7 @@ export function useLessonPresenter(opts: {
         const isAlreadyBoard = sourceRef.current?.kind === 'board';
         const nextStickers = [...(isAlreadyBoard ? stickersRef.current : []), ...loaded];
         stickersRef.current = nextStickers;
+        stickersByPageRef.current.set(pageRef.current, nextStickers);
         setStickers(nextStickers);
         setSelectedObjectId(loaded[0].id);
 
@@ -1328,22 +1601,41 @@ export function useLessonPresenter(opts: {
     [beginPresentingSource]
   );
 
-  // Load a video onto the board + wire WebRTC audio broadcast to ALL room participants!
+  // Load a video onto the board + wire WebRTC + WS media_pcm audio broadcast to ALL room participants!
   const loadVideoToBoard = useCallback(
     async (file: File): Promise<{ ok: boolean; error?: boolean }> => {
       setLoadingFile(true);
+      // Pre-create & unlock AudioContext SYNCHRONOUSLY while user file-input gesture is active
+      let preUnlockedCtx: AudioContext | null = null;
       try {
-        disposeVideoOnly();
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          preUnlockedCtx = new AudioCtx({ latencyHint: 'interactive' });
+          if (preUnlockedCtx.state === 'suspended') {
+            void preUnlockedCtx.resume().catch(() => undefined);
+          }
+        }
+      } catch {
+        preUnlockedCtx = null;
+      }
+
+      try {
+        disposeVideoOnly(false);
         disposeSlideAudio();
 
         const url = URL.createObjectURL(file);
         videoUrlRef.current = url;
         const vid = document.createElement('video');
         vid.playsInline = true;
-        vid.muted = false; // Decoded audio goes strictly through WebAudio graph below!
+        vid.muted = false; // Audio is routed through WebAudio so local speaker monitor & room broadcast share one source
         vid.preload = 'auto';
         vid.crossOrigin = 'anonymous';
         vid.src = url;
+        // Mount in hidden DOM host so mobile Chrome/Safari never throttles video audio decoding
+        const host = ensureHiddenMediaHost();
+        if (host) host.appendChild(vid);
 
         await new Promise<void>((resolve, reject) => {
           const onReady = () => {
@@ -1385,53 +1677,52 @@ export function useLessonPresenter(opts: {
               heading: '',
               body: '',
               theme: 'dark',
+              template: 'blank',
             },
             1,
             false
           );
           if (!ok) {
-            disposeVideoOnly();
+            if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
+            disposeVideoOnly(true);
             return { ok: false, error: true };
           }
         }
 
-        // Route <video> audio into BOTH remote room WebRTC broadcast track AND local monitor gain!
+        // Route <video> audio into BOTH remote room broadcast track AND echo-safe local monitor!
+        let audioTrack: MediaStreamTrack | null = null;
         try {
-          const AudioCtx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          if (AudioCtx) {
-            const actx = new AudioCtx({ latencyHint: 'interactive' });
+          const actx = preUnlockedCtx;
+          if (actx) {
             mediaAudioCtxRef.current = actx;
             if (actx.state === 'suspended') {
               await actx.resume().catch(() => undefined);
             }
             const srcNode = actx.createMediaElementSource(vid);
             const monitorGain = actx.createGain();
-            monitorGain.gain.value = 0.85;
+            monitorGain.gain.value = 0.55; // Balanced monitor prevents speaker-to-mic bleed
             mediaMonitorGainRef.current = monitorGain;
             srcNode.connect(monitorGain);
             monitorGain.connect(actx.destination);
 
             const dest = actx.createMediaStreamDestination();
             srcNode.connect(dest);
-            const audioTrack = dest.stream.getAudioTracks()[0] || null;
-            if (audioTrack) {
-              await setMediaAudioTrack(audioTrack);
-            }
+            audioTrack = dest.stream.getAudioTracks()[0] || null;
           }
         } catch {
-          // Fallback: if WebAudio routing fails, allow video captureStream audio if available
+          if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
+          audioTrack = null;
+        }
+
+        if (!audioTrack) {
           try {
-            const cap = (
-              vid as HTMLVideoElement & { captureStream?: () => MediaStream }
-            ).captureStream?.();
-            const tr = cap?.getAudioTracks()[0] || null;
-            if (tr) await setMediaAudioTrack(tr);
+            const cap = (vid as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream?.();
+            audioTrack = cap?.getAudioTracks()[0] || null;
           } catch {
             // ignore
           }
         }
+        await setMediaAudioTrack(audioTrack);
 
         try {
           await vid.play();
@@ -1442,16 +1733,24 @@ export function useLessonPresenter(opts: {
         flushComposite(true, 0);
         return { ok: true };
       } catch {
-        disposeVideoOnly();
+        if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
+        disposeVideoOnly(true);
         return { ok: false, error: true };
       } finally {
         setLoadingFile(false);
       }
     },
-    [beginPresentingSource, disposeSlideAudio, disposeVideoOnly, flushComposite, setMediaAudioTrack]
+    [
+      beginPresentingSource,
+      disposeSlideAudio,
+      disposeVideoOnly,
+      ensureHiddenMediaHost,
+      flushComposite,
+      setMediaAudioTrack,
+    ]
   );
 
-  // Play/pause embedded PowerPoint slide audio and broadcast it over WebRTC
+  // Play/pause embedded PowerPoint slide audio and broadcast it over WebRTC + WS media_pcm
   const toggleSlideAudio = useCallback(async () => {
     if (sourceRef.current?.kind !== 'pptx') return;
     const slide = sourceRef.current.deck.slides[pageRef.current - 1];
@@ -1468,6 +1767,8 @@ export function useLessonPresenter(opts: {
       aud.crossOrigin = 'anonymous';
       aud.onended = () => setSlideAudioPlaying(false);
       slideAudioElRef.current = aud;
+      const host = ensureHiddenMediaHost();
+      if (host) host.appendChild(aud);
       try {
         const AudioCtx =
           window.AudioContext ||
@@ -1477,7 +1778,10 @@ export function useLessonPresenter(opts: {
           slideAudioCtxRef.current = actx;
           if (actx.state === 'suspended') await actx.resume().catch(() => undefined);
           const node = actx.createMediaElementSource(aud);
-          node.connect(actx.destination);
+          const monitorGain = actx.createGain();
+          monitorGain.gain.value = 0.65;
+          node.connect(monitorGain);
+          monitorGain.connect(actx.destination);
           const dest = actx.createMediaStreamDestination();
           node.connect(dest);
           const track = dest.stream.getAudioTracks()[0] || null;
@@ -1496,7 +1800,7 @@ export function useLessonPresenter(opts: {
     } catch {
       setSlideAudioPlaying(false);
     }
-  }, [setMediaAudioTrack]);
+  }, [ensureHiddenMediaHost, setMediaAudioTrack]);
 
   const openDeviceFiles = useCallback(
     async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean; legacyPpt?: boolean }> => {
@@ -1582,11 +1886,15 @@ export function useLessonPresenter(opts: {
   const openLessonBoard = useCallback(
     async (cfg: { heading: string; body: string; theme: BoardTheme }): Promise<boolean> => {
       const keepExisting = sourceRef.current?.kind === 'board';
+      const activeTemplate =
+        sourceRef.current?.kind === 'board' ? sourceRef.current.template || 'blank' : 'blank';
       if (!keepExisting) {
-        disposeVideoOnly();
+        disposeVideoOnly(true);
         disposeSlideAudio();
         setStickers([]);
         stickersRef.current = [];
+        stickersByPageRef.current.clear();
+        textItemsByPageRef.current.clear();
       }
       return await beginPresentingSource(
         {
@@ -1595,8 +1903,9 @@ export function useLessonPresenter(opts: {
           heading: cfg.heading.trim(),
           body: cfg.body,
           theme: cfg.theme,
+          template: activeTemplate,
         },
-        1,
+        keepExisting ? pageRef.current : 1,
         keepExisting
       );
     },
@@ -1604,8 +1913,64 @@ export function useLessonPresenter(opts: {
   );
 
   const updateBoardTheme = useCallback((theme: BoardTheme) => {
+    const idx = Math.max(0, pageRef.current - 1);
+    if (boardPagesRef.current[idx]) {
+      boardPagesRef.current[idx] = { ...boardPagesRef.current[idx], theme };
+    }
     setSource((prev) => (prev?.kind === 'board' ? { ...prev, theme } : prev));
   }, []);
+
+  const updateBoardTemplate = useCallback((template: BoardTemplate) => {
+    const idx = Math.max(0, pageRef.current - 1);
+    if (boardPagesRef.current[idx]) {
+      boardPagesRef.current[idx] = { ...boardPagesRef.current[idx], template };
+    }
+    setSource((prev) => (prev?.kind === 'board' ? { ...prev, template } : prev));
+  }, []);
+
+  const addBoardPage = useCallback(() => {
+    if (sourceRef.current?.kind !== 'board') return;
+    const cur = boardPagesRef.current[Math.max(0, pageRef.current - 1)] || {
+      heading: sourceRef.current.heading,
+      body: sourceRef.current.body,
+      theme: sourceRef.current.theme,
+      template: sourceRef.current.template || 'blank',
+    };
+    const nextPages = [
+      ...boardPagesRef.current,
+      { heading: '', body: '', theme: cur.theme, template: cur.template },
+    ];
+    boardPagesRef.current = nextPages;
+    setBoardTotalPages(nextPages.length);
+    setPage(nextPages.length);
+  }, []);
+
+  const startLessonTimer = useCallback((seconds: number) => {
+    if (seconds <= 0) {
+      setTimerRunning(false);
+      setTimerRemaining(0);
+      return;
+    }
+    setTimerRemaining(seconds);
+    setTimerRunning(true);
+  }, []);
+
+  const downloadSnapshot = useCallback(() => {
+    flushComposite(true, 0);
+    const cvs = canvasRef.current;
+    if (!cvs) return;
+    try {
+      const url = cvs.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `deutschflow-board-p${pageRef.current}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      // ignore
+    }
+  }, [flushComposite]);
 
   // Active writing color (Pen vs Highlighter)
   const activeColor = tool === 'highlighter' ? highlightColor : penColor;
@@ -1735,6 +2100,7 @@ export function useLessonPresenter(opts: {
       };
       const next = [...textItemsRef.current, item];
       textItemsRef.current = next;
+      textItemsByPageRef.current.set(pageRef.current, next);
       setTextItems(next);
       setAnnotationsCount(getPageAnnotations(pageRef.current).length + next.length);
       setSelectedObjectId(item.id);
@@ -1747,6 +2113,7 @@ export function useLessonPresenter(opts: {
   const updateTextAnnotation = useCallback((id: string, patch: Partial<TextAnnotation>) => {
     const next = textItemsRef.current.map((tx) => (tx.id === id ? { ...tx, ...patch } : tx));
     textItemsRef.current = next;
+    textItemsByPageRef.current.set(pageRef.current, next);
     setTextItems(next);
   }, []);
 
@@ -1754,6 +2121,7 @@ export function useLessonPresenter(opts: {
     (id: string) => {
       const next = textItemsRef.current.filter((tx) => tx.id !== id);
       textItemsRef.current = next;
+      textItemsByPageRef.current.set(pageRef.current, next);
       setTextItems(next);
       setAnnotationsCount(getPageAnnotations(pageRef.current).length + next.length);
       setSelectedObjectId((cur) => (cur === id ? null : cur));
@@ -1765,12 +2133,14 @@ export function useLessonPresenter(opts: {
   const updateSticker = useCallback((id: string, patch: Partial<StickerBox>) => {
     const next = stickersRef.current.map((s) => (s.id === id ? { ...s, ...patch } : s));
     stickersRef.current = next;
+    stickersByPageRef.current.set(pageRef.current, next);
     setStickers(next);
   }, []);
 
   const removeSticker = useCallback((id: string) => {
     const next = stickersRef.current.filter((s) => s.id !== id);
     stickersRef.current = next;
+    stickersByPageRef.current.set(pageRef.current, next);
     setStickers(next);
     setSpotlightStickerId((cur) => (cur === id ? null : cur));
     setSelectedObjectId((cur) => (cur === id ? null : cur));
@@ -1798,6 +2168,7 @@ export function useLessonPresenter(opts: {
     if (textItemsRef.current.length > 0) {
       const next = textItemsRef.current.slice(0, -1);
       textItemsRef.current = next;
+      textItemsByPageRef.current.set(pageRef.current, next);
       setTextItems(next);
       setAnnotationsCount(0);
     }
@@ -1807,6 +2178,7 @@ export function useLessonPresenter(opts: {
     setPageAnnotations(pageRef.current, []);
     draftItemRef.current = null;
     textItemsRef.current = [];
+    textItemsByPageRef.current.set(pageRef.current, []);
     setTextItems([]);
     setAnnotationsCount(0);
     redrawInkLayer();
@@ -1849,7 +2221,7 @@ export function useLessonPresenter(opts: {
     setVideoMuted((m) => {
       const next = !m;
       if (mediaMonitorGainRef.current) {
-        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.85;
+        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.55;
       }
       return next;
     });
@@ -1869,7 +2241,7 @@ export function useLessonPresenter(opts: {
   }, []);
 
   const clearPresenter = useCallback(() => {
-    disposeVideoOnly();
+    disposeVideoOnly(true);
     disposeSlideAudio();
     if (sourceRef.current?.kind === 'pptx') {
       revokePptxDeck(sourceRef.current.deck);
@@ -1884,6 +2256,13 @@ export function useLessonPresenter(opts: {
     sourceRef.current = null;
     laserPosRef.current = null;
     annotationsByPageRef.current.clear();
+    textItemsByPageRef.current.clear();
+    stickersByPageRef.current.clear();
+    boardPagesRef.current = [];
+    setBoardTotalPages(1);
+    setCurtainOpen(false);
+    setTimerRunning(false);
+    setTimerRemaining(0);
     draftItemRef.current = null;
     setAnnotationsCount(0);
     setZoom(1);
@@ -1919,7 +2298,9 @@ export function useLessonPresenter(opts: {
         ? source.numPages
         : source?.kind === 'text'
           ? source.pages.length
-          : 1;
+          : source?.kind === 'board'
+            ? boardTotalPages
+            : 1;
 
   const activeSlideNotes =
     source?.kind === 'pptx' ? source.deck.slides[page - 1]?.notes || '' : '';
@@ -1982,6 +2363,16 @@ export function useLessonPresenter(opts: {
     undoAnnotation,
     clearInkBoard,
     updateBoardTheme,
+    updateBoardTemplate,
+    addBoardPage,
+    curtainOpen,
+    setCurtainOpen,
+    curtainFraction,
+    setCurtainFraction,
+    timerRemaining,
+    timerRunning,
+    startLessonTimer,
+    downloadSnapshot,
     openDeviceFiles,
     addImagesToBoard,
     loadVideoToBoard,
@@ -2071,9 +2462,11 @@ export const ScreenShareStage: React.FC<{
   onOpenBoardEditor,
 }) => {
   const t = T_SHARE[lang];
+  const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
-  const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | null>(null);
+  const [radialOpen, setRadialOpen] = useState(false);
+  const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | 'timer' | null>(null);
   const [textDraftPos, setTextDraftPos] = useState<{ x: number; y: number; editId?: string } | null>(null);
   const [textDraft, setTextDraft] = useState('');
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -2087,6 +2480,7 @@ export const ScreenShareStage: React.FC<{
   const addFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDrawingRef = useRef(false);
+  const draggingCurtainRef = useRef(false);
   const dragOpRef = useRef<{
     kind: 'move_sticker' | 'resize_sticker' | 'move_video' | 'resize_video' | 'move_text' | 'pan';
     id: string;
@@ -2119,7 +2513,7 @@ export const ScreenShareStage: React.FC<{
       el.pause();
       el.srcObject = null;
     };
-  }, [activeVideoStream]);
+  }, [activeVideoStream, activeShare.startedAt, activeShare.sharerUserId]);
 
   // Mount live 1280x720 presenter canvas locally with 0-latency feedback
   useEffect(() => {
@@ -2143,6 +2537,7 @@ export const ScreenShareStage: React.FC<{
     if (!scr) return;
     const pos = screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan);
     setOpenFlyout(null);
+    setRadialOpen(false);
     setJumpOpen(false);
 
     if (presenter.spotlightStickerId) {
@@ -2270,6 +2665,14 @@ export const ScreenShareStage: React.FC<{
   const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source || !viewportRef.current) return;
 
+    if (draggingCurtainRef.current) {
+      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+      if (scr) {
+        presenter.setCurtainFraction(Math.max(0.06, Math.min(0.94, scr.sy)));
+      }
+      return;
+    }
+
     const drag = dragOpRef.current;
     if (drag) {
       const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
@@ -2340,6 +2743,10 @@ export const ScreenShareStage: React.FC<{
 
   const handleViewportPointerUp = () => {
     if (!isMine || !presenter.source) return;
+    if (draggingCurtainRef.current) {
+      draggingCurtainRef.current = false;
+      return;
+    }
     const drag = dragOpRef.current;
     if (drag) {
       dragOpRef.current = null;
@@ -2526,6 +2933,7 @@ export const ScreenShareStage: React.FC<{
           <>
             {activeVideoStream ? (
               <video
+                key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
                 ref={videoRef}
                 autoPlay
                 playsInline
@@ -2550,6 +2958,22 @@ export const ScreenShareStage: React.FC<{
             ) : null}
           </>
         )}
+
+        {/* Presenter Interactive Reveal Curtain Handle */}
+        {hasInteractiveBoard && presenter.curtainOpen && !presenter.spotlightStickerId ? (
+          <div
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              draggingCurtainRef.current = true;
+            }}
+            className="absolute inset-x-0 z-10 flex items-center justify-center cursor-ns-resize py-2 -translate-y-1/2"
+            style={{ top: `${presenter.curtainFraction * 100}%` }}
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F3CF68] bg-[#03131D]/90 px-3 py-0.5 text-[10px] font-extrabold text-[#F3CF68] shadow-xl">
+              <Eye className="h-3 w-3" /> {t.curtainDrag}
+            </span>
+          </div>
+        ) : null}
 
         {/* Presenter-Only Selection Overlay for Resizable Image Sticker */}
         {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedSticker ? (
@@ -2786,15 +3210,274 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Minimalist Broadcast Side Tool Rail (Low-opacity compact edge rail) */}
+        {/* Compact Circular Radial Floating Studio Launcher Orb */}
         {hasInteractiveBoard ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute end-1.5 top-1/2 z-20 -translate-y-1/2 flex items-center gap-1.5 max-h-[96%]"
+            className="absolute end-2.5 top-1/2 z-30 -translate-y-1/2 flex items-center justify-center"
           >
-            {/* Pen Color & Weight Popover */}
+            {/* Radial Double-Arc Ring Tools when Orb is Open */}
+            {radialOpen
+              ? (() => {
+                  const dirSign = isRtl ? 1 : -1;
+                  const innerTools: Array<{
+                    key: string;
+                    title: string;
+                    icon: React.ReactNode;
+                    active?: boolean;
+                    dot?: string;
+                    onClick: () => void;
+                  }> = [
+                    {
+                      key: 'pen',
+                      title: t.toolPen,
+                      icon: <Pen className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'pen',
+                      dot: presenter.penColor,
+                      onClick: () => {
+                        presenter.setTool('pen');
+                        setOpenFlyout('pen');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'highlighter',
+                      title: t.toolHighlighter,
+                      icon: <Highlighter className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'highlighter',
+                      dot: presenter.highlightColor,
+                      onClick: () => {
+                        presenter.setTool('highlighter');
+                        setOpenFlyout('highlighter');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'select',
+                      title: t.toolSelect,
+                      icon: <MousePointer2 className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'select',
+                      onClick: () => {
+                        presenter.setTool('select');
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'text',
+                      title: t.toolText,
+                      icon: <Type className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'text',
+                      onClick: () => {
+                        presenter.setTool('text');
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'shapes',
+                      title: t.toolShapes,
+                      icon: <ArrowUpRight className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'shape',
+                      onClick: () => {
+                        setOpenFlyout('shapes');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'eraser',
+                      title: t.toolEraser,
+                      icon: <Eraser className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'eraser',
+                      onClick: () => {
+                        presenter.setTool('eraser');
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                      },
+                    },
+                  ];
+
+                  const outerTools: Array<{
+                    key: string;
+                    title: string;
+                    icon: React.ReactNode;
+                    active?: boolean;
+                    disabled?: boolean;
+                    danger?: boolean;
+                    onClick: () => void;
+                  }> = [
+                    {
+                      key: 'laser',
+                      title: t.toolLaser,
+                      icon: <Sparkles className="h-3.5 w-3.5" />,
+                      active: presenter.tool === 'laser',
+                      onClick: () => {
+                        presenter.setTool('laser');
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'undo',
+                      title: t.toolUndo,
+                      icon: <Undo2 className="h-3.5 w-3.5" />,
+                      disabled: presenter.annotationsCount === 0,
+                      onClick: () => {
+                        presenter.undoAnnotation();
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'clear',
+                      title: t.toolClearBoard,
+                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                      disabled: presenter.annotationsCount === 0,
+                      danger: true,
+                      onClick: () => {
+                        presenter.clearInkBoard();
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'images',
+                      title: t.toolAddImages,
+                      icon: <ImagePlus className="h-3.5 w-3.5" />,
+                      onClick: () => {
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                        addImageInputRef.current?.click();
+                      },
+                    },
+                    {
+                      key: 'video',
+                      title: t.toolVideo,
+                      icon: <Film className="h-3.5 w-3.5" />,
+                      active: Boolean(presenter.boardVideo),
+                      onClick: () => {
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                        addVideoInputRef.current?.click();
+                      },
+                    },
+                    {
+                      key: 'zoomIn',
+                      title: t.toolZoomIn,
+                      icon: <ZoomIn className="h-3.5 w-3.5" />,
+                      onClick: () => {
+                        presenter.zoomBy(0.3);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'zoomOut',
+                      title: presenter.zoom > 1 ? t.toolZoomReset : t.toolZoomOut,
+                      icon: <ZoomOut className="h-3.5 w-3.5" />,
+                      disabled: presenter.zoom <= 1,
+                      onClick: () => {
+                        presenter.zoomBy(-0.3);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'addPage',
+                      title: t.toolAddPage,
+                      icon: <FilePlus2 className="h-3.5 w-3.5" />,
+                      disabled: presenter.source?.kind !== 'board',
+                      onClick: () => {
+                        presenter.addBoardPage();
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'curtain',
+                      title: t.toolCurtain,
+                      icon: presenter.curtainOpen ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />,
+                      active: presenter.curtainOpen,
+                      onClick: () => {
+                        presenter.setCurtainOpen((v) => !v);
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'timer',
+                      title: t.toolTimer,
+                      icon: <Clock className="h-3.5 w-3.5" />,
+                      active: presenter.timerRemaining > 0,
+                      onClick: () => {
+                        setOpenFlyout('timer');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'theme',
+                      title: t.toolThemeEdit,
+                      icon: <Palette className="h-3.5 w-3.5" />,
+                      onClick: () => {
+                        setOpenFlyout('theme');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
+                      key: 'download',
+                      title: t.toolDownload,
+                      icon: <Download className="h-3.5 w-3.5" />,
+                      onClick: () => {
+                        presenter.downloadSnapshot();
+                        setRadialOpen(false);
+                      },
+                    },
+                  ];
+
+                  const renderArcItem = (
+                    item: (typeof innerTools)[number] & { disabled?: boolean; danger?: boolean },
+                    idx: number,
+                    total: number,
+                    radiusPx: number
+                  ) => {
+                    const degSpan = total <= 6 ? 136 : 164;
+                    const deg = -degSpan / 2 + (idx / Math.max(1, total - 1)) * degSpan;
+                    const rad = (deg * Math.PI) / 180;
+                    const dx = Math.round(dirSign * Math.cos(rad) * radiusPx);
+                    const dy = Math.round(Math.sin(rad) * radiusPx);
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={item.disabled}
+                        title={item.title}
+                        onClick={item.onClick}
+                        style={{ transform: `translate(${dx}px, ${dy}px)` }}
+                        className={`absolute grid h-8 w-8 place-items-center rounded-full border backdrop-blur-md shadow-xl transition hover:scale-110 disabled:opacity-25 ${
+                          item.active
+                            ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
+                            : item.danger
+                              ? 'border-red-400/40 bg-[#041824]/92 text-red-200 hover:bg-red-600/80'
+                              : 'border-white/25 bg-[#041824]/92 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
+                        }`}
+                      >
+                        {item.icon}
+                        {item.dot ? (
+                          <span
+                            className="absolute bottom-0.5 end-0.5 h-2 w-2 rounded-full border border-black/50"
+                            style={{ backgroundColor: item.dot }}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  };
+
+                  return (
+                    <>
+                      {innerTools.map((it, idx) => renderArcItem(it, idx, innerTools.length, 54))}
+                      {outerTools.map((it, idx) => renderArcItem(it, idx, outerTools.length, 102))}
+                    </>
+                  );
+                })()
+              : null}
+
+            {/* Floating Flyout Popovers (Pen, Highlighter, Shapes, Theme/Layout/Files, Lesson Timer) */}
             {openFlyout === 'pen' ? (
-              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/90 p-2 backdrop-blur-md shadow-2xl">
+              <div className="me-2 flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/92 p-2 backdrop-blur-md shadow-2xl">
                 <div className="flex items-center gap-1">
                   {BROADCAST_COLORS.map((c) => (
                     <button
@@ -2833,9 +3516,8 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Highlighter Color Popover */}
             {openFlyout === 'highlighter' ? (
-              <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/90 p-1.5 backdrop-blur-md shadow-2xl">
+              <div className="me-2 flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/92 p-1.5 backdrop-blur-md shadow-2xl">
                 {HIGHLIGHT_COLORS.map((c) => (
                   <button
                     key={c}
@@ -2854,9 +3536,8 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Shapes Popover */}
             {openFlyout === 'shapes' ? (
-              <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/90 p-1.5 backdrop-blur-md shadow-2xl">
+              <div className="me-2 flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/92 p-1.5 backdrop-blur-md shadow-2xl">
                 {([
                   ['line', Minus],
                   ['arrow', ArrowUpRight],
@@ -2883,9 +3564,38 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Theme / Notes Popover */}
+            {openFlyout === 'timer' ? (
+              <div className="me-2 flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/92 p-1.5 backdrop-blur-md shadow-2xl">
+                {[60, 120, 300].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      presenter.startLessonTimer(sec);
+                      setOpenFlyout(null);
+                    }}
+                    className="rounded-lg bg-white/10 px-2 py-1 text-[10px] font-extrabold text-[#F3CF68] hover:bg-white/20"
+                  >
+                    {sec / 60}m
+                  </button>
+                ))}
+                {presenter.timerRemaining > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      presenter.startLessonTimer(0);
+                      setOpenFlyout(null);
+                    }}
+                    className="rounded-lg bg-red-600/80 px-2 py-1 text-[10px] font-extrabold text-white"
+                  >
+                    {t.timerStop}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
             {openFlyout === 'theme' ? (
-              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/90 p-2 backdrop-blur-md shadow-2xl min-w-[130px]">
+              <div className="me-2 flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/92 p-2 backdrop-blur-md shadow-2xl min-w-[156px]">
                 {presenter.source?.kind === 'board' ? (
                   <>
                     <div className="flex gap-1">
@@ -2906,6 +3616,31 @@ export const ScreenShareStage: React.FC<{
                           }`}
                         >
                           {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[9px] font-bold text-white/50 px-0.5">{t.templateLabel}</p>
+                    <div className="grid grid-cols-2 gap-1">
+                      {([
+                        ['blank', t.tplBlank],
+                        ['grid', t.tplGrid],
+                        ['vocab', t.tplVocab],
+                        ['dialogue', t.tplDialogue],
+                      ] as const).map(([tplKey, tplLbl]) => (
+                        <button
+                          key={tplKey}
+                          type="button"
+                          onClick={() => {
+                            presenter.updateBoardTemplate(tplKey);
+                            setOpenFlyout(null);
+                          }}
+                          className={`rounded-lg px-1.5 py-1 text-[9px] font-extrabold ${
+                            (presenter.source?.kind === 'board' && (presenter.source.template || 'blank') === tplKey)
+                              ? 'bg-[#3EF2DF] text-[#041B18]'
+                              : 'bg-white/10 text-white/75'
+                          }`}
+                        >
+                          {tplLbl}
                         </button>
                       ))}
                     </div>
@@ -2934,406 +3669,242 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Compact Translucent Vertical Icon Rail */}
-            <div className="flex flex-col items-center gap-0.5 overflow-y-auto rounded-2xl border border-white/10 bg-[#03131D]/45 p-1 backdrop-blur-md opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100">
-              <button
-                type="button"
-                title={t.toolPen}
-                onClick={() => {
-                  if (presenter.tool === 'pen') {
-                    setOpenFlyout((f) => (f === 'pen' ? null : 'pen'));
-                  } else {
-                    presenter.setTool('pen');
-                    setOpenFlyout(null);
-                  }
-                }}
-                className={`relative grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'pen'
-                    ? 'bg-white/25 text-white'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Pen className="h-3 w-3" />
-                <span
-                  className="absolute bottom-0.5 end-0.5 h-1.5 w-1.5 rounded-full border border-black/40"
-                  style={{ backgroundColor: presenter.penColor }}
-                />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolHighlighter}
-                onClick={() => {
-                  if (presenter.tool === 'highlighter') {
-                    setOpenFlyout((f) => (f === 'highlighter' ? null : 'highlighter'));
-                  } else {
-                    presenter.setTool('highlighter');
-                    setOpenFlyout('highlighter');
-                  }
-                }}
-                className={`relative grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'highlighter'
-                    ? 'bg-white/25 text-white'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Highlighter className="h-3 w-3" />
-                <span
-                  className="absolute bottom-0.5 end-0.5 h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: presenter.highlightColor }}
-                />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolSelect}
-                onClick={() => {
-                  presenter.setTool('select');
-                  setOpenFlyout(null);
-                }}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'select'
-                    ? 'bg-white/25 text-[#3EF2DF]'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <MousePointer2 className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolText}
-                onClick={() => {
-                  presenter.setTool('text');
-                  setOpenFlyout(null);
-                }}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'text'
-                    ? 'bg-white/25 text-[#F3CF68]'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Type className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolShapes}
-                onClick={() => setOpenFlyout((f) => (f === 'shapes' ? null : 'shapes'))}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'shape'
-                    ? 'bg-white/25 text-[#3EF2DF]'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolEraser}
-                onClick={() => {
-                  presenter.setTool('eraser');
-                  setOpenFlyout(null);
-                }}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'eraser'
-                    ? 'bg-white/25 text-white'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Eraser className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolLaser}
-                onClick={() => {
-                  presenter.setTool('laser');
-                  setOpenFlyout(null);
-                }}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.tool === 'laser'
-                    ? 'bg-red-500/35 text-red-200'
-                    : 'text-white/65 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Sparkles className="h-3 w-3" />
-              </button>
-
-              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
-
-              {/* Side Rail Zoom In & Zoom Out */}
-              <button
-                type="button"
-                title={t.toolZoomIn}
-                onClick={() => presenter.zoomBy(0.3)}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
-              >
-                <ZoomIn className="h-3 w-3" />
-              </button>
-              {presenter.zoom > 1 ? (
-                <button
-                  type="button"
-                  title={t.toolZoomReset}
-                  onClick={() => presenter.resetZoomPan()}
-                  className="text-[8px] font-extrabold text-[#3EF2DF] leading-none py-0.5"
-                >
-                  {Math.round(presenter.zoom * 100)}%
-                </button>
-              ) : null}
-              <button
-                type="button"
-                title={t.toolZoomOut}
-                disabled={presenter.zoom <= 1}
-                onClick={() => presenter.zoomBy(-0.3)}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white disabled:opacity-25"
-              >
-                <ZoomOut className="h-3 w-3" />
-              </button>
-
-              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
-
-              <button
-                type="button"
-                title={t.toolUndo}
-                disabled={presenter.annotationsCount === 0}
-                onClick={() => presenter.undoAnnotation()}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white disabled:opacity-25"
-              >
-                <Undo2 className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolClearBoard}
-                disabled={presenter.annotationsCount === 0}
-                onClick={() => presenter.clearInkBoard()}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-red-500/25 hover:text-red-200 disabled:opacity-25"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-
-              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
-
-              <button
-                type="button"
-                title={t.toolAddImages}
-                onClick={() => {
-                  setOpenFlyout(null);
-                  addImageInputRef.current?.click();
-                }}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-[#F3CF68]"
-              >
-                <ImagePlus className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolVideo}
-                onClick={() => {
-                  setOpenFlyout(null);
-                  addVideoInputRef.current?.click();
-                }}
-                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
-                  presenter.boardVideo ? 'bg-[#3EF2DF]/20 text-[#3EF2DF]' : 'text-white/65 hover:bg-white/10 hover:text-[#3EF2DF]'
-                }`}
-              >
-                <Film className="h-3 w-3" />
-              </button>
-
-              <button
-                type="button"
-                title={t.toolThemeEdit}
-                onClick={() => setOpenFlyout((f) => (f === 'theme' ? null : 'theme'))}
-                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
-              >
-                <Palette className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Pinned Image Stickers Quick-Inspect Bar (Bottom-Start) — tap any # to Spotlight popup! */}
-        {hasInteractiveBoard && presenter.stickers.length > 0 && !presenter.spotlightStickerId ? (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/65 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-md"
-          >
-            <span className="text-[9px] font-bold text-white/60 px-1">{t.stickersTitle}:</span>
-            {presenter.stickers.map((s, idx) => (
-              <button
-                key={s.id}
-                type="button"
-                title={t.spotlightZoom}
-                onClick={() => presenter.setSpotlightStickerId(s.id)}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold transition ${
-                  presenter.selectedObjectId === s.id
-                    ? 'bg-[#E5B94F] text-[#041B18]'
-                    : 'bg-white/12 text-white hover:bg-[#E5B94F]/30'
-                }`}
-              >
-                <ZoomIn className="h-2.5 w-2.5" /> {idx + 1}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {/* Video Playback & Full/Fill/Sticker Bar */}
-        {hasInteractiveBoard && presenter.boardVideo ? (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/75 px-2.5 py-1 text-[10px] text-white backdrop-blur-md"
-          >
+            {/* Single Compact Translucent Circular Studio Orb Trigger */}
             <button
               type="button"
-              onClick={() => void presenter.toggleVideoPlay()}
-              className="grid h-6 w-6 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
-            >
-              {presenter.videoPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => presenter.seekVideo(0)}
-              className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
-            >
-              <RotateCcw className="h-3 w-3" />
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, presenter.videoDuration)}
-              step={0.2}
-              value={Math.min(presenter.videoTime, presenter.videoDuration || 1)}
-              onChange={(e) => presenter.seekVideo(Number(e.target.value))}
-              className="w-16 sm:w-24 accent-[#3EF2DF] h-1"
-            />
-            <span className="text-[9px] font-bold text-white/75 tabular-nums">
-              {formatVideoTime(presenter.videoTime)}
-            </span>
-            <button
-              type="button"
-              onClick={() => presenter.toggleVideoMuteLocal()}
-              className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
-            >
-              {presenter.videoMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-            </button>
-            {/* Cycle Fit Full -> Cover Fill -> Sticker Mini */}
-            <button
-              type="button"
+              title={t.toolRadial}
+              aria-label={t.toolRadial}
               onClick={() => {
-                const next: VideoFitMode =
-                  presenter.videoFitMode === 'contain'
-                    ? 'cover'
-                    : presenter.videoFitMode === 'cover'
-                      ? 'sticker'
-                      : 'contain';
-                presenter.setVideoFitMode(next);
-                if (next === 'sticker') {
-                  presenter.setSelectedObjectId('board-video');
-                  presenter.setTool('select');
-                }
+                setOpenFlyout(null);
+                setRadialOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68] hover:bg-white/20"
+              className={`relative grid h-10 w-10 place-items-center rounded-full border shadow-2xl backdrop-blur-md transition-all ${
+                radialOpen
+                  ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18] opacity-100 scale-105'
+                  : 'border-white/25 bg-[#03131D]/65 text-white opacity-60 hover:opacity-100 hover:border-[#3EF2DF]'
+              }`}
             >
-              {presenter.videoFitMode === 'contain' ? (
-                <>
-                  <Maximize className="h-2.5 w-2.5" /> {t.layoutFull}
-                </>
-              ) : presenter.videoFitMode === 'cover' ? (
-                <>
-                  <Maximize2 className="h-2.5 w-2.5" /> {t.layoutFill}
-                </>
+              {radialOpen ? (
+                <X className="h-4 w-4" />
+              ) : presenter.tool === 'pen' ? (
+                <Pen className="h-4 w-4" />
+              ) : presenter.tool === 'highlighter' ? (
+                <Highlighter className="h-4 w-4" />
+              ) : presenter.tool === 'select' ? (
+                <MousePointer2 className="h-4 w-4 text-[#3EF2DF]" />
+              ) : presenter.tool === 'text' ? (
+                <Type className="h-4 w-4 text-[#F3CF68]" />
+              ) : presenter.tool === 'eraser' ? (
+                <Eraser className="h-4 w-4" />
+              ) : presenter.tool === 'laser' ? (
+                <Sparkles className="h-4 w-4 text-red-300" />
               ) : (
-                <>
-                  <Columns2 className="h-2.5 w-2.5" /> {t.layoutSticker}
-                </>
+                <SlidersHorizontal className="h-4 w-4" />
               )}
-            </button>
-            <button
-              type="button"
-              title={t.removeVid}
-              onClick={() => presenter.disposeVideoOnly()}
-              className="grid h-5 w-5 place-items-center rounded-full text-red-300 hover:bg-red-500/20"
-            >
-              <X className="h-3 w-3" />
+              {!radialOpen ? (
+                <span
+                  className="absolute bottom-1 end-1 h-2 w-2 rounded-full border border-black/50"
+                  style={{ backgroundColor: presenter.activeColor }}
+                />
+              ) : null}
             </button>
           </div>
         ) : null}
 
-        {/* PDF / PPTX / Text Slide Navigation + Direct Page Number Jump + Embedded Audio */}
-        {hasInteractiveBoard && presenter.totalPages > 1 ? (
+        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav — zero overlap!) */}
+        {hasInteractiveBoard &&
+        (presenter.stickers.length > 0 || presenter.boardVideo || presenter.totalPages > 1 || presenter.source?.kind === 'board') ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/72 px-2 py-0.5 text-[10px] text-white backdrop-blur-md"
+            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 max-w-[82%]"
           >
-            <button
-              type="button"
-              disabled={presenter.page <= 1}
-              onClick={() => presenter.setPage((p) => Math.max(1, p - 1))}
-              className="grid h-5 w-5 place-items-center rounded-full text-white disabled:opacity-30"
-              aria-label="Prev page"
-            >
-              <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
-            </button>
+            {/* Multi-Page / PDF / PPTX Navigation + Direct Page Jump + Embedded Audio */}
+            {presenter.totalPages > 1 || presenter.source?.kind === 'board' ? (
+              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/75 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
+                {presenter.totalPages > 1 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={presenter.page <= 1}
+                      onClick={() => presenter.setPage((p) => Math.max(1, p - 1))}
+                      className="grid h-5 w-5 place-items-center rounded-full text-white disabled:opacity-30"
+                      aria-label="Prev page"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+                    </button>
 
-            {!jumpOpen ? (
-              <button
-                type="button"
-                title={t.goToPage}
-                onClick={() => {
-                  setJumpValue(String(presenter.page));
-                  setJumpOpen(true);
-                }}
-                className="rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#F3CF68] hover:bg-white/20"
-              >
-                {presenter.page} / {presenter.totalPages}
-              </button>
-            ) : (
-              <div className="flex items-center gap-1">
-                <input
-                  autoFocus
-                  type="number"
-                  min={1}
-                  max={presenter.totalPages}
-                  value={jumpValue}
-                  onChange={(e) => setJumpValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleJumpPage();
-                    if (e.key === 'Escape') setJumpOpen(false);
-                  }}
-                  className="w-12 rounded-md bg-white/15 px-1.5 py-0.5 text-center text-[10px] font-bold text-white focus:outline-none"
-                />
+                    {!jumpOpen ? (
+                      <button
+                        type="button"
+                        title={t.goToPage}
+                        onClick={() => {
+                          setJumpValue(String(presenter.page));
+                          setJumpOpen(true);
+                        }}
+                        className="rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#F3CF68] hover:bg-white/20"
+                      >
+                        {presenter.page} / {presenter.totalPages}
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1">
+                        <input
+                          autoFocus
+                          type="number"
+                          min={1}
+                          max={presenter.totalPages}
+                          value={jumpValue}
+                          onChange={(e) => setJumpValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleJumpPage();
+                            if (e.key === 'Escape') setJumpOpen(false);
+                          }}
+                          className="w-12 rounded-md bg-white/15 px-1.5 py-0.5 text-center text-[10px] font-bold text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleJumpPage}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
+                          title={t.goBtn}
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={presenter.page >= presenter.totalPages}
+                      onClick={() => presenter.setPage((p) => Math.min(presenter.totalPages, p + 1))}
+                      className="grid h-5 w-5 place-items-center rounded-full text-white disabled:opacity-30"
+                      aria-label="Next page"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                    </button>
+                  </>
+                ) : null}
+
+                {presenter.source?.kind === 'board' ? (
+                  <button
+                    type="button"
+                    title={t.toolAddPage}
+                    onClick={() => presenter.addBoardPage()}
+                    className="inline-flex items-center gap-0.5 rounded-full bg-[#3EF2DF]/20 px-2 py-0.5 text-[9px] font-extrabold text-[#3EF2DF] hover:bg-[#3EF2DF]/30"
+                  >
+                    <Plus className="h-2.5 w-2.5" /> {presenter.totalPages === 1 ? '1' : ''}
+                  </button>
+                ) : null}
+
+                {presenter.activeSlideHasAudio ? (
+                  <button
+                    type="button"
+                    onClick={() => void presenter.toggleSlideAudio()}
+                    className="ms-1 inline-flex items-center gap-1 rounded-full bg-[#E5B94F] px-2 py-0.5 text-[9px] font-extrabold text-[#041B18]"
+                  >
+                    {presenter.slideAudioPlaying ? <Pause className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
+                    <span>{t.slideAudio}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Pinned Image Stickers Quick-Inspect Bar */}
+            {presenter.stickers.length > 0 && !presenter.spotlightStickerId ? (
+              <div className="flex flex-wrap items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/72 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-md">
+                <span className="text-[9px] font-bold text-white/60 px-1">{t.stickersTitle}:</span>
+                {presenter.stickers.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    title={t.spotlightZoom}
+                    onClick={() => presenter.setSpotlightStickerId(s.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold transition ${
+                      presenter.selectedObjectId === s.id
+                        ? 'bg-[#E5B94F] text-[#041B18]'
+                        : 'bg-white/12 text-white hover:bg-[#E5B94F]/30'
+                    }`}
+                  >
+                    <ZoomIn className="h-2.5 w-2.5" /> {idx + 1}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Video Playback & Full/Fill/Sticker Bar */}
+            {presenter.boardVideo ? (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/78 px-2.5 py-1 text-[10px] text-white backdrop-blur-md">
                 <button
                   type="button"
-                  onClick={handleJumpPage}
-                  className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
-                  title={t.goBtn}
+                  onClick={() => void presenter.toggleVideoPlay()}
+                  className="grid h-6 w-6 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
                 >
-                  <Check className="h-3 w-3" />
+                  {presenter.videoPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => presenter.seekVideo(0)}
+                  className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, presenter.videoDuration)}
+                  step={0.2}
+                  value={Math.min(presenter.videoTime, presenter.videoDuration || 1)}
+                  onChange={(e) => presenter.seekVideo(Number(e.target.value))}
+                  className="w-16 sm:w-24 accent-[#3EF2DF] h-1"
+                />
+                <span className="text-[9px] font-bold text-white/75 tabular-nums">
+                  {formatVideoTime(presenter.videoTime)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => presenter.toggleVideoMuteLocal()}
+                  className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
+                >
+                  {presenter.videoMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: VideoFitMode =
+                      presenter.videoFitMode === 'contain'
+                        ? 'cover'
+                        : presenter.videoFitMode === 'cover'
+                          ? 'sticker'
+                          : 'contain';
+                    presenter.setVideoFitMode(next);
+                    if (next === 'sticker') {
+                      presenter.setSelectedObjectId('board-video');
+                      presenter.setTool('select');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68] hover:bg-white/20"
+                >
+                  {presenter.videoFitMode === 'contain' ? (
+                    <>
+                      <Maximize className="h-2.5 w-2.5" /> {t.layoutFull}
+                    </>
+                  ) : presenter.videoFitMode === 'cover' ? (
+                    <>
+                      <Maximize2 className="h-2.5 w-2.5" /> {t.layoutFill}
+                    </>
+                  ) : (
+                    <>
+                      <Columns2 className="h-2.5 w-2.5" /> {t.layoutSticker}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  title={t.removeVid}
+                  onClick={() => presenter.disposeVideoOnly(true)}
+                  className="grid h-5 w-5 place-items-center rounded-full text-red-300 hover:bg-red-500/20"
+                >
+                  <X className="h-3 w-3" />
                 </button>
               </div>
-            )}
-
-            <button
-              type="button"
-              disabled={presenter.page >= presenter.totalPages}
-              onClick={() => presenter.setPage((p) => Math.min(presenter.totalPages, p + 1))}
-              className="grid h-5 w-5 place-items-center rounded-full text-white disabled:opacity-30"
-              aria-label="Next page"
-            >
-              <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
-            </button>
-
-            {presenter.activeSlideHasAudio ? (
-              <button
-                type="button"
-                onClick={() => void presenter.toggleSlideAudio()}
-                className="ms-1 inline-flex items-center gap-1 rounded-full bg-[#E5B94F] px-2 py-0.5 text-[9px] font-extrabold text-[#041B18]"
-              >
-                {presenter.slideAudioPlaying ? <Pause className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
-                <span>{t.slideAudio}</span>
-              </button>
             ) : null}
           </div>
         ) : null}

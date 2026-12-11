@@ -26,7 +26,9 @@ interface Client {
   screenShareApproved: boolean;
   joinedAt: number;
   rtcConnectedPeers: Set<string>;
+  rtcMediaConnectedPeers: Set<string>;
   audioTimes: number[];
+  mediaAudioTimes: number[];
   screenFrameTimes: number[];
   displayName: string;
   username: string;
@@ -70,31 +72,11 @@ const roomScreenShares = new Map<string, RoomScreenShareState>();
 const roomScreenRequests = new Map<string, Map<string, ScreenShareRequestItem>>();
 const roomScreenLocked = new Map<string, boolean>();
 const MAX_CHAT_HISTORY = 60;
-const P2P_RELAY_GRACE_MS = 2200;
-
-// Brief host network blip grace window so quick reconnects do not tear down a live room.
-const HOST_GRACE_MS = 60_000;
-const hostGraceTimers = new Map<string, NodeJS.Timeout>();
-
-function armHostGrace(roomId: string, reason: string): void {
-  disarmHostGrace(roomId);
-  hostGraceTimers.set(roomId, setTimeout(() => {
-    hostGraceTimers.delete(roomId);
-    void endRoom(roomId, reason).catch(() => undefined);
-  }, HOST_GRACE_MS));
-}
-
-function disarmHostGrace(roomId: string): void {
-  const t = hostGraceTimers.get(roomId);
-  if (t) {
-    clearTimeout(t);
-    hostGraceTimers.delete(roomId);
-  }
-}
+const P2P_RELAY_GRACE_MS = 3200;
 
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;
-const STALE_MS = 45_000;
+const STALE_MS = 18_000;
 let sweeper: NodeJS.Timeout | null = null;
 
 function safeText(raw: unknown, max: number): string {
@@ -191,16 +173,32 @@ function recomputeRelayDemand(roomId: string): void {
   if (!bucket) return;
   const now = Date.now();
   const members = [...bucket.values()];
-  for (const speaker of members) {
-    if (speaker.role === 'listener') continue;
-    const needed = members.some(
-      (peer) =>
-        peer.userId !== speaker.userId &&
-        now - peer.joinedAt >= P2P_RELAY_GRACE_MS &&
-        now - speaker.joinedAt >= P2P_RELAY_GRACE_MS &&
-        !peer.rtcConnectedPeers.has(speaker.userId)
+  const activeShare = roomScreenShares.get(roomId);
+  for (const member of members) {
+    const isSpeaker = member.role !== 'listener';
+    const isActiveMediaSharer = Boolean(
+      activeShare &&
+      activeShare.sharerUserId === member.userId &&
+      (member.role === 'host' || (member.screenShareApproved && !roomScreenLocked.get(roomId)))
     );
-    sendTo(speaker, { type: 'relay_needed', needed });
+    if (!isSpeaker && !isActiveMediaSharer) continue;
+    const needed =
+      isSpeaker &&
+      members.some(
+        (peer) =>
+          peer.userId !== member.userId &&
+          now - peer.joinedAt >= P2P_RELAY_GRACE_MS &&
+          now - member.joinedAt >= P2P_RELAY_GRACE_MS &&
+          !peer.rtcConnectedPeers.has(member.userId)
+      );
+    const mediaNeeded =
+      isActiveMediaSharer &&
+      members.some(
+        (peer) =>
+          peer.userId !== member.userId &&
+          !peer.rtcMediaConnectedPeers.has(member.userId)
+      );
+    sendTo(member, { type: 'relay_needed', needed, mediaNeeded });
   }
 }
 
@@ -278,7 +276,6 @@ async function fetchQueueItems(roomId: string): Promise<Array<{
 }
 
 async function endRoom(roomId: string, reason: string): Promise<void> {
-  disarmHostGrace(roomId);
   try {
     await query(
       `UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1 AND status = 'live'`,
@@ -538,7 +535,9 @@ export function attachLiveSignaling(server: http.Server): void {
               screenShareApproved: false,
               joinedAt: 0,
               rtcConnectedPeers: new Set(),
+              rtcMediaConnectedPeers: new Set(),
               audioTimes: [],
+              mediaAudioTimes: [],
               screenFrameTimes: [],
               displayName: '',
               username: '',
@@ -612,7 +611,9 @@ export function attachLiveSignaling(server: http.Server): void {
               screenShareApproved: role === 'host',
               joinedAt: Date.now(),
               rtcConnectedPeers: new Set(),
+              rtcMediaConnectedPeers: new Set(),
               audioTimes: [],
+              mediaAudioTimes: [],
               screenFrameTimes: [],
               displayName,
               username,
@@ -620,7 +621,6 @@ export function attachLiveSignaling(server: http.Server): void {
               lastSeen: Date.now(),
               chatTimes: [],
             };
-            if (client.role === 'host') disarmHostGrace(client.roomId);
             if (!rooms.has(client.roomId)) rooms.set(client.roomId, new Map());
             rooms.get(client.roomId)!.set(client.userId, client);
             byUser.set(client.userId, client);
@@ -663,12 +663,10 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'leave': {
-          const wasHost = client.role === 'host';
+          // Host leaving or closing accidentally MUST NOT kill the room; only explicit room_end terminates it.
+          const roomId = client.roomId;
           removeClient(client, { markLeft: true });
-          broadcastPresence(client.roomId);
-          if (wasHost) {
-            void endRoom(client.roomId, 'host_left');
-          }
+          broadcastPresence(roomId);
           try {
             ws.close(1000, 'bye');
           } catch {
@@ -714,7 +712,9 @@ export function attachLiveSignaling(server: http.Server): void {
         }
         case 'rtc_peers': {
           const ids = Array.isArray(msg.connectedIds) ? msg.connectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
+          const mIds = Array.isArray(msg.mediaConnectedIds) ? msg.mediaConnectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
           client.rtcConnectedPeers = new Set(ids);
+          client.rtcMediaConnectedPeers = new Set(mIds);
           recomputeRelayDemand(client.roomId);
           break;
         }
@@ -742,6 +742,34 @@ export function attachLiveSignaling(server: http.Server): void {
             if (peerId === client.userId) continue;
             // Do not duplicate audio to peers that already have live WebRTC audio from this speaker
             if (peer.rtcConnectedPeers.has(client.userId)) continue;
+            if (peer.ws.readyState === WebSocket.OPEN) {
+              try {
+                peer.ws.send(payload);
+              } catch {
+                // dead socket handled by sweeper
+              }
+            }
+          }
+          break;
+        }
+        case 'media_pcm': {
+          // Broadcast whiteboard video / PPTX slide audio strictly for the active authorized sharer
+          const curShare = roomScreenShares.get(client.roomId);
+          if (!curShare || curShare.sharerUserId !== client.userId) break;
+          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          const sr = Math.min(48000, Math.max(8000, Math.round(Number(msg.sr) || 24000)));
+          const d = typeof msg.d === 'string' ? msg.d : '';
+          if (!d || d.length > 16000) break;
+          const now = Date.now();
+          client.mediaAudioTimes = client.mediaAudioTimes.filter((t) => now - t < 1000);
+          if (client.mediaAudioTimes.length >= 80) break;
+          client.mediaAudioTimes.push(now);
+          const bucket = rooms.get(client.roomId);
+          if (!bucket) break;
+          const payload = JSON.stringify({ type: 'media_pcm', from: client.userId, sr, d });
+          for (const [peerId, peer] of bucket) {
+            if (peerId === client.userId) continue;
+            if (peer.rtcMediaConnectedPeers.has(client.userId)) continue;
             if (peer.ws.readyState === WebSocket.OPEN) {
               try {
                 peer.ws.send(payload);
@@ -873,6 +901,7 @@ export function attachLiveSignaling(server: http.Server): void {
             share: publicSharePayload(client.roomId, false),
             locked: Boolean(roomScreenLocked.get(client.roomId)),
           });
+          recomputeRelayDemand(client.roomId);
           break;
         }
         case 'screen_share_stop': {
@@ -897,6 +926,7 @@ export function attachLiveSignaling(server: http.Server): void {
             share: publicSharePayload(client.roomId, false),
             locked: Boolean(roomScreenLocked.get(client.roomId)),
           });
+          recomputeRelayDemand(client.roomId);
           break;
         }
         case 'screen_share_force_stop': {
@@ -1069,13 +1099,10 @@ export function attachLiveSignaling(server: http.Server): void {
 
     ws.on('close', () => {
       if (!client) return;
-      const wasHost = client.role === 'host';
       const roomId = client.roomId;
+      // Keep room open so participants stay connected & Host can seamlessly rejoin after net loss/reboot.
       removeClient(client, { markLeft: true });
       broadcastPresence(roomId);
-      if (wasHost) {
-        armHostGrace(roomId, 'host_disconnected');
-      }
     });
 
     ws.on('error', () => {
@@ -1083,14 +1110,13 @@ export function attachLiveSignaling(server: http.Server): void {
     });
   });
 
-  // Stale-socket sweeper (lost connections without a close frame)
+  // Stale-socket sweeper (evicts sudden power-off / network drop within ~18s & clears orphaned share)
   if (!sweeper) {
     sweeper = setInterval(() => {
       const now = Date.now();
       for (const [roomId, bucket] of rooms) {
         for (const [userId, client] of bucket) {
           if (now - client.lastSeen > STALE_MS) {
-            const wasHost = client.role === 'host';
             removeClient(client, { markLeft: true });
             try {
               client.ws.terminate();
@@ -1098,12 +1124,11 @@ export function attachLiveSignaling(server: http.Server): void {
               // already dead
             }
             broadcastPresence(roomId);
-            if (wasHost) armHostGrace(roomId, 'host_disconnected');
             void userId;
           }
         }
       }
-    }, 20_000);
+    }, 6_000);
     sweeper.unref();
   }
 

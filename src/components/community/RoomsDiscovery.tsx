@@ -92,6 +92,9 @@ const T = {
     classHint: 'مخصصة لطلاب الفصل المحدد فقط.',
     coverTooBig: 'الصورة كبيرة جداً — الحد الأقصى ~200 كيلوبايت.',
     uploadPhoto: 'رفع صورة',
+    rejoin: 'إعادة الانضمام',
+    ownerLiveBannerTitle: 'غرفتك ما زالت مفتوحة مباشر الآن — يمكنك إعادة الانضمام',
+    ownerLiveRejoinBtn: 'إعادة الانضمام للغرفة',
   },
   en: {
     title: 'Live Community',
@@ -146,6 +149,9 @@ const T = {
     classHint: 'Restricted to students in the selected class.',
     coverTooBig: 'Image too large — max ~200 KB.',
     uploadPhoto: 'Upload photo',
+    rejoin: 'Rejoin',
+    ownerLiveBannerTitle: 'Your room is still live — you can rejoin anytime',
+    ownerLiveRejoinBtn: 'Rejoin Room',
   },
   de: {
     title: 'Live Community',
@@ -200,6 +206,9 @@ const T = {
     classHint: 'Nur für Schüler der gewählten Klasse.',
     coverTooBig: 'Bild zu groß — max. ~200 KB.',
     uploadPhoto: 'Foto hochladen',
+    rejoin: 'Erneut beitreten',
+    ownerLiveBannerTitle: 'Dein Raum ist noch live — du kannst jederzeit wieder beitreten',
+    ownerLiveRejoinBtn: 'Raum wieder betreten',
   },
 } as const;
 
@@ -470,6 +479,26 @@ export const RoomsDiscovery: React.FC<{
           </div>
         ) : null}
 
+        {(() => {
+          const ownerLiveRoom = rooms.find((r) => r.isOwner && r.status === 'live' && ctx.active?.room.id !== r.id);
+          if (!ownerLiveRoom || creating) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#E5B94F]/75 bg-gradient-to-r from-[#071C2B] via-[#064E42] to-[#032F2A] px-4 py-3.5 text-white shadow-lg">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-extrabold text-[#F3CF68]">{t.ownerLiveBannerTitle}</p>
+                <p className="mt-0.5 truncate text-sm font-bold text-white">{ownerLiveRoom.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void ctx.joinRoom(ownerLiveRoom.id)}
+                className="shrink-0 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-4 py-2 text-xs font-extrabold text-[#041B18] shadow transition hover:brightness-105"
+              >
+                {t.ownerLiveRejoinBtn}
+              </button>
+            </div>
+          );
+        })()}
+
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <h3 className="text-base font-extrabold text-[#071C2B] dark:text-white">{t.availableRooms}</h3>
@@ -514,10 +543,15 @@ export const RoomsDiscovery: React.FC<{
               const isFull = (r.liveCount || 0) >= r.capacity && r.roomType !== 'class';
               const previews = r.participantPreviews || [];
               const liveNum = r.liveCount || 0;
+              const isOwnedLive = Boolean(r.isOwner && r.status === 'live');
               return (
                 <div
                   key={r.id}
-                  className="flex items-center gap-3 rounded-2xl bg-white dark:bg-[#062924] border border-[#064E42]/12 dark:border-[#3EF2DF]/15 p-3 shadow-sm transition hover:border-[#E5B94F]/60 hover:shadow-md"
+                  className={`flex items-center gap-3 rounded-2xl bg-white dark:bg-[#062924] p-3 shadow-sm transition hover:shadow-md ${
+                    isOwnedLive
+                      ? 'border-2 border-[#E5B94F]/75 hover:border-[#F3CF68]'
+                      : 'border border-[#064E42]/12 dark:border-[#3EF2DF]/15 hover:border-[#E5B94F]/60'
+                  }`}
                 >
                   <div className="relative h-20 w-24 shrink-0 overflow-hidden rounded-xl bg-[#032F2A]">
                     <img
@@ -566,7 +600,7 @@ export const RoomsDiscovery: React.FC<{
                         </span>
                       </div>
 
-                      {isFull ? (
+                      {isFull && !isOwnedLive ? (
                         <span className="rounded-full bg-red-100 dark:bg-red-900/30 px-3 py-1.5 text-[11px] font-extrabold text-red-700 dark:text-red-300">
                           {t.full}
                         </span>
@@ -575,9 +609,13 @@ export const RoomsDiscovery: React.FC<{
                           type="button"
                           onClick={() => void ctx.joinRoom(r.id)}
                           disabled={r.status !== 'live'}
-                          className="shrink-0 rounded-full bg-[#064E42] px-4 py-1.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-[#032F2A] disabled:opacity-45"
+                          className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-extrabold shadow-sm transition disabled:opacity-45 ${
+                            isOwnedLive
+                              ? 'bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] text-[#041B18] hover:brightness-105'
+                              : 'bg-[#064E42] text-white hover:bg-[#032F2A]'
+                          }`}
                         >
-                          {t.join}
+                          {isOwnedLive ? t.rejoin : t.join}
                         </button>
                       )}
                     </div>

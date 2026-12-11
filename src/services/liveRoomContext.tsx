@@ -128,7 +128,7 @@ interface LiveRoomContextValue {
   roomViewOpen: boolean;
   joinRoom: (roomId: string) => Promise<boolean>;
   setRoomViewOpen: (open: boolean) => void;
-  leaveRoom: () => Promise<void>;
+  leaveRoom: (opts?: { endRoom?: boolean }) => Promise<void>;
   dismissClosed: () => void;
   clearLastInvitation: () => void;
   toggleMic: () => Promise<void>;
@@ -336,21 +336,48 @@ export const LiveRoomProvider: React.FC<{
   /** Fresh REST join token + reconnect if socket fails to self-heal. */
   const scheduleRejoin = useCallback(() => {
     if (rejoinTimerRef.current) return;
+    const attempt = rejoinAttemptsRef.current + 1;
+    if (attempt > 24) return;
+    const delay = Math.min(12000, 2000 * Math.min(attempt, 6));
     rejoinTimerRef.current = window.setTimeout(async () => {
       rejoinTimerRef.current = null;
       const act = activeRef.current;
       const s = sessionRef.current;
-      if (!act || !s || rejoinAttemptsRef.current >= 5) return;
+      if (!act || !s || rejoinAttemptsRef.current >= 24) return;
       if (s.connectionState === 'connected') return;
       rejoinAttemptsRef.current += 1;
       try {
         const res = await joinLiveRoom(act.room.id);
         s.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId: act.room.id });
-      } catch {
-        // room ended / removed while offline — close state will surface
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        // Stop retrying if room actually ended or user is no longer authorized
+        if (code === 'ROOM_ENDED' || code === 'FORBIDDEN' || code === 'NOT_FOUND') {
+          return;
+        }
+        // Network still offline or server restarting — schedule next check automatically
+        scheduleRejoin();
       }
-    }, 3200);
+    }, delay);
   }, []);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (!activeRef.current || !sessionRef.current) return;
+      if (sessionRef.current.connectionState !== 'connected') {
+        rejoinAttemptsRef.current = 0;
+        if (rejoinTimerRef.current) {
+          window.clearTimeout(rejoinTimerRef.current);
+          rejoinTimerRef.current = null;
+        }
+        scheduleRejoin();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+    };
+  }, [scheduleRejoin]);
 
   const buildSession = useCallback((): LiveAudioSession => {
     return new LiveAudioSession({
@@ -646,7 +673,7 @@ export const LiveRoomProvider: React.FC<{
   const enableAudioPlayback = useCallback(async () => {
     const unlocked = await sessionRef.current?.resumePlayback();
     let blocked = unlocked === false;
-    for (const el of [...audioElsMapRef.current.values(), ...mediaAudioElsMapRef.current.values()]) {
+    for (const el of audioElsMapRef.current.values()) {
       el.muted = false;
       el.volume = 1;
       if (el.srcObject && el.paused) {
@@ -654,6 +681,23 @@ export const LiveRoomProvider: React.FC<{
           await el.play();
         } catch {
           blocked = true;
+        }
+      }
+    }
+    for (const [uid, el] of mediaAudioElsMapRef.current.entries()) {
+      el.muted = false;
+      el.volume = 1;
+      if (el.srcObject && el.paused) {
+        try {
+          await el.play();
+          sessionRef.current?.attachFallbackMediaOutput(uid, null);
+        } catch {
+          const stream = sessionRef.current?.getRemoteMediaAudioStream(uid) || null;
+          if (stream) {
+            sessionRef.current?.attachFallbackMediaOutput(uid, stream);
+          } else {
+            blocked = true;
+          }
         }
       }
     }
@@ -683,7 +727,14 @@ export const LiveRoomProvider: React.FC<{
         el.srcObject = stream;
         el.muted = false;
         el.volume = 1;
-        await el.play().catch(() => setAudioBlocked(true));
+        await el
+          .play()
+          .then(() => {
+            sessionRef.current?.attachFallbackMediaOutput(peerId, null);
+          })
+          .catch(() => {
+            sessionRef.current?.attachFallbackMediaOutput(peerId, stream);
+          });
       }
     }
     setAudioTick((k) => k + 1);
@@ -859,28 +910,31 @@ export const LiveRoomProvider: React.FC<{
     [buildSession, finishSession, resetScreenState]
   );
 
-  const leaveRoom = useCallback(async () => {
-    const act = activeRef.current;
-    finishSession(true);
-    resetScreenState();
-    activeRef.current = null;
-    participantsRef.current = [];
-    setActive(null);
-    setRoomViewOpen(false);
-    setClosed(null);
-    setMyIsModerator(false);
-    setUnreadChatCount(0);
-    setIncomingStageInvite(null);
-    setStageInviteSentToast('');
-    setStageInviteResultToast(null);
-    if (act) {
-      try {
-        await leaveLiveRoom(act.room.id);
-      } catch {
-        // best-effort
+  const leaveRoom = useCallback(
+    async (opts: { endRoom?: boolean } = {}) => {
+      const act = activeRef.current;
+      finishSession(true);
+      resetScreenState();
+      activeRef.current = null;
+      participantsRef.current = [];
+      setActive(null);
+      setRoomViewOpen(false);
+      setClosed(null);
+      setMyIsModerator(false);
+      setUnreadChatCount(0);
+      setIncomingStageInvite(null);
+      setStageInviteSentToast('');
+      setStageInviteResultToast(null);
+      if (act) {
+        try {
+          await leaveLiveRoom(act.room.id, opts);
+        } catch {
+          // best-effort
+        }
       }
-    }
-  }, [finishSession, resetScreenState]);
+    },
+    [finishSession, resetScreenState]
+  );
 
   const dismissClosed = useCallback(() => {
     resetScreenState();
@@ -1199,10 +1253,11 @@ export const LiveRoomProvider: React.FC<{
           .filter(([uid]) => uid !== myUserId)
           .map(([uid, mStream]) => (
             <audio
-              key={`media-${uid}`}
+              key={`media-${uid}-${mStream.id}`}
               ref={(el) => {
                 if (!el) {
                   mediaAudioElsMapRef.current.delete(uid);
+                  sessionRef.current?.attachFallbackMediaOutput(uid, null);
                   return;
                 }
                 mediaAudioElsMapRef.current.set(uid, el);
@@ -1213,8 +1268,13 @@ export const LiveRoomProvider: React.FC<{
                 }
                 if (el.srcObject && el.paused) {
                   el.play()
-                    .then(() => setAudioBlocked(false))
-                    .catch(() => setAudioBlocked(true));
+                    .then(() => {
+                      setAudioBlocked(false);
+                      sessionRef.current?.attachFallbackMediaOutput(uid, null);
+                    })
+                    .catch(() => {
+                      sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
+                    });
                 }
               }}
               autoPlay
@@ -1225,8 +1285,13 @@ export const LiveRoomProvider: React.FC<{
                 el.volume = 1;
                 if (el.paused) {
                   el.play()
-                    .then(() => setAudioBlocked(false))
-                    .catch(() => setAudioBlocked(true));
+                    .then(() => {
+                      setAudioBlocked(false);
+                      sessionRef.current?.attachFallbackMediaOutput(uid, null);
+                    })
+                    .catch(() => {
+                      sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
+                    });
                 }
               }}
               aria-hidden="true"
