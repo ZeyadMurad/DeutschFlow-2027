@@ -1,20 +1,17 @@
-// DeutschFlow Live Community — Broadcast Newsroom Interactive Whiteboard,
-// Multi-Image & Resizable Video Presenter, and Screen Share Stage.
+// DeutschFlow Live Community — Broadcast Smartboard Studio & Multi-Media Stage.
 //
-// Features:
-// 1. Native display/window/tab capture via WebRTC (`getDisplayMedia`).
-// 2. Broadcast Interactive Whiteboard (1280x720 3-layer compositing: base + ink + laser):
-//    - Smooth freehand Pen & Highlighter with custom colors & sizes (touch/stylus/mouse).
-//    - Shapes (Line, Arrow, Rectangle, Circle), typed Text annotations, Laser Pointer.
-//    - Non-destructive Ink Eraser (`destination-out`), Undo, and Clear Board (مسح السبورة).
-// 3. Multi-Image Board: load 1 or more images, switch between them, annotate on top or beside.
-// 4. Video Player on Board: load a video file from device with Play/Pause, Seek, and
-//    Full-Board vs Compact-Split layout (shrinks video to leave open writing space!).
-// 5. Minimalist translucent side tool rail so writing & video remain 100% unobstructed.
+// Capabilities:
+// 1. 120Hz Coalesced Apple-Pencil Smooth Ink + Chisel Highlighter (O(1) incremental drawing, zero lag).
+// 2. Fullscreen PPTX PowerPoint Decks (slides, images, tables, speaker notes, slide audio, jump-to-slide).
+// 3. Fullscreen PDF Presenter (crisp rendering, Go-to-Page jump for large PDFs, per-page highlights).
+// 4. Draggable & Corner-Resizable Multi-Image Stickers + Spotlight Lightbox Popup (tap to clarify, close to resume collage).
+// 5. Full-Board (Fit / Fill) & Resizable Sticker Video Player with WebRTC Audio Broadcast to all participants.
+// 6. Natural Box-Free Movable & Scalable Text Annotations + Geometric Shapes + Laser Pointer + Side Zoom/Pan.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Check,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -32,10 +29,12 @@ import {
   Minimize2,
   Minus,
   MonitorUp,
+  MousePointer2,
   Palette,
   Pause,
   Pen,
   Play,
+  Plus,
   Presentation,
   Radio,
   RotateCcw,
@@ -54,25 +53,31 @@ import {
 import type { ActiveScreenShare } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
 import type { UILanguage } from '../../types/media';
+import {
+  parsePptxFile,
+  renderPptxSlideToCanvas,
+  revokePptxDeck,
+  type ParsedPptxDeck,
+} from './pptxParser';
 
 const T_SHARE = {
   ar: {
-    shareTitle: 'مشاركة الشاشة والسبورة والملفات',
-    shareSubtitle: 'اختر مشاركة شاشتك أو سبورة شرح احترافية أو صور/فيديو/PDF',
+    shareTitle: 'مشاركة الشاشة والسبورة والعروض',
+    shareSubtitle: 'اختر مشاركة شاشتك أو سبورة تفاعلية أو عرض PowerPoint أو PDF أو صور وفيديو',
     nativeTitle: 'مشاركة شاشة الجهاز / التبويب',
-    nativeSub: 'بث حي لنافذة المتصفح أو تطبيق أو شاشة الجهاز كاملة',
-    nativeUnsupported: 'متصفح هذا الجهاز لا يدعم بث شاشة النظام مباشرة — استخدم السبورة أو عرض صورة/فيديو/PDF بالأسفل.',
+    nativeSub: 'بث حي مع صوت التبويب لنافذة المتصفح أو الشاشة كاملة',
+    nativeUnsupported: 'متصفح هذا الجهاز لا يدعم بث شاشة النظام مباشرة — استخدم السبورة أو العروض بالأسفل.',
     nativeDenied: 'تم إلغاء اختيار الشاشة أو رفض الإذن.',
-    boardTitle: 'سبورة الشرح الاحترافية (قلم، صور، فيديو)',
-    boardSub: 'سبورة تفاعلية كالقنوات الإخبارية: قلم ملون، أشكال، نصوص، صور متعددة وفيديو',
+    boardTitle: 'سبورة الشرح الذكية (كتابة، ملصقات، فيديو)',
+    boardSub: 'قلم سلس، نصوص طبيعية، إضافة صور وفيديو وتحريكها وتصغيرها كملصقات',
     boardInstant: 'فتح السبورة الفارغة فوراً',
     boardWithText: 'تخصيص عنوان ونص للسبورة',
-    fileTitle: 'عرض صور أو ملف PDF أو درس نصي',
-    fileSub: 'اختر صورة أو عدة صور أو ملف PDF متعدد الصفحات للشرح والكتابة عليها',
-    videoTitle: 'عرض فيديو للشرح على السبورة',
-    videoSub: 'شغّل فيديو مع الكتابة والشرح فوقه أو تصغيره لترك مساحة كتابة',
+    fileTitle: 'عرض PowerPoint (.pptx) أو PDF أو صور',
+    fileSub: 'عرض الشرائح والانتقال لأي صفحة، تظليل النصوص، أو إضافة صور متعددة',
+    videoTitle: 'عرض فيديو بصوت واضح للجميع',
+    videoSub: 'بث الفيديو والصوت لجميع المشاركين بوضع ملء السبورة أو كملصق قابل للكتابة حوله',
     boardHeadingPlaceholder: 'عنوان الدرس (اختياري)',
-    boardBodyPlaceholder: 'اكتب ملاحظات أو أمثلة الدرس هنا (اختياري)...\nDer Tisch = الطاولة',
+    boardBodyPlaceholder: 'اكتب ملاحظات أو أمثلة الدرس هنا (اختياري)...',
     boardStart: 'بدء العرض على السبورة',
     boardUpdate: 'تحديث السبورة',
     themeDark: 'داكن',
@@ -88,43 +93,57 @@ const T_SHARE = {
     unlockRoom: 'فتح المشاركة',
     expand: 'ملء الشاشة',
     collapse: 'تصغير',
-    toolPen: 'قلم',
-    toolHighlighter: 'تمييز',
+    toolPen: 'قلم كتابة سلس',
+    toolHighlighter: 'قلم تظليل وتمييز',
+    toolSelect: 'تحريك وتكبير الملصقات والنصوص',
     toolShapes: 'أشكال',
-    toolText: 'نص',
+    toolText: 'إضافة نص',
     toolEraser: 'ممحاة',
-    toolLaser: 'ليزر',
+    toolLaser: 'مؤشر ليزر',
     toolUndo: 'تراجع',
     toolClearBoard: 'مسح السبورة',
-    toolAddImages: 'إضافة صور',
-    toolVideo: 'فيديو',
+    toolAddImages: 'إضافة صور كملصقات',
+    toolVideo: 'فيديو بالصوت',
+    toolPptPdf: 'PowerPoint / PDF',
     toolThemeEdit: 'المظهر والنص',
+    toolZoomIn: 'تقريب',
+    toolZoomOut: 'تبعيد',
+    toolZoomReset: 'إعادة 100%',
     layoutFull: 'ملء السبورة',
-    layoutSplit: 'تقسيم مع مساحة كتابة',
-    textPlaceholder: 'اكتب النص واضغط إضافة…',
+    layoutFill: 'تعبئة الشاشة',
+    layoutSticker: 'تصغير كملصق',
+    spotlightZoom: 'تكبير الصورة للشرح',
+    spotlightClose: 'عودة للسبورة والملصقات',
+    stickersTitle: 'ملصقات',
+    textPlaceholder: 'اكتب النص ثم اضغط إضافة…',
     addTextBtn: 'إضافة',
     cancelBtn: 'إلغاء',
-    removeImg: 'إزالة الصورة',
+    removeImg: 'حذف',
     removeVid: 'إزالة الفيديو',
+    goToPage: 'انتقال لصفحة',
+    goBtn: 'انتقال',
+    slideAudio: 'صوت الشريحة',
+    speakerNotes: 'ملاحظات المقدم:',
     loadingFile: 'جاري تجهيز العرض…',
-    fileErr: 'تعذر قراءة الملف — جرب صورة أو فيديو أو ملف PDF صالح.',
+    fileErr: 'تعذر قراءة الملف — جرب PowerPoint (.pptx) أو PDF أو صورة أو فيديو.',
+    pptLegacyHint: 'ملفات .ppt القديمة غير مدعومة مباشرة؛ احفظ الملف بصيغة .pptx أو PDF.',
     close: 'إغلاق',
   },
   en: {
-    shareTitle: 'Share Screen, Whiteboard & Media',
-    shareSubtitle: 'Present your screen, an interactive studio board, images, video, or PDF',
+    shareTitle: 'Share Screen, Whiteboard & Slides',
+    shareSubtitle: 'Present your screen, studio whiteboard, PowerPoint (.pptx), PDF, images, or video',
     nativeTitle: 'Share Device Screen / Tab',
-    nativeSub: 'Live capture of a browser tab, app window, or entire screen',
-    nativeUnsupported: 'This browser does not support native display capture — use Whiteboard, Images, Video, or PDF below.',
+    nativeSub: 'Live capture of a browser tab, app window, or entire screen with audio',
+    nativeUnsupported: 'This browser does not support native display capture — use Whiteboard, PPTX, PDF, Images, or Video below.',
     nativeDenied: 'Screen selection was cancelled or permission was denied.',
-    boardTitle: 'Broadcast Lesson Whiteboard (Pen, Images, Video)',
-    boardSub: 'TV-newsroom style interactive board with pen, highlighter, shapes, text, images & video',
+    boardTitle: 'Interactive Studio Whiteboard (Ink, Stickers, Video)',
+    boardSub: 'Apple-Pencil-smooth ink, free-moving text, pinnable resizable image & video stickers',
     boardInstant: 'Open Blank Whiteboard Now',
     boardWithText: 'Customize Heading & Notes',
-    fileTitle: 'Present Image(s), PDF, or Text',
-    fileSub: 'Pick one or multiple images, or a multi-page PDF to draw & teach on',
-    videoTitle: 'Present Video on Whiteboard',
-    videoSub: 'Play a lesson video full-board or shrunk beside a live writing pad',
+    fileTitle: 'Present PowerPoint (.pptx), PDF, or Images',
+    fileSub: 'Full slide decks with jump-to-page, text highlighting, or multi-image collage stickers',
+    videoTitle: 'Present Video with Live Room Audio',
+    videoSub: 'Broadcast video & audio to everyone fullscreen or as a movable sticker beside notes',
     boardHeadingPlaceholder: 'Lesson title (optional)',
     boardBodyPlaceholder: 'Write lesson notes or examples (optional)...',
     boardStart: 'Start Whiteboard',
@@ -142,43 +161,57 @@ const T_SHARE = {
     unlockRoom: 'Unlock Sharing',
     expand: 'Fullscreen',
     collapse: 'Collapse',
-    toolPen: 'Pen',
+    toolPen: 'Smooth Pen',
     toolHighlighter: 'Highlighter',
+    toolSelect: 'Move & Resize Stickers/Text',
     toolShapes: 'Shapes',
-    toolText: 'Text',
+    toolText: 'Add Text',
     toolEraser: 'Eraser',
     toolLaser: 'Laser',
     toolUndo: 'Undo',
     toolClearBoard: 'Clear Board',
-    toolAddImages: 'Add Images',
-    toolVideo: 'Video',
-    toolThemeEdit: 'Theme & Text',
-    layoutFull: 'Full Board',
-    layoutSplit: 'Compact + Writing Pad',
+    toolAddImages: 'Add Image Stickers',
+    toolVideo: 'Video + Audio',
+    toolPptPdf: 'PowerPoint / PDF',
+    toolThemeEdit: 'Theme & Notes',
+    toolZoomIn: 'Zoom In',
+    toolZoomOut: 'Zoom Out',
+    toolZoomReset: 'Reset 100%',
+    layoutFull: 'Full Screen',
+    layoutFill: 'Fill Frame',
+    layoutSticker: 'Sticker Size',
+    spotlightZoom: 'Inspect Fullscreen',
+    spotlightClose: 'Return to Board',
+    stickersTitle: 'Stickers',
     textPlaceholder: 'Type note & tap Add…',
     addTextBtn: 'Add',
     cancelBtn: 'Cancel',
-    removeImg: 'Remove image',
-    removeVid: 'Remove video',
+    removeImg: 'Delete',
+    removeVid: 'Remove Video',
+    goToPage: 'Go to page',
+    goBtn: 'Go',
+    slideAudio: 'Slide Audio',
+    speakerNotes: 'Speaker Notes:',
     loadingFile: 'Preparing presentation…',
-    fileErr: 'Could not load file — try a valid image, video, or PDF.',
+    fileErr: 'Could not load file — try .pptx, .pdf, image, or video.',
+    pptLegacyHint: 'Legacy .ppt format is unsupported; save/export as .pptx or .pdf.',
     close: 'Close',
   },
   de: {
-    shareTitle: 'Bildschirm, Tafel & Medien teilen',
-    shareSubtitle: 'Präsentiere Bildschirm, interaktive Tafel, Bilder, Video oder PDF',
+    shareTitle: 'Bildschirm, Tafel & Präsentation teilen',
+    shareSubtitle: 'Bildschirm, interaktive Tafel, PowerPoint (.pptx), PDF, Bilder oder Video teilen',
     nativeTitle: 'Bildschirm / Tab teilen',
-    nativeSub: 'Live-Übertragung eines Browser-Tabs oder Fensters',
-    nativeUnsupported: 'Dieser Browser unterstützt keine native Bildschirmaufnahme — nutze Tafel, Bilder, Video oder PDF unten.',
+    nativeSub: 'Live-Übertragung eines Browser-Tabs oder Fensters inkl. Audio',
+    nativeUnsupported: 'Dieser Browser unterstützt keine native Bildschirmaufnahme — nutze Tafel, PPTX, PDF, Bilder oder Video unten.',
     nativeDenied: 'Bildschirmauswahl abgebrochen oder Berechtigung verweigert.',
-    boardTitle: 'Studio-Whiteboard (Stift, Bilder, Video)',
-    boardSub: 'Interaktive Tafel mit Stift, Textmarker, Formen, Text, Bildern & Video',
+    boardTitle: 'Studio-Whiteboard (Stift, Sticker, Video)',
+    boardSub: 'Flüssige Handschrift, beweglicher Text & frei skalierbare Bild-/Video-Sticker',
     boardInstant: 'Leere Tafel sofort öffnen',
     boardWithText: 'Titel & Notizen festlegen',
-    fileTitle: 'Bild(er), PDF oder Text präsentieren',
-    fileSub: 'Ein oder mehrere Bilder oder ein mehrseitiges PDF zum Kommentieren wählen',
-    videoTitle: 'Video auf der Tafel abspielen',
-    videoSub: 'Video vollflächig oder kompakt neben einer Schreibfläche abspielen',
+    fileTitle: 'PowerPoint (.pptx), PDF oder Bilder zeigen',
+    fileSub: 'Folien mit Seitensprung, Textmarker oder mehreren Bild-Stickern',
+    videoTitle: 'Video mit Raum-Audio präsentieren',
+    videoSub: 'Video & Ton an alle übertragen — Vollbild oder als kompakter Sticker',
     boardHeadingPlaceholder: 'Folientitel (optional)',
     boardBodyPlaceholder: 'Notizen oder Beispiele eingeben (optional)…',
     boardStart: 'Tafel starten',
@@ -197,35 +230,56 @@ const T_SHARE = {
     expand: 'Vollbild',
     collapse: 'Verkleinern',
     toolPen: 'Stift',
-    toolHighlighter: 'Marker',
+    toolHighlighter: 'Textmarker',
+    toolSelect: 'Verschieben & Skalieren',
     toolShapes: 'Formen',
     toolText: 'Text',
     toolEraser: 'Radierer',
     toolLaser: 'Laser',
     toolUndo: 'Rückgängig',
     toolClearBoard: 'Tafel löschen',
-    toolAddImages: 'Bilder',
-    toolVideo: 'Video',
+    toolAddImages: 'Bild-Sticker hinzufügen',
+    toolVideo: 'Video + Audio',
+    toolPptPdf: 'PowerPoint / PDF',
     toolThemeEdit: 'Design & Text',
+    toolZoomIn: 'Vergrößern',
+    toolZoomOut: 'Verkleinern',
+    toolZoomReset: '100%',
     layoutFull: 'Vollbild',
-    layoutSplit: 'Kompakt + Schreibbereich',
+    layoutFill: 'Ausfüllen',
+    layoutSticker: 'Sticker-Größe',
+    spotlightZoom: 'Großansicht',
+    spotlightClose: 'Zurück zur Tafel',
+    stickersTitle: 'Sticker',
     textPlaceholder: 'Text eingeben…',
     addTextBtn: 'Hinzufügen',
     cancelBtn: 'Abbrechen',
-    removeImg: 'Bild entfernen',
+    removeImg: 'Entfernen',
     removeVid: 'Video entfernen',
+    goToPage: 'Gehe zu Seite',
+    goBtn: 'Los',
+    slideAudio: 'Folien-Audio',
+    speakerNotes: 'Vortragsnotizen:',
     loadingFile: 'Wird vorbereitet…',
-    fileErr: 'Datei konnte nicht geladen werden — bitte Bild, Video oder PDF wählen.',
+    fileErr: 'Datei konnte nicht geladen werden — bitte .pptx, .pdf, Bild oder Video wählen.',
+    pptLegacyHint: 'Altes .ppt-Format wird nicht unterstützt — bitte als .pptx oder .pdf speichern.',
     close: 'Schließen',
   },
 } as const;
 
-export type DrawTool = 'pen' | 'highlighter' | 'eraser' | 'shape' | 'text' | 'laser';
+export type DrawTool = 'pen' | 'highlighter' | 'select' | 'eraser' | 'shape' | 'text' | 'laser';
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'circle';
 export type BoardTheme = 'dark' | 'emerald' | 'light';
-export type MediaLayout = 'full' | 'split';
+export type VideoFitMode = 'contain' | 'cover' | 'sticker';
 
-export interface BoardImageItem {
+export interface StickerBox {
+  x: number; // normalized 0..1 of canvas width
+  y: number; // normalized 0..1 of canvas height
+  w: number;
+  h: number;
+}
+
+export interface BoardImageSticker extends StickerBox {
   id: string;
   name: string;
   el: HTMLImageElement;
@@ -239,6 +293,7 @@ export interface BoardVideoItem {
 }
 
 type StrokeAnnotation = {
+  id: string;
   kind: 'stroke';
   tool: 'pen' | 'highlighter' | 'eraser';
   color: string;
@@ -247,6 +302,7 @@ type StrokeAnnotation = {
 };
 
 type ShapeAnnotation = {
+  id: string;
   kind: 'shape';
   shape: ShapeKind;
   color: string;
@@ -257,13 +313,14 @@ type ShapeAnnotation = {
   y2: number;
 };
 
-type TextAnnotation = {
+export type TextAnnotation = {
+  id: string;
   kind: 'text';
   text: string;
   color: string;
-  size: number;
-  x: number;
-  y: number;
+  fontSize: number; // canvas px on 1280x720 (e.g. 22..90)
+  x: number; // center x normalized 0..1
+  y: number; // center y normalized 0..1
 };
 
 export type AnnotationItem = StrokeAnnotation | ShapeAnnotation | TextAnnotation;
@@ -274,6 +331,12 @@ export type PresentationSource =
       title: string;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       doc: any;
+      numPages: number;
+    }
+  | {
+      kind: 'pptx';
+      title: string;
+      deck: ParsedPptxDeck;
       numPages: number;
     }
   | {
@@ -299,17 +362,20 @@ const BROADCAST_COLORS = [
   '#071C2B',
 ];
 
+const HIGHLIGHT_COLORS = ['#FACC15', '#3EF2DF', '#F472B6', '#34D399', '#FB923C'];
+
 const PEN_SIZES = [
-  { label: 'S', px: 3 },
-  { label: 'M', px: 7 },
-  { label: 'L', px: 14 },
+  { label: 'Fine', px: 2.6 },
+  { label: 'Med', px: 5 },
+  { label: 'Bold', px: 9.5 },
+  { label: 'XL', px: 16 },
 ];
 
-function wrapCanvasLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
+function nextId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const paragraphs = text.split(/\r?\n/);
   const lines: string[] = [];
   for (const para of paragraphs) {
@@ -350,27 +416,32 @@ function drawRoundedRect(
   g.closePath();
 }
 
-function drawAnnotationItem(g: CanvasRenderingContext2D, item: AnnotationItem, W: number, H: number) {
+function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation | ShapeAnnotation, W: number, H: number) {
   if (item.kind === 'stroke') {
     const pts = item.points;
     if (pts.length === 0) return;
     g.save();
-    g.lineCap = 'round';
-    g.lineJoin = 'round';
     if (item.tool === 'eraser') {
       g.globalCompositeOperation = 'destination-out';
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
       g.strokeStyle = 'rgba(0,0,0,1)';
-      g.lineWidth = item.size * 2.8;
+      g.lineWidth = Math.max(14, item.size * 3.4);
     } else if (item.tool === 'highlighter') {
       g.globalCompositeOperation = 'source-over';
-      g.globalAlpha = 0.36;
+      g.lineCap = 'square';
+      g.lineJoin = 'round';
+      g.globalAlpha = 0.34;
       g.strokeStyle = item.color;
-      g.lineWidth = Math.max(16, item.size * 3.4);
+      g.lineWidth = Math.max(18, item.size * 3.8);
     } else {
       g.globalCompositeOperation = 'source-over';
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
       g.strokeStyle = item.color;
       g.lineWidth = item.size;
     }
+
     g.beginPath();
     if (pts.length === 1) {
       g.arc(pts[0].x * W, pts[0].y * H, g.lineWidth / 2, 0, Math.PI * 2);
@@ -391,92 +462,87 @@ function drawAnnotationItem(g: CanvasRenderingContext2D, item: AnnotationItem, W
     return;
   }
 
-  if (item.kind === 'shape') {
-    const x1 = item.x1 * W;
-    const y1 = item.y1 * H;
-    const x2 = item.x2 * W;
-    const y2 = item.y2 * H;
-    g.save();
-    g.strokeStyle = item.color;
-    g.fillStyle = item.color;
-    g.lineWidth = Math.max(3, item.size);
-    g.lineCap = 'round';
-    g.lineJoin = 'round';
-    if (item.shape === 'line') {
-      g.beginPath();
-      g.moveTo(x1, y1);
-      g.lineTo(x2, y2);
-      g.stroke();
-    } else if (item.shape === 'arrow') {
-      g.beginPath();
-      g.moveTo(x1, y1);
-      g.lineTo(x2, y2);
-      g.stroke();
-      const angle = Math.atan2(y2 - y1, x2 - x1);
-      const headLen = Math.max(16, item.size * 3.2);
-      g.beginPath();
-      g.moveTo(x2, y2);
-      g.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
-      g.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
-      g.closePath();
-      g.fill();
-    } else if (item.shape === 'rect') {
-      g.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
-    } else if (item.shape === 'circle') {
-      const cx = (x1 + x2) / 2;
-      const cy = (y1 + y2) / 2;
-      const rx = Math.max(4, Math.abs(x2 - x1) / 2);
-      const ry = Math.max(4, Math.abs(y2 - y1) / 2);
-      g.beginPath();
-      g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-      g.stroke();
-    }
-    g.restore();
-    return;
-  }
-
-  if (item.kind === 'text') {
-    const px = item.x * W;
-    const py = item.y * H;
-    const fontPx = Math.round(item.size * 3.4 + 20);
-    g.save();
-    g.font = `800 ${fontPx}px system-ui, -apple-system, sans-serif`;
-    g.textBaseline = 'middle';
-    const lines = item.text.split(/\r?\n/);
-    const maxW = Math.max(...lines.map((l) => g.measureText(l).width), 40);
-    const lineH = fontPx * 1.25;
-    const totalH = lines.length * lineH;
-    const padX = 14;
-    const padY = 8;
-    const rx = Math.max(12, Math.min(W - maxW - padX * 2 - 12, px - maxW / 2 - padX));
-    const ry = Math.max(12, Math.min(H - totalH - padY * 2 - 12, py - totalH / 2 - padY));
-
-    const isDarkText = item.color.toLowerCase() === '#071c2b';
-    g.fillStyle = isDarkText ? 'rgba(255,255,255,0.88)' : 'rgba(3,19,29,0.72)';
-    drawRoundedRect(g, rx, ry, maxW + padX * 2, totalH + padY * 2, 12);
-    g.fill();
-    g.strokeStyle = item.color;
-    g.globalAlpha = 0.45;
-    g.lineWidth = 2;
+  // Geometric shape
+  const x1 = item.x1 * W;
+  const y1 = item.y1 * H;
+  const x2 = item.x2 * W;
+  const y2 = item.y2 * H;
+  g.save();
+  g.strokeStyle = item.color;
+  g.fillStyle = item.color;
+  g.lineWidth = Math.max(2.5, item.size);
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  if (item.shape === 'line') {
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
     g.stroke();
-
-    g.globalAlpha = 1;
-    g.fillStyle = item.color;
-    g.textAlign = 'start';
-    lines.forEach((ln, idx) => {
-      g.fillText(ln, rx + padX, ry + padY + lineH * (idx + 0.5));
-    });
-    g.restore();
+  } else if (item.shape === 'arrow') {
+    g.beginPath();
+    g.moveTo(x1, y1);
+    g.lineTo(x2, y2);
+    g.stroke();
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const headLen = Math.max(15, item.size * 3.2);
+    g.beginPath();
+    g.moveTo(x2, y2);
+    g.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+    g.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+    g.closePath();
+    g.fill();
+  } else if (item.shape === 'rect') {
+    g.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+  } else if (item.shape === 'circle') {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const rx = Math.max(4, Math.abs(x2 - x1) / 2);
+    const ry = Math.max(4, Math.abs(y2 - y1) / 2);
+    g.beginPath();
+    g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    g.stroke();
   }
+  g.restore();
 }
 
-function drawBoardBackdrop(
-  g: CanvasRenderingContext2D,
-  W: number,
-  H: number,
-  theme: BoardTheme,
-  splitLinesRight: boolean
-) {
+// Natural box-free editorial text rendering
+function drawNaturalText(g: CanvasRenderingContext2D, item: TextAnnotation, W: number, H: number) {
+  const px = item.x * W;
+  const py = item.y * H;
+  const fontPx = Math.max(16, Math.min(96, item.fontSize));
+  g.save();
+  g.font = `700 ${fontPx}px system-ui, -apple-system, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const isVeryDark = item.color.toLowerCase() === '#071c2b';
+  g.shadowColor = isVeryDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.62)';
+  g.shadowBlur = 4;
+  g.shadowOffsetX = 0;
+  g.shadowOffsetY = 1.5;
+  g.fillStyle = item.color;
+  const lines = item.text.split(/\r?\n/);
+  const lineH = fontPx * 1.24;
+  const startY = py - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((ln, idx) => {
+    g.fillText(ln, px, startY + idx * lineH);
+  });
+  g.restore();
+}
+
+function estimateTextNormBox(item: TextAnnotation, W = 1280, H = 720): StickerBox {
+  const lines = item.text.split(/\r?\n/);
+  const maxChars = Math.max(...lines.map((l) => l.length), 2);
+  const pw = Math.min(W * 0.85, Math.max(90, maxChars * item.fontSize * 0.58 + 26));
+  const ph = Math.max(36, lines.length * item.fontSize * 1.28 + 14);
+  return {
+    x: Math.max(0.01, Math.min(1 - pw / W, item.x - pw / (2 * W))),
+    y: Math.max(0.01, Math.min(1 - ph / H, item.y - ph / (2 * H))),
+    w: pw / W,
+    h: ph / H,
+  };
+}
+
+function drawBoardBackdrop(g: CanvasRenderingContext2D, W: number, H: number, theme: BoardTheme) {
   if (theme === 'light') {
     g.fillStyle = '#F8F6EF';
     g.fillRect(0, 0, W, H);
@@ -494,46 +560,19 @@ function drawBoardBackdrop(
     g.fillRect(0, 0, W, H);
   }
 
-  // Subtle broadcast dot grid
+  // Fine classroom dot matrix
   g.save();
-  g.fillStyle = theme === 'light' ? 'rgba(6,78,66,0.08)' : 'rgba(255,255,255,0.06)';
-  for (let gx = 48; gx < W - 32; gx += 48) {
-    for (let gy = 48; gy < H - 32; gy += 48) {
-      g.fillRect(gx, gy, 2, 2);
+  g.fillStyle = theme === 'light' ? 'rgba(6,78,66,0.07)' : 'rgba(255,255,255,0.05)';
+  for (let gx = 40; gx < W - 20; gx += 40) {
+    for (let gy = 40; gy < H - 20; gy += 40) {
+      g.fillRect(gx, gy, 1.5, 1.5);
     }
   }
   g.restore();
 
-  // Broadcast border
-  g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.16)' : 'rgba(62,242,223,0.22)';
+  g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.12)' : 'rgba(62,242,223,0.18)';
   g.lineWidth = 2;
-  g.strokeRect(18, 18, W - 36, H - 36);
-
-  // When split layout is active, draw a dedicated right-hand writing pad with ruled lines
-  if (splitLinesRight) {
-    const padX = 674;
-    const padY = 44;
-    const padW = W - padX - 42;
-    const padH = H - 88;
-    g.save();
-    g.fillStyle = theme === 'light' ? 'rgba(255,255,255,0.72)' : 'rgba(2,14,22,0.52)';
-    drawRoundedRect(g, padX, padY, padW, padH, 20);
-    g.fill();
-    g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.18)' : 'rgba(229,185,79,0.28)';
-    g.lineWidth = 2;
-    g.stroke();
-
-    // Subtle ruled lines inside writing zone
-    g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.09)' : 'rgba(255,255,255,0.07)';
-    g.lineWidth = 1;
-    for (let ly = padY + 64; ly < padY + padH - 24; ly += 48) {
-      g.beginPath();
-      g.moveTo(padX + 22, ly);
-      g.lineTo(padX + padW - 22, ly);
-      g.stroke();
-    }
-    g.restore();
-  }
+  g.strokeRect(12, 12, W - 24, H - 24);
 }
 
 function formatVideoTime(sec: number): string {
@@ -545,7 +584,7 @@ function formatVideoTime(sec: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// Presenter Controller Hook (runs inside RoomScreen so Canvas lives across views)
+// Presenter Controller Hook
 // ---------------------------------------------------------------------------
 
 export function useLessonPresenter(opts: {
@@ -553,55 +592,86 @@ export function useLessonPresenter(opts: {
     stream: MediaStream,
     cfg: { mode: 'screen' | 'file'; title: string; sendSnapshots?: boolean }
   ) => Promise<boolean>;
+  setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
   pushScreenFrame: (dataUrl: string, label?: string) => void;
   stopScreenShare: () => void;
 }) {
-  const { startCustomScreenStream, pushScreenFrame, stopScreenShare } = opts;
+  const { startCustomScreenStream, setMediaAudioTrack, pushScreenFrame, stopScreenShare } = opts;
+
   const [source, setSource] = useState<PresentationSource | null>(null);
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [loadingFile, setLoadingFile] = useState(false);
 
-  // Interactive broadcast whiteboard tool states
+  // Interactive broadcast whiteboard tools
   const [tool, setTool] = useState<DrawTool>('pen');
-  const [penColor, setPenColor] = useState<string>('#F3CF68');
-  const [penSize, setPenSize] = useState<number>(7);
+  const [penColor, setPenColor] = useState<string>('#FFFFFF');
+  const [highlightColor, setHighlightColor] = useState<string>('#FACC15');
+  const [penSize, setPenSize] = useState<number>(2.6);
   const [shapeKind, setShapeKind] = useState<ShapeKind>('arrow');
   const [annotationsCount, setAnnotationsCount] = useState(0);
+  const [textItems, setTextItems] = useState<TextAnnotation[]>([]);
 
-  // Multi-Image & Video board layers
-  const [boardImages, setBoardImages] = useState<BoardImageItem[]>([]);
-  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  // Floating Pinned Stickers + Spotlight Lightbox + Resizable Video
+  const [stickers, setStickers] = useState<BoardImageSticker[]>([]);
+  const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
+  const [spotlightStickerId, setSpotlightStickerId] = useState<string | null>(null);
+
   const [boardVideo, setBoardVideo] = useState<BoardVideoItem | null>(null);
-  const [mediaLayout, setMediaLayout] = useState<MediaLayout>('split');
+  const [videoFitMode, setVideoFitMode] = useState<VideoFitMode>('contain');
+  const [videoBox, setVideoBox] = useState<StickerBox>({ x: 0.04, y: 0.07, w: 0.44, h: 0.48 });
   const [videoPlaying, setVideoPlaying] = useState(false);
-  const [videoMuted, setVideoMuted] = useState(true);
+  const [videoMuted, setVideoMuted] = useState(false);
   const [videoTime, setVideoTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
 
+  // PPTX slide audio playback state
+  const [slideAudioPlaying, setSlideAudioPlaying] = useState(false);
+
+  // 4-Layer Pipeline: base (slide/bg/pdf/pptx) -> composite (base + stickers/video + text + ink) -> canvas
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastFrameSentRef = useRef(0);
+  const inkDirtyRef = useRef(false);
+  const rafCompositeRef = useRef<number | null>(null);
+
+  // Mutable refs for 120fps O(1) drawing loop without React re-render stalls
   const laserPosRef = useRef<{ x: number; y: number } | null>(null);
-  const annotationsRef = useRef<AnnotationItem[]>([]);
-  const draftAnnotationRef = useRef<AnnotationItem | null>(null);
+  const annotationsByPageRef = useRef<Map<number, Array<StrokeAnnotation | ShapeAnnotation>>>(new Map());
+  const textItemsRef = useRef<TextAnnotation[]>([]);
+  const stickersRef = useRef<BoardImageSticker[]>([]);
+  const draftItemRef = useRef<StrokeAnnotation | ShapeAnnotation | null>(null);
+  const lastDrawnPointIdxRef = useRef(0);
+
+  // WebAudio media router for video & PPTX slide audio broadcast
+  const mediaAudioCtxRef = useRef<AudioContext | null>(null);
+  const mediaMonitorGainRef = useRef<GainNode | null>(null);
   const videoUrlRef = useRef<string | null>(null);
+  const slideAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const slideAudioCtxRef = useRef<AudioContext | null>(null);
 
   const sourceRef = useRef<PresentationSource | null>(null);
   const pageRef = useRef(1);
-  const boardImagesRef = useRef<BoardImageItem[]>([]);
-  const boardVideoRef = useRef<BoardVideoItem | null>(null);
-  const mediaLayoutRef = useRef<MediaLayout>('split');
   const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const boardVideoRef = useRef<BoardVideoItem | null>(null);
+  const videoFitModeRef = useRef<VideoFitMode>('contain');
+  const videoBoxRef = useRef<StickerBox>({ x: 0.04, y: 0.07, w: 0.44, h: 0.48 });
+  const spotlightIdRef = useRef<string | null>(null);
 
   sourceRef.current = source;
   pageRef.current = page;
-  boardImagesRef.current = boardImages;
-  boardVideoRef.current = boardVideo;
-  mediaLayoutRef.current = mediaLayout;
   zoomRef.current = zoom;
+  panRef.current = pan;
+  boardVideoRef.current = boardVideo;
+  videoFitModeRef.current = videoFitMode;
+  videoBoxRef.current = videoBox;
+  spotlightIdRef.current = spotlightStickerId;
+  textItemsRef.current = textItems;
+  stickersRef.current = stickers;
 
   const ensureCanvases = useCallback(() => {
     if (!canvasRef.current) {
@@ -632,10 +702,23 @@ export function useLessonPresenter(opts: {
   const currentLabel = useCallback((): string => {
     const src = sourceRef.current;
     if (!src) return '';
-    if (src.kind === 'pdf') return `${src.title} (${pageRef.current}/${src.numPages})`;
-    if (src.kind === 'text') return `${src.title} (${pageRef.current}/${src.pages.length})`;
+    if (src.kind === 'pdf' || src.kind === 'pptx') {
+      return `${src.title} (${pageRef.current}/${src.numPages || 1})`;
+    }
+    if (src.kind === 'text') {
+      return `${src.title} (${pageRef.current}/${src.pages.length || 1})`;
+    }
     if (boardVideoRef.current) return boardVideoRef.current.name;
     return src.title;
+  }, []);
+
+  const getPageAnnotations = useCallback((pg = pageRef.current) => {
+    return annotationsByPageRef.current.get(pg) || [];
+  }, []);
+
+  const setPageAnnotations = useCallback((pg: number, items: Array<StrokeAnnotation | ShapeAnnotation>) => {
+    annotationsByPageRef.current.set(pg, items);
+    setAnnotationsCount(items.length + textItemsRef.current.length);
   }, []);
 
   const redrawInkLayer = useCallback(() => {
@@ -643,106 +726,276 @@ export function useLessonPresenter(opts: {
     const g = ink.getContext('2d');
     if (!g) return;
     g.clearRect(0, 0, ink.width, ink.height);
-    for (const item of annotationsRef.current) {
-      drawAnnotationItem(g, item, ink.width, ink.height);
+    const list = getPageAnnotations(pageRef.current);
+    for (const item of list) {
+      drawStrokeOrShape(g, item, ink.width, ink.height);
     }
-    if (draftAnnotationRef.current) {
-      drawAnnotationItem(g, draftAnnotationRef.current, ink.width, ink.height);
+    if (draftItemRef.current) {
+      drawStrokeOrShape(g, draftItemRef.current, ink.width, ink.height);
+    }
+  }, [ensureCanvases, getPageAnnotations]);
+
+  // O(1) incremental drawing for ultra-smooth 120fps Apple-Pencil curves
+  const drawIncrementalStrokeOnInk = useCallback(
+    (stroke: StrokeAnnotation) => {
+      const { ink } = ensureCanvases();
+      const g = ink.getContext('2d');
+      if (!g) return;
+      const pts = stroke.points;
+      const start = Math.max(0, lastDrawnPointIdxRef.current);
+      if (pts.length === 0) return;
+
+      g.save();
+      if (stroke.tool === 'eraser') {
+        g.globalCompositeOperation = 'destination-out';
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        g.strokeStyle = 'rgba(0,0,0,1)';
+        g.lineWidth = Math.max(14, stroke.size * 3.4);
+      } else if (stroke.tool === 'highlighter') {
+        g.globalCompositeOperation = 'source-over';
+        g.lineCap = 'square';
+        g.lineJoin = 'round';
+        g.globalAlpha = 0.34;
+        g.strokeStyle = stroke.color;
+        g.lineWidth = Math.max(18, stroke.size * 3.8);
+      } else {
+        g.globalCompositeOperation = 'source-over';
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        g.strokeStyle = stroke.color;
+        g.lineWidth = stroke.size;
+      }
+
+      const W = ink.width;
+      const H = ink.height;
+
+      if (pts.length === 1) {
+        g.beginPath();
+        g.arc(pts[0].x * W, pts[0].y * H, g.lineWidth / 2, 0, Math.PI * 2);
+        g.fillStyle = g.strokeStyle;
+        g.fill();
+      } else if (stroke.tool === 'highlighter') {
+        // Highlighter looks cleaner redrawn with uniform alpha so segments don't overlap darker
+        redrawInkLayer();
+      } else {
+        // O(1) smooth quadratic segment onto inkCanvas
+        for (let i = Math.max(1, start); i < pts.length; i++) {
+          const p0 = i >= 2 ? pts[i - 2] : pts[i - 1];
+          const p1 = pts[i - 1];
+          const p2 = pts[i];
+          const m1x = ((p0.x + p1.x) / 2) * W;
+          const m1y = ((p0.y + p1.y) / 2) * H;
+          const m2x = ((p1.x + p2.x) / 2) * W;
+          const m2y = ((p1.y + p2.y) / 2) * H;
+          g.beginPath();
+          if (i === 1) {
+            g.moveTo(p1.x * W, p1.y * H);
+            g.lineTo(m2x, m2y);
+          } else {
+            g.moveTo(m1x, m1y);
+            g.quadraticCurveTo(p1.x * W, p1.y * H, m2x, m2y);
+          }
+          g.stroke();
+        }
+      }
+      g.restore();
+      lastDrawnPointIdxRef.current = pts.length - 1;
+    },
+    [ensureCanvases, redrawInkLayer]
+  );
+
+  // Fast composite (pure GPU/Canvas blitting, ZERO toDataURL blocking unless requested!)
+  const renderCompositeOnly = useCallback(() => {
+    const { canvas, base, ink } = ensureCanvases();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width;
+    const H = canvas.height;
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    const z = zoomRef.current;
+    const p = panRef.current;
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(z, z);
+    ctx.translate(-W / 2 + p.x * W, -H / 2 + p.y * H);
+
+    // 1. Base backdrop / PDF / PPTX / Text slide
+    ctx.drawImage(base, 0, 0, W, H);
+
+    // 2. Pinned image stickers (free draggable collage!)
+    for (const st of stickersRef.current) {
+      const sx = st.x * W;
+      const sy = st.y * H;
+      const sw = st.w * W;
+      const sh = st.h * H;
+      ctx.save();
+      drawRoundedRect(ctx, sx, sy, sw, sh, 12);
+      ctx.fillStyle = 'rgba(4,20,30,0.65)';
+      ctx.fill();
+      ctx.clip();
+      const iw = st.el.naturalWidth || st.el.width || sw;
+      const ih = st.el.naturalHeight || st.el.height || sh;
+      const fit = Math.min(sw / iw, sh / ih);
+      const dw = iw * fit;
+      const dh = ih * fit;
+      ctx.drawImage(st.el, sx + (sw - dw) / 2, sy + (sh - dh) / 2, dw, dh);
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(229,185,79,0.5)';
+      ctx.lineWidth = 2;
+      drawRoundedRect(ctx, sx, sy, sw, sh, 12);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Live Video Frame (Fullscreen Fit/Cover OR Resizable Sticker)
+    const vid = boardVideoRef.current;
+    if (vid && vid.el.readyState >= 2) {
+      const vw = vid.el.videoWidth || 1280;
+      const vh = vid.el.videoHeight || 720;
+      const fitMode = videoFitModeRef.current;
+      if (fitMode === 'sticker') {
+        const vb = videoBoxRef.current;
+        const bx = vb.x * W;
+        const by = vb.y * H;
+        const bw = vb.w * W;
+        const bh = vb.h * H;
+        ctx.save();
+        ctx.fillStyle = '#020B12';
+        drawRoundedRect(ctx, bx, by, bw, bh, 14);
+        ctx.fill();
+        ctx.clip();
+        const sc = Math.min(bw / vw, bh / vh);
+        const dw = vw * sc;
+        const dh = vh * sc;
+        ctx.drawImage(vid.el, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
+        ctx.restore();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(62,242,223,0.55)';
+        ctx.lineWidth = 2.5;
+        drawRoundedRect(ctx, bx, by, bw, bh, 14);
+        ctx.stroke();
+        ctx.restore();
+      } else if (fitMode === 'cover') {
+        // Edge-to-edge full screen video (zero borders!)
+        const sc = Math.max(W / vw, H / vh);
+        const dw = vw * sc;
+        const dh = vh * sc;
+        ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      } else {
+        // Fullscreen crisp Fit with soft ambient backdrop behind vertical video
+        if (Math.abs(vw / vh - W / H) > 0.15) {
+          ctx.save();
+          ctx.filter = 'blur(26px) brightness(0.45)';
+          const bgSc = Math.max(W / vw, H / vh);
+          ctx.drawImage(vid.el, (W - vw * bgSc) / 2, (H - vh * bgSc) / 2, vw * bgSc, vh * bgSc);
+          ctx.restore();
+        }
+        const sc = Math.min(W / vw, H / vh);
+        const dw = vw * sc;
+        const dh = vh * sc;
+        ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      }
+    }
+
+    // 4. Natural Box-Free Text Items
+    for (const tx of textItemsRef.current) {
+      drawNaturalText(ctx, tx, W, H);
+    }
+
+    // 5. Ink & Highlighter & Shapes layer
+    ctx.drawImage(ink, 0, 0, W, H);
+    ctx.restore();
+
+    // 6. Spotlight Lightbox Popup (when teacher taps a pinned sticker to inspect full screen!)
+    if (spotlightIdRef.current) {
+      const spot = stickersRef.current.find((s) => s.id === spotlightIdRef.current);
+      if (spot) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(2, 12, 18, 0.88)';
+        ctx.fillRect(0, 0, W, H);
+        const iw = spot.el.naturalWidth || spot.el.width || 1280;
+        const ih = spot.el.naturalHeight || spot.el.height || 720;
+        const maxW = W * 0.92;
+        const maxH = H * 0.88;
+        const sc = Math.min(maxW / iw, maxH / ih);
+        const dw = iw * sc;
+        const dh = ih * sc;
+        const dx = (W - dw) / 2;
+        const dy = (H - dh) / 2;
+        drawRoundedRect(ctx, dx - 6, dy - 6, dw + 12, dh + 12, 16);
+        ctx.fillStyle = '#06222E';
+        ctx.fill();
+        ctx.strokeStyle = '#F3CF68';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.drawImage(spot.el, dx, dy, dw, dh);
+        ctx.restore();
+      }
+    }
+
+    // 7. Broadcast Red Laser Pointer (in screen space so tip always tracks pointer!)
+    const lp = laserPosRef.current;
+    if (lp) {
+      const lx = ((lp.x + p.x - 0.5) * z + 0.5) * W;
+      const ly = ((lp.y + p.y - 0.5) * z + 0.5) * H;
+      const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, 28);
+      grad.addColorStop(0, 'rgba(255, 59, 48, 0.96)');
+      grad.addColorStop(0.4, 'rgba(255, 59, 48, 0.45)');
+      grad.addColorStop(1, 'rgba(255, 59, 48, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FF3B30';
+      ctx.lineWidth = 3;
+      ctx.stroke();
     }
   }, [ensureCanvases]);
 
+  const scheduleComposite = useCallback(() => {
+    if (rafCompositeRef.current !== null) return;
+    rafCompositeRef.current = requestAnimationFrame(() => {
+      rafCompositeRef.current = null;
+      renderCompositeOnly();
+    });
+  }, [renderCompositeOnly]);
+
   const flushComposite = useCallback(
-    (forceSnapshot = false, throttleMs = 240) => {
-      const { canvas, base, ink } = ensureCanvases();
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // Draw static base layer (background, theme, text, PDF, or board image)
-      ctx.drawImage(base, 0, 0, canvas.width, canvas.height);
-
-      // Overlay live video frame when a video is loaded on the board
-      const vid = boardVideoRef.current;
-      if (vid && vid.el.readyState >= 2) {
-        const vw = vid.el.videoWidth || 1280;
-        const vh = vid.el.videoHeight || 720;
-        if (mediaLayoutRef.current === 'split') {
-          const boxX = 32;
-          const boxY = 58;
-          const boxW = 618;
-          const boxH = 540;
-          ctx.save();
-          ctx.fillStyle = '#020B12';
-          drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 18);
-          ctx.fill();
-          ctx.clip();
-          const scale = Math.min(boxW / vw, boxH / vh);
-          const dw = vw * scale;
-          const dh = vh * scale;
-          ctx.drawImage(vid.el, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
-          ctx.restore();
-
-          // Frame border + timestamp pill under compact video
-          ctx.save();
-          ctx.strokeStyle = 'rgba(62,242,223,0.38)';
-          ctx.lineWidth = 2.5;
-          drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 18);
-          ctx.stroke();
-          ctx.fillStyle = 'rgba(255,255,255,0.72)';
-          ctx.font = 'bold 18px system-ui, sans-serif';
-          ctx.textAlign = 'start';
-          const stamp = `${formatVideoTime(vid.el.currentTime)} / ${formatVideoTime(vid.el.duration)}`;
-          ctx.fillText(stamp, boxX + 8, boxY + boxH + 30);
-          ctx.restore();
-        } else {
-          const scale = Math.min((canvas.width - 36) / vw, (canvas.height - 36) / vh);
-          const dw = vw * scale;
-          const dh = vh * scale;
-          ctx.drawImage(vid.el, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
-        }
-      }
-
-      // Draw transparent handwritten ink + shapes + typed texts ON TOP of media
-      ctx.drawImage(ink, 0, 0, canvas.width, canvas.height);
-
-      // Draw live broadcast red laser pointer
-      const lp = laserPosRef.current;
-      if (lp) {
-        const lx = lp.x * canvas.width;
-        const ly = lp.y * canvas.height;
-        const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, 28);
-        grad.addColorStop(0, 'rgba(255, 59, 48, 0.96)');
-        grad.addColorStop(0.4, 'rgba(255, 59, 48, 0.45)');
-        grad.addColorStop(1, 'rgba(255, 59, 48, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(lx, ly, 28, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#FF3B30';
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      }
-
+    (forceSnapshot = false, throttleMs = 340) => {
+      renderCompositeOnly();
+      const { canvas } = ensureCanvases();
       const now = Date.now();
-      if (forceSnapshot || now - lastFrameSentRef.current >= throttleMs) {
+      if (forceSnapshot || (throttleMs > 0 && now - lastFrameSentRef.current >= throttleMs)) {
         lastFrameSentRef.current = now;
+        inkDirtyRef.current = false;
         try {
           const url = canvas.toDataURL('image/webp', 0.76);
           pushScreenFrame(url, currentLabel());
         } catch {
-          // ignore snapshot error
+          // ignore
         }
       }
     },
-    [ensureCanvases, pushScreenFrame, currentLabel]
+    [renderCompositeOnly, ensureCanvases, pushScreenFrame, currentLabel]
   );
 
-  // Redraw static base layer whenever source / page / zoom / boardImages / activeImageIdx / mediaLayout / boardVideo changes
+  // Sync composite whenever reactive UI layers change (stickers, text, spotlight, zoom, pan, fit mode)
+  useEffect(() => {
+    if (!source) return;
+    redrawInkLayer();
+    flushComposite(true, 0);
+  }, [source, stickers, textItems, spotlightStickerId, videoFitMode, videoBox, zoom, pan, redrawInkLayer, flushComposite]);
+
+  // Render static base layer (board backdrop, PDF full height, PPTX slide, or text slide)
   useEffect(() => {
     if (!source) return;
     let cancelled = false;
@@ -754,14 +1007,16 @@ export function useLessonPresenter(opts: {
       const H = base.height;
 
       if (source.kind === 'pdf') {
-        g.fillStyle = '#071C2B';
+        g.fillStyle = '#061520';
         g.fillRect(0, 0, W, H);
         try {
           const pdfPage = await source.doc.getPage(page);
           if (cancelled) return;
           const vp0 = pdfPage.getViewport({ scale: 1 });
-          const fitScale = Math.min((W - 40) / vp0.width, (H - 40) / vp0.height) * zoom;
-          const vp = pdfPage.getViewport({ scale: Math.max(0.5, fitScale) });
+          // Full-height fit (zero wasted margins) rendered at 2x resolution for crisp zoom!
+          const fitScale = Math.min(W / vp0.width, H / vp0.height);
+          const hiResScale = Math.min(3.5, Math.max(1.2, fitScale * 1.8));
+          const vp = pdfPage.getViewport({ scale: hiResScale });
           const tmp = document.createElement('canvas');
           tmp.width = Math.ceil(vp.width);
           tmp.height = Math.ceil(vp.height);
@@ -771,13 +1026,20 @@ export function useLessonPresenter(opts: {
             if (cancelled) return;
             g.fillStyle = '#061520';
             g.fillRect(0, 0, W, H);
-            g.drawImage(tmp, (W - tmp.width) / 2, (H - tmp.height) / 2);
+            const dw = vp0.width * fitScale;
+            const dh = vp0.height * fitScale;
+            g.drawImage(tmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
           }
         } catch {
           g.fillStyle = '#FFFFFF';
           g.font = 'bold 28px sans-serif';
           g.textAlign = 'center';
           g.fillText(source.title, W / 2, H / 2);
+        }
+      } else if (source.kind === 'pptx') {
+        const slide = source.deck.slides[page - 1];
+        if (slide) {
+          renderPptxSlideToCanvas(g, slide, W, H);
         }
       } else if (source.kind === 'text') {
         const grad = g.createLinearGradient(0, 0, W, H);
@@ -799,7 +1061,7 @@ export function useLessonPresenter(opts: {
         g.stroke();
 
         const lines = source.pages[page - 1] || [];
-        const fontSize = Math.round(28 * Math.min(1.35, Math.max(0.85, zoom)));
+        const fontSize = 28;
         g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
         g.fillStyle = '#F8F6EF';
         let y = 132;
@@ -809,94 +1071,44 @@ export function useLessonPresenter(opts: {
           if (y > H - 40) break;
         }
       } else if (source.kind === 'board') {
-        const activeImg = boardImages[activeImageIdx] || null;
-        const hasSplitZone = Boolean(boardVideo || activeImg) && mediaLayout === 'split';
-        drawBoardBackdrop(g, W, H, source.theme, hasSplitZone);
-
-        // If a board image is active (and no active video covering it)
-        if (!boardVideo && activeImg) {
-          const img = activeImg.el;
-          const iw = img.naturalWidth || img.width || 1280;
-          const ih = img.naturalHeight || img.height || 720;
-          if (mediaLayout === 'split') {
-            const boxX = 32;
-            const boxY = 58;
-            const boxW = 618;
-            const boxH = 590;
-            g.save();
-            g.fillStyle = source.theme === 'light' ? 'rgba(6,78,66,0.06)' : 'rgba(2,14,22,0.55)';
-            drawRoundedRect(g, boxX, boxY, boxW, boxH, 18);
-            g.fill();
-            g.clip();
-            const fit = Math.min((boxW - 18) / iw, (boxH - 18) / ih) * zoom;
-            const dw = iw * fit;
-            const dh = ih * fit;
-            g.drawImage(img, boxX + (boxW - dw) / 2, boxY + (boxH - dh) / 2, dw, dh);
-            g.restore();
-
-            g.strokeStyle = source.theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(62,242,223,0.35)';
-            g.lineWidth = 2;
-            drawRoundedRect(g, boxX, boxY, boxW, boxH, 18);
-            g.stroke();
-          } else {
-            const fit = Math.min((W - 52) / iw, (H - 52) / ih) * zoom;
-            const dw = iw * fit;
-            const dh = ih * fit;
-            g.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
-          }
-        }
-
-        // Optional heading & body notes (drawn cleanly either full-width or inside right split pad)
-        const textX = hasSplitZone ? 698 : 54;
-        const textW = hasSplitZone ? W - 758 : W - 108;
-        const showText = Boolean(source.heading.trim() || source.body.trim()) && (!activeImg && !boardVideo || hasSplitZone);
-        if (showText) {
-          let curY = hasSplitZone ? 86 : 74;
+        drawBoardBackdrop(g, W, H, source.theme);
+        if (source.heading.trim() || source.body.trim()) {
+          let curY = 72;
           if (source.heading.trim()) {
             g.fillStyle = source.theme === 'light' ? '#071C2B' : '#FFFFFF';
-            g.font = `800 ${hasSplitZone ? 30 : 38}px system-ui, -apple-system, sans-serif`;
+            g.font = '800 38px system-ui, -apple-system, sans-serif';
             g.textAlign = 'start';
-            g.fillText(source.heading, textX, curY, textW);
-            curY += hasSplitZone ? 22 : 24;
+            g.fillText(source.heading, 54, curY, W - 108);
+            curY += 22;
             g.fillStyle = source.theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(229,185,79,0.55)';
-            g.fillRect(textX, curY, Math.min(160, textW), 4);
-            curY += hasSplitZone ? 34 : 44;
+            g.fillRect(54, curY, 160, 4);
+            curY += 44;
           }
           if (source.body.trim()) {
-            const fontSize = Math.round((hasSplitZone ? 24 : 29) * Math.min(1.35, Math.max(0.85, zoom)));
-            g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+            g.font = '600 28px system-ui, -apple-system, sans-serif';
             g.fillStyle = source.theme === 'light' ? '#17332E' : '#F2F7F6';
-            const wrapped = wrapCanvasLines(g, source.body, textW);
+            const wrapped = wrapCanvasLines(g, source.body, W - 108);
             for (const ln of wrapped) {
-              g.fillText(ln, textX, curY, textW);
-              curY += fontSize * 1.48;
-              if (curY > H - 48) break;
+              g.fillText(ln, 54, curY, W - 108);
+              curY += 28 * 1.48;
+              if (curY > H - 44) break;
             }
           }
         }
       }
 
       if (!cancelled) {
-        flushComposite(true);
+        redrawInkLayer();
+        flushComposite(true, 0);
       }
     };
     void renderBase();
     return () => {
       cancelled = true;
     };
-  }, [
-    source,
-    page,
-    zoom,
-    boardImages,
-    activeImageIdx,
-    boardVideo,
-    mediaLayout,
-    ensureCanvases,
-    flushComposite,
-  ]);
+  }, [source, page, ensureCanvases, redrawInkLayer, flushComposite]);
 
-  // Video animation loop + periodic heartbeat WS keyframe sync
+  // Video rAF playback loop + periodic WS heartbeat / dirty ink sync
   useEffect(() => {
     if (!source) return;
     if (boardVideo && videoPlaying) {
@@ -904,9 +1116,9 @@ export function useLessonPresenter(opts: {
       let lastTick = 0;
       const loop = () => {
         const now = performance.now();
-        if (now - lastTick >= 45) {
+        if (now - lastTick >= 40) {
           lastTick = now;
-          flushComposite(false, 220);
+          flushComposite(false, 260);
           setVideoTime(boardVideo.el.currentTime || 0);
         }
         rafId = requestAnimationFrame(loop);
@@ -917,8 +1129,10 @@ export function useLessonPresenter(opts: {
 
     const timer = window.setInterval(() => {
       const now = Date.now();
-      if (now - lastFrameSentRef.current >= 1600) {
-        flushComposite(true);
+      if (inkDirtyRef.current && now - lastFrameSentRef.current >= 360) {
+        flushComposite(true, 0);
+      } else if (now - lastFrameSentRef.current >= 1600) {
+        flushComposite(true, 0);
       } else if (laserPosRef.current) {
         flushComposite(false, 110);
       }
@@ -926,7 +1140,38 @@ export function useLessonPresenter(opts: {
     return () => window.clearInterval(timer);
   }, [source, boardVideo, videoPlaying, flushComposite]);
 
+  const disposeSlideAudio = useCallback(() => {
+    if (slideAudioElRef.current) {
+      try {
+        slideAudioElRef.current.pause();
+        slideAudioElRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      slideAudioElRef.current = null;
+    }
+    if (slideAudioCtxRef.current) {
+      try {
+        void slideAudioCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      slideAudioCtxRef.current = null;
+    }
+    setSlideAudioPlaying(false);
+  }, []);
+
   const disposeVideoOnly = useCallback(() => {
+    void setMediaAudioTrack(null);
+    if (mediaAudioCtxRef.current) {
+      try {
+        void mediaAudioCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      mediaAudioCtxRef.current = null;
+      mediaMonitorGainRef.current = null;
+    }
     if (boardVideoRef.current) {
       try {
         boardVideoRef.current.el.pause();
@@ -945,21 +1190,39 @@ export function useLessonPresenter(opts: {
     setVideoPlaying(false);
     setVideoTime(0);
     setVideoDuration(0);
-  }, []);
+  }, [setMediaAudioTrack]);
+
+  // Stop PPTX slide audio cleanly whenever slide changes
+  useEffect(() => {
+    if (slideAudioPlaying) {
+      disposeSlideAudio();
+      void setMediaAudioTrack(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
 
   const beginPresentingSource = useCallback(
     async (src: PresentationSource, initialPage = 1, keepAnnotations = false): Promise<boolean> => {
       const { canvas } = ensureCanvases();
+      if (sourceRef.current?.kind === 'pptx' && sourceRef.current !== src) {
+        revokePptxDeck(sourceRef.current.deck);
+      }
       setSource(src);
       sourceRef.current = src;
       setPage(initialPage);
       pageRef.current = initialPage;
       setZoom(1);
       zoomRef.current = 1;
+      setPan({ x: 0, y: 0 });
+      panRef.current = { x: 0, y: 0 };
       laserPosRef.current = null;
+      setSpotlightStickerId(null);
+      setSelectedObjectId(null);
       if (!keepAnnotations) {
-        annotationsRef.current = [];
-        draftAnnotationRef.current = null;
+        annotationsByPageRef.current.clear();
+        draftItemRef.current = null;
+        setTextItems([]);
+        textItemsRef.current = [];
         setAnnotationsCount(0);
         redrawInkLayer();
       }
@@ -967,7 +1230,7 @@ export function useLessonPresenter(opts: {
       let stream = streamRef.current;
       if (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
         const cap =
-          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(20) ||
+          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(24) ||
           null;
         if (!cap) return false;
         stream = cap;
@@ -990,17 +1253,19 @@ export function useLessonPresenter(opts: {
     [ensureCanvases, redrawInkLayer, startCustomScreenStream]
   );
 
-  // Append 1 or more images onto the interactive whiteboard
+  // Append 1 or more images as draggable, resizable stickers (with tap-to-lightbox inspect!)
   const addImagesToBoard = useCallback(
     async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean }> => {
       const list = Array.from(files).filter(
-        (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)
+        (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name)
       );
       if (list.length === 0) return { ok: false, error: true };
       setLoadingFile(true);
       try {
-        const loaded: BoardImageItem[] = [];
-        for (const f of list) {
+        const loaded: BoardImageSticker[] = [];
+        const existingCount = stickersRef.current.length;
+        for (let i = 0; i < list.length; i++) {
+          const f = list[i];
           const url = URL.createObjectURL(f);
           const img = new Image();
           await new Promise<void>((resolve, reject) => {
@@ -1009,24 +1274,30 @@ export function useLessonPresenter(opts: {
             img.src = url;
           });
           URL.revokeObjectURL(url);
+          const idx = existingCount + i;
+          // Smart grid placement so multiple pinned stickers never stack blindly
+          const col = idx % 2;
+          const row = Math.floor(idx / 2) % 2;
+          const defaultW = existingCount === 0 && list.length === 1 ? 0.56 : 0.36;
+          const defaultH = existingCount === 0 && list.length === 1 ? 0.62 : 0.40;
+          const x = Math.min(0.62, 0.04 + col * 0.42);
+          const y = Math.min(0.55, 0.06 + row * 0.46);
           loaded.push({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            id: nextId(),
             name: f.name,
             el: img,
+            x,
+            y,
+            w: defaultW,
+            h: defaultH,
           });
         }
 
-        // Clear any video if switching focus to images
-        disposeVideoOnly();
-
         const isAlreadyBoard = sourceRef.current?.kind === 'board';
-        const baseList = isAlreadyBoard ? boardImagesRef.current : [];
-        const firstNewIdx = baseList.length;
-        const nextImages = [...baseList, ...loaded];
-        boardImagesRef.current = nextImages;
-        setBoardImages(nextImages);
-        setActiveImageIdx(firstNewIdx);
-        setMediaLayout('split');
+        const nextStickers = [...(isAlreadyBoard ? stickersRef.current : []), ...loaded];
+        stickersRef.current = nextStickers;
+        setStickers(nextStickers);
+        setSelectedObjectId(loaded[0].id);
 
         if (!isAlreadyBoard) {
           const ok = await beginPresentingSource(
@@ -1040,8 +1311,13 @@ export function useLessonPresenter(opts: {
             1,
             false
           );
+          if (ok && loaded.length === 1) {
+            // Switch to Select/Move briefly? Keep active tool handy or select Move so they can position sticker!
+            setTool('select');
+          }
           return { ok, error: !ok };
         }
+        setTool('select');
         return { ok: true };
       } catch {
         return { ok: false, error: true };
@@ -1049,21 +1325,24 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [beginPresentingSource, disposeVideoOnly]
+    [beginPresentingSource]
   );
 
-  // Load a video onto the interactive whiteboard
+  // Load a video onto the board + wire WebRTC audio broadcast to ALL room participants!
   const loadVideoToBoard = useCallback(
     async (file: File): Promise<{ ok: boolean; error?: boolean }> => {
       setLoadingFile(true);
       try {
         disposeVideoOnly();
+        disposeSlideAudio();
+
         const url = URL.createObjectURL(file);
         videoUrlRef.current = url;
         const vid = document.createElement('video');
         vid.playsInline = true;
-        vid.muted = videoMuted;
+        vid.muted = false; // Decoded audio goes strictly through WebAudio graph below!
         vid.preload = 'auto';
+        vid.crossOrigin = 'anonymous';
         vid.src = url;
 
         await new Promise<void>((resolve, reject) => {
@@ -1085,7 +1364,7 @@ export function useLessonPresenter(opts: {
 
         vid.addEventListener('ended', () => setVideoPlaying(false));
         const item: BoardVideoItem = {
-          id: `${Date.now()}`,
+          id: 'board-video',
           name: file.name,
           url,
           el: vid,
@@ -1094,7 +1373,8 @@ export function useLessonPresenter(opts: {
         boardVideoRef.current = item;
         setVideoDuration(vid.duration || 0);
         setVideoTime(0);
-        setMediaLayout('split');
+        setVideoFitMode('contain');
+        setVideoMuted(false);
 
         const isAlreadyBoard = sourceRef.current?.kind === 'board';
         if (!isAlreadyBoard) {
@@ -1115,13 +1395,51 @@ export function useLessonPresenter(opts: {
           }
         }
 
+        // Route <video> audio into BOTH remote room WebRTC broadcast track AND local monitor gain!
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            const actx = new AudioCtx({ latencyHint: 'interactive' });
+            mediaAudioCtxRef.current = actx;
+            if (actx.state === 'suspended') {
+              await actx.resume().catch(() => undefined);
+            }
+            const srcNode = actx.createMediaElementSource(vid);
+            const monitorGain = actx.createGain();
+            monitorGain.gain.value = 0.85;
+            mediaMonitorGainRef.current = monitorGain;
+            srcNode.connect(monitorGain);
+            monitorGain.connect(actx.destination);
+
+            const dest = actx.createMediaStreamDestination();
+            srcNode.connect(dest);
+            const audioTrack = dest.stream.getAudioTracks()[0] || null;
+            if (audioTrack) {
+              await setMediaAudioTrack(audioTrack);
+            }
+          }
+        } catch {
+          // Fallback: if WebAudio routing fails, allow video captureStream audio if available
+          try {
+            const cap = (
+              vid as HTMLVideoElement & { captureStream?: () => MediaStream }
+            ).captureStream?.();
+            const tr = cap?.getAudioTracks()[0] || null;
+            if (tr) await setMediaAudioTrack(tr);
+          } catch {
+            // ignore
+          }
+        }
+
         try {
           await vid.play();
           setVideoPlaying(true);
         } catch {
           setVideoPlaying(false);
         }
-        flushComposite(true);
+        flushComposite(true, 0);
         return { ok: true };
       } catch {
         disposeVideoOnly();
@@ -1130,28 +1448,96 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [beginPresentingSource, disposeVideoOnly, flushComposite, videoMuted]
+    [beginPresentingSource, disposeSlideAudio, disposeVideoOnly, flushComposite, setMediaAudioTrack]
   );
 
+  // Play/pause embedded PowerPoint slide audio and broadcast it over WebRTC
+  const toggleSlideAudio = useCallback(async () => {
+    if (sourceRef.current?.kind !== 'pptx') return;
+    const slide = sourceRef.current.deck.slides[pageRef.current - 1];
+    if (!slide?.audioUrl) return;
+
+    if (slideAudioElRef.current && !slideAudioElRef.current.paused) {
+      slideAudioElRef.current.pause();
+      setSlideAudioPlaying(false);
+      return;
+    }
+
+    if (!slideAudioElRef.current) {
+      const aud = new Audio(slide.audioUrl);
+      aud.crossOrigin = 'anonymous';
+      aud.onended = () => setSlideAudioPlaying(false);
+      slideAudioElRef.current = aud;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const actx = new AudioCtx({ latencyHint: 'interactive' });
+          slideAudioCtxRef.current = actx;
+          if (actx.state === 'suspended') await actx.resume().catch(() => undefined);
+          const node = actx.createMediaElementSource(aud);
+          node.connect(actx.destination);
+          const dest = actx.createMediaStreamDestination();
+          node.connect(dest);
+          const track = dest.stream.getAudioTracks()[0] || null;
+          if (track) await setMediaAudioTrack(track);
+        }
+      } catch {
+        // ignore
+      }
+    } else if (slideAudioCtxRef.current?.state === 'suspended') {
+      await slideAudioCtxRef.current.resume().catch(() => undefined);
+    }
+
+    try {
+      await slideAudioElRef.current.play();
+      setSlideAudioPlaying(true);
+    } catch {
+      setSlideAudioPlaying(false);
+    }
+  }, [setMediaAudioTrack]);
+
   const openDeviceFiles = useCallback(
-    async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean }> => {
+    async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean; legacyPpt?: boolean }> => {
       const arr = Array.from(files);
       if (arr.length === 0) return { ok: false, error: true };
       const first = arr[0];
       const lower = first.name.toLowerCase();
 
+      if (lower.endsWith('.ppt')) {
+        return { ok: false, error: true, legacyPpt: true };
+      }
+
       if (first.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv)$/i.test(lower)) {
         return await loadVideoToBoard(first);
       }
 
-      if (first.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(lower)) {
+      if (first.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(lower)) {
         return await addImagesToBoard(arr);
       }
 
       setLoadingFile(true);
       try {
         disposeVideoOnly();
-        setBoardImages([]);
+        disposeSlideAudio();
+        setStickers([]);
+        stickersRef.current = [];
+
+        if (
+          lower.endsWith('.pptx') ||
+          first.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+        ) {
+          const deck = await parsePptxFile(first);
+          const ok = await beginPresentingSource({
+            kind: 'pptx',
+            title: first.name,
+            deck,
+            numPages: deck.slides.length,
+          });
+          return { ok, error: !ok };
+        }
+
         if (first.type === 'application/pdf' || lower.endsWith('.pdf')) {
           const pdfjsLib = await import('pdfjs-dist');
           const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
@@ -1190,7 +1576,7 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [addImagesToBoard, beginPresentingSource, disposeVideoOnly, ensureCanvases, loadVideoToBoard]
+    [addImagesToBoard, beginPresentingSource, disposeSlideAudio, disposeVideoOnly, ensureCanvases, loadVideoToBoard]
   );
 
   const openLessonBoard = useCallback(
@@ -1198,7 +1584,9 @@ export function useLessonPresenter(opts: {
       const keepExisting = sourceRef.current?.kind === 'board';
       if (!keepExisting) {
         disposeVideoOnly();
-        setBoardImages([]);
+        disposeSlideAudio();
+        setStickers([]);
+        stickersRef.current = [];
       }
       return await beginPresentingSource(
         {
@@ -1212,35 +1600,43 @@ export function useLessonPresenter(opts: {
         keepExisting
       );
     },
-    [beginPresentingSource, disposeVideoOnly]
+    [beginPresentingSource, disposeSlideAudio, disposeVideoOnly]
   );
 
   const updateBoardTheme = useCallback((theme: BoardTheme) => {
     setSource((prev) => (prev?.kind === 'board' ? { ...prev, theme } : prev));
   }, []);
 
-  // Annotation Pointer Actions
+  // Active writing color (Pen vs Highlighter)
+  const activeColor = tool === 'highlighter' ? highlightColor : penColor;
+
+  // Stroke & Laser Handlers (O(1) per sample, zero lag!)
   const beginStrokeOrShape = useCallback(
     (x: number, y: number) => {
       if (tool === 'laser') {
         laserPosRef.current = { x, y };
-        flushComposite(false, 90);
+        scheduleComposite();
         return;
       }
       if (tool === 'pen' || tool === 'highlighter' || tool === 'eraser') {
-        draftAnnotationRef.current = {
+        const stroke: StrokeAnnotation = {
+          id: nextId(),
           kind: 'stroke',
           tool,
-          color: penColor,
+          color: tool === 'highlighter' ? highlightColor : penColor,
           size: penSize,
           points: [{ x, y }],
         };
-        redrawInkLayer();
-        flushComposite(false, 120);
+        draftItemRef.current = stroke;
+        lastDrawnPointIdxRef.current = 0;
+        drawIncrementalStrokeOnInk(stroke);
+        inkDirtyRef.current = true;
+        scheduleComposite();
         return;
       }
       if (tool === 'shape') {
-        draftAnnotationRef.current = {
+        draftItemRef.current = {
+          id: nextId(),
           kind: 'shape',
           shape: shapeKind,
           color: penColor,
@@ -1251,36 +1647,56 @@ export function useLessonPresenter(opts: {
           y2: y,
         };
         redrawInkLayer();
-        flushComposite(false, 120);
+        inkDirtyRef.current = true;
+        scheduleComposite();
       }
     },
-    [tool, penColor, penSize, shapeKind, redrawInkLayer, flushComposite]
+    [
+      tool,
+      highlightColor,
+      penColor,
+      penSize,
+      shapeKind,
+      drawIncrementalStrokeOnInk,
+      redrawInkLayer,
+      scheduleComposite,
+    ]
   );
 
-  const moveStrokeOrShape = useCallback(
-    (x: number, y: number) => {
-      if (tool === 'laser') {
-        laserPosRef.current = { x, y };
-        flushComposite(false, 90);
+  const pushStrokePoints = useCallback(
+    (pts: Array<{ x: number; y: number }>) => {
+      if (tool === 'laser' && pts.length > 0) {
+        laserPosRef.current = pts[pts.length - 1];
+        scheduleComposite();
         return;
       }
-      const d = draftAnnotationRef.current;
+      const d = draftItemRef.current;
       if (!d) return;
       if (d.kind === 'stroke') {
-        const last = d.points[d.points.length - 1];
-        if (!last || Math.hypot(x - last.x, y - last.y) >= 0.0025) {
-          d.points.push({ x, y });
-          redrawInkLayer();
-          flushComposite(false, 100);
+        let added = false;
+        for (const pt of pts) {
+          const last = d.points[d.points.length - 1];
+          // Sub-pixel threshold for super natural cursive curves
+          if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.00045) {
+            d.points.push(pt);
+            added = true;
+          }
         }
-      } else if (d.kind === 'shape') {
-        d.x2 = x;
-        d.y2 = y;
+        if (added) {
+          drawIncrementalStrokeOnInk(d);
+          inkDirtyRef.current = true;
+          scheduleComposite();
+        }
+      } else if (d.kind === 'shape' && pts.length > 0) {
+        const last = pts[pts.length - 1];
+        d.x2 = last.x;
+        d.y2 = last.y;
         redrawInkLayer();
-        flushComposite(false, 100);
+        inkDirtyRef.current = true;
+        scheduleComposite();
       }
     },
-    [tool, redrawInkLayer, flushComposite]
+    [tool, drawIncrementalStrokeOnInk, redrawInkLayer, scheduleComposite]
   );
 
   const endStrokeOrShape = useCallback(() => {
@@ -1289,69 +1705,121 @@ export function useLessonPresenter(opts: {
       flushComposite(true, 0);
       return;
     }
-    const d = draftAnnotationRef.current;
+    const d = draftItemRef.current;
     if (!d) return;
-    draftAnnotationRef.current = null;
+    draftItemRef.current = null;
     if (
       d.kind === 'stroke' ||
-      (d.kind === 'shape' && Math.hypot(d.x2 - d.x1, d.y2 - d.y1) > 0.012)
+      (d.kind === 'shape' && Math.hypot(d.x2 - d.x1, d.y2 - d.y1) > 0.01)
     ) {
-      annotationsRef.current = [...annotationsRef.current, d];
-      setAnnotationsCount(annotationsRef.current.length);
+      const cur = getPageAnnotations(pageRef.current);
+      setPageAnnotations(pageRef.current, [...cur, d]);
     }
     redrawInkLayer();
     flushComposite(true, 0);
-  }, [tool, redrawInkLayer, flushComposite]);
+  }, [tool, getPageAnnotations, setPageAnnotations, redrawInkLayer, flushComposite]);
 
+  // Natural Box-Free Text Operations
   const addTextAnnotation = useCallback(
-    (text: string, x: number, y: number) => {
+    (text: string, x: number, y: number): string | null => {
       const clean = text.trim();
-      if (!clean) return;
-      annotationsRef.current = [
-        ...annotationsRef.current,
-        {
-          kind: 'text',
-          text: clean,
-          color: penColor,
-          size: penSize,
-          x,
-          y,
-        },
-      ];
-      setAnnotationsCount(annotationsRef.current.length);
-      redrawInkLayer();
-      flushComposite(true, 0);
+      if (!clean) return null;
+      const item: TextAnnotation = {
+        id: nextId(),
+        kind: 'text',
+        text: clean,
+        color: penColor,
+        fontSize: Math.max(24, Math.min(54, Math.round(penSize * 4 + 18))),
+        x,
+        y,
+      };
+      const next = [...textItemsRef.current, item];
+      textItemsRef.current = next;
+      setTextItems(next);
+      setAnnotationsCount(getPageAnnotations(pageRef.current).length + next.length);
+      setSelectedObjectId(item.id);
+      setTool('select');
+      return item.id;
     },
-    [penColor, penSize, redrawInkLayer, flushComposite]
+    [penColor, penSize, getPageAnnotations]
   );
 
+  const updateTextAnnotation = useCallback((id: string, patch: Partial<TextAnnotation>) => {
+    const next = textItemsRef.current.map((tx) => (tx.id === id ? { ...tx, ...patch } : tx));
+    textItemsRef.current = next;
+    setTextItems(next);
+  }, []);
+
+  const removeTextAnnotation = useCallback(
+    (id: string) => {
+      const next = textItemsRef.current.filter((tx) => tx.id !== id);
+      textItemsRef.current = next;
+      setTextItems(next);
+      setAnnotationsCount(getPageAnnotations(pageRef.current).length + next.length);
+      setSelectedObjectId((cur) => (cur === id ? null : cur));
+    },
+    [getPageAnnotations]
+  );
+
+  // Sticker Move / Resize / Spotlight Popup Operations
+  const updateSticker = useCallback((id: string, patch: Partial<StickerBox>) => {
+    const next = stickersRef.current.map((s) => (s.id === id ? { ...s, ...patch } : s));
+    stickersRef.current = next;
+    setStickers(next);
+  }, []);
+
+  const removeSticker = useCallback((id: string) => {
+    const next = stickersRef.current.filter((s) => s.id !== id);
+    stickersRef.current = next;
+    setStickers(next);
+    setSpotlightStickerId((cur) => (cur === id ? null : cur));
+    setSelectedObjectId((cur) => (cur === id ? null : cur));
+  }, []);
+
+  const toggleStickerSizePreset = useCallback((id: string) => {
+    const s = stickersRef.current.find((item) => item.id === id);
+    if (!s) return;
+    const isFull = s.w > 0.85 && s.h > 0.85;
+    if (isFull) {
+      updateSticker(id, { x: 0.04, y: 0.07, w: 0.36, h: 0.40 });
+    } else {
+      updateSticker(id, { x: 0.02, y: 0.02, w: 0.96, h: 0.96 });
+    }
+  }, [updateSticker]);
+
   const undoAnnotation = useCallback(() => {
-    if (annotationsRef.current.length === 0) return;
-    annotationsRef.current = annotationsRef.current.slice(0, -1);
-    setAnnotationsCount(annotationsRef.current.length);
-    redrawInkLayer();
-    flushComposite(true, 0);
-  }, [redrawInkLayer, flushComposite]);
+    const cur = getPageAnnotations(pageRef.current);
+    if (cur.length > 0) {
+      setPageAnnotations(pageRef.current, cur.slice(0, -1));
+      redrawInkLayer();
+      flushComposite(true, 0);
+      return;
+    }
+    if (textItemsRef.current.length > 0) {
+      const next = textItemsRef.current.slice(0, -1);
+      textItemsRef.current = next;
+      setTextItems(next);
+      setAnnotationsCount(0);
+    }
+  }, [getPageAnnotations, setPageAnnotations, redrawInkLayer, flushComposite]);
 
   const clearInkBoard = useCallback(() => {
-    annotationsRef.current = [];
-    draftAnnotationRef.current = null;
+    setPageAnnotations(pageRef.current, []);
+    draftItemRef.current = null;
+    textItemsRef.current = [];
+    setTextItems([]);
     setAnnotationsCount(0);
     redrawInkLayer();
     flushComposite(true, 0);
-  }, [redrawInkLayer, flushComposite]);
+  }, [setPageAnnotations, redrawInkLayer, flushComposite]);
 
-  const removeActiveBoardImage = useCallback(() => {
-    setBoardImages((prev) => {
-      const next = prev.filter((_, i) => i !== activeImageIdx);
-      setActiveImageIdx((cur) => Math.max(0, Math.min(cur, next.length - 1)));
-      return next;
-    });
-  }, [activeImageIdx]);
-
+  // Video Controls
   const toggleVideoPlay = useCallback(async () => {
     const vid = boardVideoRef.current?.el;
     if (!vid) return;
+    if (mediaAudioCtxRef.current?.state === 'suspended') {
+      await mediaAudioCtxRef.current.resume().catch(() => undefined);
+    }
     if (vid.paused) {
       try {
         await vid.play();
@@ -1377,26 +1845,53 @@ export function useLessonPresenter(opts: {
     [flushComposite]
   );
 
-  const toggleVideoMute = useCallback(() => {
+  const toggleVideoMuteLocal = useCallback(() => {
     setVideoMuted((m) => {
       const next = !m;
-      if (boardVideoRef.current) {
-        boardVideoRef.current.el.muted = next;
+      if (mediaMonitorGainRef.current) {
+        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.85;
       }
       return next;
     });
   }, []);
 
+  const zoomBy = useCallback((delta: number) => {
+    setZoom((prev) => {
+      const next = Math.max(1, Math.min(3, Number((prev + delta).toFixed(2))));
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  }, []);
+
+  const resetZoomPan = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
   const clearPresenter = useCallback(() => {
     disposeVideoOnly();
-    setBoardImages([]);
-    setActiveImageIdx(0);
+    disposeSlideAudio();
+    if (sourceRef.current?.kind === 'pptx') {
+      revokePptxDeck(sourceRef.current.deck);
+    }
+    setStickers([]);
+    stickersRef.current = [];
+    setTextItems([]);
+    textItemsRef.current = [];
+    setSelectedObjectId(null);
+    setSpotlightStickerId(null);
     setSource(null);
     sourceRef.current = null;
     laserPosRef.current = null;
-    annotationsRef.current = [];
-    draftAnnotationRef.current = null;
+    annotationsByPageRef.current.clear();
+    draftItemRef.current = null;
     setAnnotationsCount(0);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    if (rafCompositeRef.current !== null) {
+      cancelAnimationFrame(rafCompositeRef.current);
+      rafCompositeRef.current = null;
+    }
     if (inkCanvasRef.current) {
       inkCanvasRef.current.getContext('2d')?.clearRect(0, 0, 1280, 720);
     }
@@ -1410,7 +1905,7 @@ export function useLessonPresenter(opts: {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
     }
-  }, [disposeVideoOnly]);
+  }, [disposeSlideAudio, disposeVideoOnly]);
 
   const stopPresenting = useCallback(() => {
     clearPresenter();
@@ -1418,7 +1913,19 @@ export function useLessonPresenter(opts: {
   }, [clearPresenter, stopScreenShare]);
 
   const totalPages =
-    source?.kind === 'pdf' ? source.numPages : source?.kind === 'text' ? source.pages.length : 1;
+    source?.kind === 'pdf'
+      ? source.numPages
+      : source?.kind === 'pptx'
+        ? source.numPages
+        : source?.kind === 'text'
+          ? source.pages.length
+          : 1;
+
+  const activeSlideNotes =
+    source?.kind === 'pptx' ? source.deck.slides[page - 1]?.notes || '' : '';
+  const activeSlideHasAudio = Boolean(
+    source?.kind === 'pptx' && source.deck.slides[page - 1]?.audioUrl
+  );
 
   return {
     source,
@@ -1426,37 +1933,52 @@ export function useLessonPresenter(opts: {
     setPage,
     totalPages,
     zoom,
-    setZoom,
+    pan,
+    setPan,
+    zoomBy,
+    resetZoomPan,
     loadingFile,
     canvasElement: canvasRef.current,
     tool,
     setTool,
     penColor,
     setPenColor,
+    highlightColor,
+    setHighlightColor,
+    activeColor,
     penSize,
     setPenSize,
     shapeKind,
     setShapeKind,
     annotationsCount,
-    boardImages,
-    activeImageIdx,
-    setActiveImageIdx,
+    textItems,
+    stickers,
+    selectedObjectId,
+    setSelectedObjectId,
+    spotlightStickerId,
+    setSpotlightStickerId,
     boardVideo,
-    mediaLayout,
-    setMediaLayout,
+    videoFitMode,
+    setVideoFitMode,
+    videoBox,
+    setVideoBox,
     videoPlaying,
     videoMuted,
     videoTime,
     videoDuration,
     toggleVideoPlay,
     seekVideo,
-    toggleVideoMute,
+    toggleVideoMuteLocal,
     disposeVideoOnly,
-    removeActiveBoardImage,
+    updateSticker,
+    removeSticker,
+    toggleStickerSizePreset,
     beginStrokeOrShape,
-    moveStrokeOrShape,
+    pushStrokePoints,
     endStrokeOrShape,
     addTextAnnotation,
+    updateTextAnnotation,
+    removeTextAnnotation,
     undoAnnotation,
     clearInkBoard,
     updateBoardTheme,
@@ -1466,16 +1988,16 @@ export function useLessonPresenter(opts: {
     openLessonBoard,
     clearPresenter,
     stopPresenting,
+    activeSlideNotes,
+    activeSlideHasAudio,
+    slideAudioPlaying,
+    toggleSlideAudio,
   };
 }
 
-// Map pointer coordinates accurately onto the object-contain 16:9 canvas region
-function mapPointerToCanvasNorm(
-  e: React.PointerEvent<HTMLDivElement>,
-  container: HTMLDivElement
-): { x: number; y: number } | null {
+// Compute actual rendered 16:9 canvas box inside container + convert pointer -> screen & board normalized
+function getCanvasBoxInContainer(container: HTMLDivElement) {
   const rect = container.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
   const aspect = 16 / 9;
   let rw = rect.width;
   let rh = rw / aspect;
@@ -1483,15 +2005,40 @@ function mapPointerToCanvasNorm(
     rh = rect.height;
     rw = rh * aspect;
   }
-  const ox = rect.left + (rect.width - rw) / 2;
-  const oy = rect.top + (rect.height - rh) / 2;
-  const x = Math.max(0, Math.min(1, (e.clientX - ox) / rw));
-  const y = Math.max(0, Math.min(1, (e.clientY - oy) / rh));
-  return { x, y };
+  const ox = (rect.width - rw) / 2;
+  const oy = (rect.height - rh) / 2;
+  return { rect, rw, rh, ox, oy };
+}
+
+function clientToScreenNorm(
+  clientX: number,
+  clientY: number,
+  container: HTMLDivElement
+): { sx: number; sy: number } | null {
+  const { rect, rw, rh, ox, oy } = getCanvasBoxInContainer(container);
+  if (!rw || !rh) return null;
+  return {
+    sx: Math.max(0, Math.min(1, (clientX - (rect.left + ox)) / rw)),
+    sy: Math.max(0, Math.min(1, (clientY - (rect.top + oy)) / rh)),
+  };
+}
+
+function screenToBoardNorm(sx: number, sy: number, zoom: number, pan: { x: number; y: number }) {
+  return {
+    x: (sx - 0.5) / zoom + 0.5 - pan.x,
+    y: (sy - 0.5) / zoom + 0.5 - pan.y,
+  };
+}
+
+function boardToScreenPct(bx: number, by: number, zoom: number, pan: { x: number; y: number }) {
+  return {
+    leftPct: ((bx + pan.x - 0.5) * zoom + 0.5) * 100,
+    topPct: ((by + pan.y - 0.5) * zoom + 0.5) * 100,
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Active Screen Share Stage (Viewer + Sharer + Subtle Broadcast Side Rail)
+// Active Screen Share Stage
 // ---------------------------------------------------------------------------
 
 export const ScreenShareStage: React.FC<{
@@ -1526,16 +2073,31 @@ export const ScreenShareStage: React.FC<{
   const t = T_SHARE[lang];
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
-  const [openFlyout, setOpenFlyout] = useState<'style' | 'shapes' | 'theme' | null>(null);
-  const [textDraftPos, setTextDraftPos] = useState<{ x: number; y: number } | null>(null);
+  const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | null>(null);
+  const [textDraftPos, setTextDraftPos] = useState<{ x: number; y: number; editId?: string } | null>(null);
   const [textDraft, setTextDraft] = useState('');
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [jumpValue, setJumpValue] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const localCanvasHostRef = useRef<HTMLDivElement | null>(null);
   const addImageInputRef = useRef<HTMLInputElement | null>(null);
   const addVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const addFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const isDrawingRef = useRef(false);
+  const dragOpRef = useRef<{
+    kind: 'move_sticker' | 'resize_sticker' | 'move_video' | 'resize_video' | 'move_text' | 'pan';
+    id: string;
+    startSx: number;
+    startSy: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+    moved: boolean;
+  } | null>(null);
 
   const activeVideoStream = isMine ? localStream : remoteStream;
 
@@ -1559,7 +2121,7 @@ export const ScreenShareStage: React.FC<{
     };
   }, [activeVideoStream]);
 
-  // Mirror live presenter canvas inside local view so sharer gets zero-latency ink feedback
+  // Mount live 1280x720 presenter canvas locally with 0-latency feedback
   useEffect(() => {
     if (!isMine || !presenter.source || !presenter.canvasElement || !localCanvasHostRef.current) return;
     const host = localCanvasHostRef.current;
@@ -1574,16 +2136,128 @@ export const ScreenShareStage: React.FC<{
     };
   }, [isMine, presenter.source, presenter.canvasElement, expanded]);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source || !viewportRef.current) return;
-    const pos = mapPointerToCanvasNorm(e, viewportRef.current);
-    if (!pos) return;
+    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+    if (!scr) return;
+    const pos = screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan);
     setOpenFlyout(null);
+    setJumpOpen(false);
+
+    if (presenter.spotlightStickerId) {
+      if (presenter.tool === 'pen' || presenter.tool === 'highlighter' || presenter.tool === 'laser' || presenter.tool === 'eraser') {
+        isDrawingRef.current = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        presenter.beginStrokeOrShape(pos.x, pos.y);
+      }
+      return;
+    }
+
+    if (presenter.tool === 'select') {
+      // Hit-test text items first (on top), then stickers, then compact video, else pan if zoomed
+      for (let i = presenter.textItems.length - 1; i >= 0; i--) {
+        const tx = presenter.textItems[i];
+        const b = estimateTextNormBox(tx);
+        if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
+          presenter.setSelectedObjectId(tx.id);
+          dragOpRef.current = {
+            kind: 'move_text',
+            id: tx.id,
+            startSx: scr.sx,
+            startSy: scr.sy,
+            origX: tx.x,
+            origY: tx.y,
+            origW: 0,
+            origH: 0,
+            moved: false,
+          };
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+      }
+      for (let i = presenter.stickers.length - 1; i >= 0; i--) {
+        const st = presenter.stickers[i];
+        if (pos.x >= st.x && pos.x <= st.x + st.w && pos.y >= st.y && pos.y <= st.y + st.h) {
+          presenter.setSelectedObjectId(st.id);
+          dragOpRef.current = {
+            kind: 'move_sticker',
+            id: st.id,
+            startSx: scr.sx,
+            startSy: scr.sy,
+            origX: st.x,
+            origY: st.y,
+            origW: st.w,
+            origH: st.h,
+            moved: false,
+          };
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+      }
+      if (presenter.boardVideo && presenter.videoFitMode === 'sticker') {
+        const vb = presenter.videoBox;
+        if (pos.x >= vb.x && pos.x <= vb.x + vb.w && pos.y >= vb.y && pos.y <= vb.y + vb.h) {
+          presenter.setSelectedObjectId('board-video');
+          dragOpRef.current = {
+            kind: 'move_video',
+            id: 'board-video',
+            startSx: scr.sx,
+            startSy: scr.sy,
+            origX: vb.x,
+            origY: vb.y,
+            origW: vb.w,
+            origH: vb.h,
+            moved: false,
+          };
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+      }
+      presenter.setSelectedObjectId(null);
+      if (presenter.zoom > 1) {
+        dragOpRef.current = {
+          kind: 'pan',
+          id: 'pan',
+          startSx: scr.sx,
+          startSy: scr.sy,
+          origX: presenter.pan.x,
+          origY: presenter.pan.y,
+          origW: 0,
+          origH: 0,
+          moved: false,
+        };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
     if (presenter.tool === 'text') {
-      setTextDraftPos(pos);
+      setTextDraftPos({ x: pos.x, y: pos.y });
       setTextDraft('');
       return;
     }
+
     isDrawingRef.current = true;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1593,17 +2267,88 @@ export const ScreenShareStage: React.FC<{
     presenter.beginStrokeOrShape(pos.x, pos.y);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source || !viewportRef.current) return;
+
+    const drag = dragOpRef.current;
+    if (drag) {
+      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+      if (!scr) return;
+      const dsx = (scr.sx - drag.startSx) / presenter.zoom;
+      const dsy = (scr.sy - drag.startSy) / presenter.zoom;
+      if (Math.hypot(scr.sx - drag.startSx, scr.sy - drag.startSy) > 0.008) {
+        drag.moved = true;
+      }
+      if (drag.kind === 'move_sticker') {
+        presenter.updateSticker(drag.id, {
+          x: Math.max(-0.1, Math.min(0.95, drag.origX + dsx)),
+          y: Math.max(-0.1, Math.min(0.95, drag.origY + dsy)),
+        });
+      } else if (drag.kind === 'resize_sticker') {
+        presenter.updateSticker(drag.id, {
+          w: Math.max(0.14, Math.min(0.98, drag.origW + dsx)),
+          h: Math.max(0.14, Math.min(0.98, drag.origH + dsy)),
+        });
+      } else if (drag.kind === 'move_video') {
+        presenter.setVideoBox({
+          x: Math.max(0, Math.min(0.85, drag.origX + dsx)),
+          y: Math.max(0, Math.min(0.85, drag.origY + dsy)),
+          w: drag.origW,
+          h: drag.origH,
+        });
+      } else if (drag.kind === 'resize_video') {
+        presenter.setVideoBox({
+          x: drag.origX,
+          y: drag.origY,
+          w: Math.max(0.2, Math.min(0.96, drag.origW + dsx)),
+          h: Math.max(0.2, Math.min(0.96, drag.origH + dsy)),
+        });
+      } else if (drag.kind === 'move_text') {
+        presenter.updateTextAnnotation(drag.id, {
+          x: Math.max(0.05, Math.min(0.95, drag.origX + dsx)),
+          y: Math.max(0.05, Math.min(0.95, drag.origY + dsy)),
+        });
+      } else if (drag.kind === 'pan') {
+        const limit = (presenter.zoom - 1) / (2 * presenter.zoom);
+        presenter.setPan({
+          x: Math.max(-limit, Math.min(limit, drag.origX + dsx * presenter.zoom)),
+          y: Math.max(-limit, Math.min(limit, drag.origY + dsy * presenter.zoom)),
+        });
+      }
+      return;
+    }
+
     if (!isDrawingRef.current && presenter.tool !== 'laser') return;
     if (presenter.tool === 'laser' && e.buttons === 0 && e.pointerType !== 'touch') return;
-    const pos = mapPointerToCanvasNorm(e, viewportRef.current);
-    if (!pos) return;
-    presenter.moveStrokeOrShape(pos.x, pos.y);
+
+    // Coalesce high-frequency Apple Pencil / stylus events for ultra-smooth handwriting!
+    const nativeEv = e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] };
+    const rawEvents =
+      typeof nativeEv.getCoalescedEvents === 'function' ? nativeEv.getCoalescedEvents() : [];
+    const list = rawEvents.length > 0 ? rawEvents : [nativeEv];
+    const pts: Array<{ x: number; y: number }> = [];
+    for (const ev of list) {
+      const scr = clientToScreenNorm(ev.clientX, ev.clientY, viewportRef.current);
+      if (scr) {
+        pts.push(screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan));
+      }
+    }
+    if (pts.length > 0) {
+      presenter.pushStrokePoints(pts);
+    }
   };
 
-  const handlePointerUp = () => {
+  const handleViewportPointerUp = () => {
     if (!isMine || !presenter.source) return;
+    const drag = dragOpRef.current;
+    if (drag) {
+      dragOpRef.current = null;
+      // Clean single tap on a sticker opens Spotlight Popup Lightbox!
+      if (drag.kind === 'move_sticker' && !drag.moved) {
+        presenter.setSpotlightStickerId(drag.id);
+      }
+      return;
+    }
     if (isDrawingRef.current || presenter.tool === 'laser') {
       isDrawingRef.current = false;
       presenter.endStrokeOrShape();
@@ -1611,11 +2356,26 @@ export const ScreenShareStage: React.FC<{
   };
 
   const handleCommitText = () => {
-    if (textDraftPos && textDraft.trim()) {
-      presenter.addTextAnnotation(textDraft, textDraftPos.x, textDraftPos.y);
+    if (textDraftPos) {
+      if (textDraftPos.editId) {
+        if (textDraft.trim()) {
+          presenter.updateTextAnnotation(textDraftPos.editId, { text: textDraft.trim() });
+        }
+      } else {
+        presenter.addTextAnnotation(textDraft, textDraftPos.x, textDraftPos.y);
+      }
     }
     setTextDraftPos(null);
     setTextDraft('');
+  };
+
+  const handleJumpPage = () => {
+    const num = Math.round(Number(jumpValue));
+    if (Number.isFinite(num) && num >= 1 && num <= presenter.totalPages) {
+      presenter.setPage(num);
+    }
+    setJumpOpen(false);
+    setJumpValue('');
   };
 
   const slideLabel = frame?.label || activeShare.lastLabel || activeShare.title;
@@ -1623,15 +2383,24 @@ export const ScreenShareStage: React.FC<{
   const hasInteractiveBoard = isMine && Boolean(presenter.source);
   const currentTheme = presenter.source?.kind === 'board' ? presenter.source.theme : 'dark';
 
+  const selectedSticker = presenter.stickers.find((s) => s.id === presenter.selectedObjectId) || null;
+  const selectedText = presenter.textItems.find((tx) => tx.id === presenter.selectedObjectId) || null;
+  const selectedVideoBox =
+    presenter.boardVideo &&
+    presenter.videoFitMode === 'sticker' &&
+    presenter.selectedObjectId === 'board-video'
+      ? presenter.videoBox
+      : null;
+
   return (
     <div
       className={
         expanded
           ? 'fixed inset-0 z-[95] flex flex-col bg-[#03131D] text-white p-2 sm:p-4'
-          : 'mx-3 mt-2 overflow-hidden rounded-2xl border border-[#3EF2DF]/35 bg-[#041621]/95 shadow-[0_14px_38px_rgba(0,0,0,0.45)]'
+          : 'mx-2 sm:mx-3 mt-2 overflow-hidden rounded-2xl border border-[#3EF2DF]/35 bg-[#041621]/95 shadow-[0_14px_38px_rgba(0,0,0,0.45)]'
       }
     >
-      {/* Hidden quick inputs for adding multi-images or video directly onto the whiteboard */}
+      {/* Hidden device file inputs */}
       <input
         ref={addImageInputRef}
         type="file"
@@ -1655,8 +2424,19 @@ export const ScreenShareStage: React.FC<{
           e.target.value = '';
         }}
       />
+      <input
+        ref={addFileInputRef}
+        type="file"
+        accept=".pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/*,.txt,.md"
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files;
+          if (files && files.length > 0) void presenter.openDeviceFiles(files);
+          e.target.value = '';
+        }}
+      />
 
-      {/* Top Bar: Presenter Badge + Instant Stop + Lock + Expand */}
+      {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#06222E]/90 px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/40 px-2 py-0.5 text-[10px] font-extrabold text-[#3EF2DF]">
@@ -1721,16 +2501,24 @@ export const ScreenShareStage: React.FC<{
         </div>
       </div>
 
-      {/* Main Viewport + Subtle Side Broadcast Tool Rail */}
+      {/* Main Generous 16:9 Studio Viewport */}
       <div
         ref={viewportRef}
         className={`relative flex items-center justify-center overflow-hidden bg-[#031018] ${
-          expanded ? 'flex-1 rounded-b-xl' : 'h-[245px] sm:h-[330px] lg:h-[380px]'
-        } ${hasInteractiveBoard ? 'cursor-crosshair touch-none' : ''}`}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+          expanded
+            ? 'flex-1 rounded-b-xl'
+            : 'w-full aspect-video min-h-[250px] sm:min-h-[360px] lg:min-h-[450px] max-h-[60vh]'
+        } ${
+          hasInteractiveBoard
+            ? presenter.tool === 'select'
+              ? 'cursor-grab active:cursor-grabbing touch-none'
+              : 'cursor-crosshair touch-none'
+            : ''
+        }`}
+        onPointerDown={handleViewportPointerDown}
+        onPointerMove={handleViewportPointerMove}
+        onPointerUp={handleViewportPointerUp}
+        onPointerCancel={handleViewportPointerUp}
       >
         {hasInteractiveBoard ? (
           <div ref={localCanvasHostRef} className="h-full w-full flex items-center justify-center touch-none" />
@@ -1763,11 +2551,210 @@ export const ScreenShareStage: React.FC<{
           </>
         )}
 
-        {/* Inline Floating Text Input when Text Tool is tapped */}
+        {/* Presenter-Only Selection Overlay for Resizable Image Sticker */}
+        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedSticker ? (
+          (() => {
+            const tl = boardToScreenPct(selectedSticker.x, selectedSticker.y, presenter.zoom, presenter.pan);
+            const br = boardToScreenPct(
+              selectedSticker.x + selectedSticker.w,
+              selectedSticker.y + selectedSticker.h,
+              presenter.zoom,
+              presenter.pan
+            );
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-none absolute z-10 border-2 border-dashed border-[#F3CF68] rounded-xl"
+                style={{
+                  left: `${tl.leftPct}%`,
+                  top: `${tl.topPct}%`,
+                  width: `${Math.max(5, br.leftPct - tl.leftPct)}%`,
+                  height: `${Math.max(5, br.topPct - tl.topPct)}%`,
+                }}
+              >
+                <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-[#F3CF68]/50 px-1.5 py-0.5 shadow-lg">
+                  <button
+                    type="button"
+                    title={t.spotlightZoom}
+                    onClick={() => presenter.setSpotlightStickerId(selectedSticker.id)}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-[#E5B94F] text-[#041B18]"
+                  >
+                    <ZoomIn className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title={selectedSticker.w > 0.85 ? t.layoutSticker : t.layoutFull}
+                    onClick={() => presenter.toggleStickerSizePreset(selectedSticker.id)}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white"
+                  >
+                    {selectedSticker.w > 0.85 ? <Columns2 className="h-3 w-3" /> : <Maximize className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    title={t.removeImg}
+                    onClick={() => presenter.removeSticker(selectedSticker.id)}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+                {/* Bottom-End Resize Corner Handle */}
+                <button
+                  type="button"
+                  aria-label="Resize"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (!viewportRef.current) return;
+                    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+                    if (!scr) return;
+                    dragOpRef.current = {
+                      kind: 'resize_sticker',
+                      id: selectedSticker.id,
+                      startSx: scr.sx,
+                      startSy: scr.sy,
+                      origX: selectedSticker.x,
+                      origY: selectedSticker.y,
+                      origW: selectedSticker.w,
+                      origH: selectedSticker.h,
+                      moved: true,
+                    };
+                  }}
+                  className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#F3CF68] border-2 border-[#03131D] shadow cursor-nwse-resize"
+                />
+              </div>
+            );
+          })()
+        ) : null}
+
+        {/* Presenter-Only Selection Overlay for Compact Resizable Video Sticker */}
+        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedVideoBox ? (
+          (() => {
+            const tl = boardToScreenPct(selectedVideoBox.x, selectedVideoBox.y, presenter.zoom, presenter.pan);
+            const br = boardToScreenPct(
+              selectedVideoBox.x + selectedVideoBox.w,
+              selectedVideoBox.y + selectedVideoBox.h,
+              presenter.zoom,
+              presenter.pan
+            );
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-none absolute z-10 border-2 border-dashed border-[#3EF2DF] rounded-xl"
+                style={{
+                  left: `${tl.leftPct}%`,
+                  top: `${tl.topPct}%`,
+                  width: `${Math.max(8, br.leftPct - tl.leftPct)}%`,
+                  height: `${Math.max(8, br.topPct - tl.topPct)}%`,
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label="Resize video"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (!viewportRef.current) return;
+                    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+                    if (!scr) return;
+                    dragOpRef.current = {
+                      kind: 'resize_video',
+                      id: 'board-video',
+                      startSx: scr.sx,
+                      startSy: scr.sy,
+                      origX: selectedVideoBox.x,
+                      origY: selectedVideoBox.y,
+                      origW: selectedVideoBox.w,
+                      origH: selectedVideoBox.h,
+                      moved: true,
+                    };
+                  }}
+                  className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#3EF2DF] border-2 border-[#03131D] shadow cursor-nwse-resize"
+                />
+              </div>
+            );
+          })()
+        ) : null}
+
+        {/* Presenter-Only Selection Overlay for Movable/Scalable Box-Free Text */}
+        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedText ? (
+          (() => {
+            const box = estimateTextNormBox(selectedText);
+            const tl = boardToScreenPct(box.x, box.y, presenter.zoom, presenter.pan);
+            const br = boardToScreenPct(box.x + box.w, box.y + box.h, presenter.zoom, presenter.pan);
+            return (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="pointer-events-none absolute z-10 border border-dashed border-white/65 rounded-lg"
+                style={{
+                  left: `${tl.leftPct}%`,
+                  top: `${tl.topPct}%`,
+                  width: `${Math.max(6, br.leftPct - tl.leftPct)}%`,
+                  height: `${Math.max(6, br.topPct - tl.topPct)}%`,
+                }}
+              >
+                <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-white/25 px-1.5 py-0.5 shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      presenter.updateTextAnnotation(selectedText.id, {
+                        fontSize: Math.max(16, selectedText.fontSize - 5),
+                      })
+                    }
+                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      presenter.updateTextAnnotation(selectedText.id, {
+                        fontSize: Math.min(92, selectedText.fontSize + 5),
+                      })
+                    }
+                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTextDraftPos({ x: selectedText.x, y: selectedText.y, editId: selectedText.id });
+                      setTextDraft(selectedText.text);
+                    }}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF]/25 text-[#3EF2DF]"
+                  >
+                    <Edit3 className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => presenter.removeTextAnnotation(selectedText.id)}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()
+        ) : null}
+
+        {/* Close Spotlight Lightbox Button (when zoomed in on a specific image sticker) */}
+        {hasInteractiveBoard && presenter.spotlightStickerId ? (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => presenter.setSpotlightStickerId(null)}
+            className="absolute top-2.5 start-2.5 z-30 inline-flex items-center gap-1.5 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18] shadow-xl hover:brightness-95"
+          >
+            <X className="h-3.5 w-3.5" />
+            <span>{t.spotlightClose}</span>
+          </button>
+        ) : null}
+
+        {/* Inline Floating Text Input */}
         {hasInteractiveBoard && textDraftPos ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-4 bottom-3 z-30 mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-white/20 bg-[#041824]/90 px-3 py-1.5 backdrop-blur-md shadow-xl"
+            className="absolute inset-x-4 bottom-3 z-30 mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-white/25 bg-[#041824]/92 px-3 py-1.5 backdrop-blur-md shadow-2xl"
           >
             <input
               autoFocus
@@ -1799,41 +2786,15 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Subtle Minimalist Broadcast Side Rail ("أيقونات خافته جدا وصغيره") */}
+        {/* Minimalist Broadcast Side Tool Rail (Low-opacity compact edge rail) */}
         {hasInteractiveBoard ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute end-1.5 top-1/2 z-20 -translate-y-1/2 flex items-center gap-1.5"
+            className="absolute end-1.5 top-1/2 z-20 -translate-y-1/2 flex items-center gap-1.5 max-h-[96%]"
           >
-            {/* Compact Flyout Popover when user picks colors/sizes, shapes, or theme/layout */}
-            {openFlyout === 'style' ? (
-              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/85 p-2 backdrop-blur-md shadow-2xl">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      presenter.setTool('pen');
-                      setOpenFlyout(null);
-                    }}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
-                      presenter.tool === 'pen' ? 'bg-[#E5B94F] text-[#041B18]' : 'bg-white/10 text-white/80'
-                    }`}
-                  >
-                    {t.toolPen}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      presenter.setTool('highlighter');
-                      setOpenFlyout(null);
-                    }}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-bold ${
-                      presenter.tool === 'highlighter' ? 'bg-[#3EF2DF] text-[#041B18]' : 'bg-white/10 text-white/80'
-                    }`}
-                  >
-                    {t.toolHighlighter}
-                  </button>
-                </div>
+            {/* Pen Color & Weight Popover */}
+            {openFlyout === 'pen' ? (
+              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/90 p-2 backdrop-blur-md shadow-2xl">
                 <div className="flex items-center gap-1">
                   {BROADCAST_COLORS.map((c) => (
                     <button
@@ -1841,16 +2802,13 @@ export const ScreenShareStage: React.FC<{
                       type="button"
                       onClick={() => {
                         presenter.setPenColor(c);
-                        if (presenter.tool === 'eraser' || presenter.tool === 'laser') {
-                          presenter.setTool('pen');
-                        }
+                        presenter.setTool('pen');
                         setOpenFlyout(null);
                       }}
                       className={`h-4 w-4 rounded-full border transition ${
-                        presenter.penColor === c ? 'scale-125 border-white ring-1 ring-white/70' : 'border-white/30'
+                        presenter.penColor === c ? 'scale-125 border-white ring-1 ring-white/75' : 'border-white/30'
                       }`}
                       style={{ backgroundColor: c }}
-                      aria-label={c}
                     />
                   ))}
                 </div>
@@ -1861,9 +2819,10 @@ export const ScreenShareStage: React.FC<{
                       type="button"
                       onClick={() => {
                         presenter.setPenSize(s.px);
+                        presenter.setTool('pen');
                         setOpenFlyout(null);
                       }}
-                      className={`flex-1 rounded-lg py-0.5 text-[10px] font-extrabold ${
+                      className={`flex-1 rounded-lg px-1.5 py-0.5 text-[9px] font-extrabold ${
                         presenter.penSize === s.px ? 'bg-white text-[#041B18]' : 'bg-white/10 text-white/75'
                       }`}
                     >
@@ -1874,8 +2833,30 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
+            {/* Highlighter Color Popover */}
+            {openFlyout === 'highlighter' ? (
+              <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/90 p-1.5 backdrop-blur-md shadow-2xl">
+                {HIGHLIGHT_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => {
+                      presenter.setHighlightColor(c);
+                      presenter.setTool('highlighter');
+                      setOpenFlyout(null);
+                    }}
+                    className={`h-5 w-5 rounded-full border transition ${
+                      presenter.highlightColor === c ? 'scale-115 border-white ring-1 ring-white' : 'border-white/30'
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+            ) : null}
+
+            {/* Shapes Popover */}
             {openFlyout === 'shapes' ? (
-              <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/85 p-1.5 backdrop-blur-md shadow-2xl">
+              <div className="flex items-center gap-1 rounded-2xl border border-white/15 bg-[#03131D]/90 p-1.5 backdrop-blur-md shadow-2xl">
                 {([
                   ['line', Minus],
                   ['arrow', ArrowUpRight],
@@ -1890,7 +2871,7 @@ export const ScreenShareStage: React.FC<{
                       presenter.setTool('shape');
                       setOpenFlyout(null);
                     }}
-                    className={`grid h-7 w-7 place-items-center rounded-lg ${
+                    className={`grid h-6 w-6 place-items-center rounded-lg ${
                       presenter.tool === 'shape' && presenter.shapeKind === kind
                         ? 'bg-[#E5B94F] text-[#041B18]'
                         : 'bg-white/10 text-white/80 hover:bg-white/20'
@@ -1902,8 +2883,9 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
+            {/* Theme / Notes Popover */}
             {openFlyout === 'theme' ? (
-              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/88 p-2 backdrop-blur-md shadow-2xl min-w-[140px]">
+              <div className="flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/90 p-2 backdrop-blur-md shadow-2xl min-w-[130px]">
                 {presenter.source?.kind === 'board' ? (
                   <>
                     <div className="flex gap-1">
@@ -1927,34 +2909,6 @@ export const ScreenShareStage: React.FC<{
                         </button>
                       ))}
                     </div>
-                    {(presenter.boardImages.length > 0 || presenter.boardVideo) ? (
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            presenter.setMediaLayout('full');
-                            setOpenFlyout(null);
-                          }}
-                          className={`flex-1 flex items-center justify-center gap-1 rounded-lg py-1 text-[9px] font-bold ${
-                            presenter.mediaLayout === 'full' ? 'bg-[#3EF2DF] text-[#041B18]' : 'bg-white/10 text-white/80'
-                          }`}
-                        >
-                          <Maximize className="h-2.5 w-2.5" /> {t.layoutFull}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            presenter.setMediaLayout('split');
-                            setOpenFlyout(null);
-                          }}
-                          className={`flex-1 flex items-center justify-center gap-1 rounded-lg py-1 text-[9px] font-bold ${
-                            presenter.mediaLayout === 'split' ? 'bg-[#3EF2DF] text-[#041B18]' : 'bg-white/10 text-white/80'
-                          }`}
-                        >
-                          <Columns2 className="h-2.5 w-2.5" /> {t.layoutSplit}
-                        </button>
-                      </div>
-                    ) : null}
                     <button
                       type="button"
                       onClick={() => {
@@ -1966,52 +2920,40 @@ export const ScreenShareStage: React.FC<{
                       <Edit3 className="h-3 w-3" /> {t.toolThemeEdit}
                     </button>
                   </>
-                ) : (
-                  <div className="flex items-center justify-between gap-1">
-                    <button
-                      type="button"
-                      onClick={() => presenter.setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
-                      className="grid h-6 w-6 place-items-center rounded-lg bg-white/10 text-white/80"
-                    >
-                      <ZoomOut className="h-3 w-3" />
-                    </button>
-                    <span className="text-[10px] font-bold text-white/80">{Math.round(presenter.zoom * 100)}%</span>
-                    <button
-                      type="button"
-                      onClick={() => presenter.setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
-                      className="grid h-6 w-6 place-items-center rounded-lg bg-white/10 text-white/80"
-                    >
-                      <ZoomIn className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenFlyout(null);
+                    addFileInputRef.current?.click();
+                  }}
+                  className="flex items-center justify-center gap-1 rounded-lg bg-[#3EF2DF]/20 py-1 text-[10px] font-bold text-[#3EF2DF] hover:bg-[#3EF2DF]/30"
+                >
+                  <FileText className="h-3 w-3" /> {t.toolPptPdf}
+                </button>
               </div>
             ) : null}
 
-            {/* Slim Translucent Broadcast Side Rail */}
-            <div className="flex flex-col items-center gap-0.5 rounded-2xl border border-white/10 bg-[#03131D]/45 p-1 backdrop-blur-md opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100">
+            {/* Compact Translucent Vertical Icon Rail */}
+            <div className="flex flex-col items-center gap-0.5 overflow-y-auto rounded-2xl border border-white/10 bg-[#03131D]/45 p-1 backdrop-blur-md opacity-60 transition-opacity hover:opacity-100 focus-within:opacity-100">
               <button
                 type="button"
                 title={t.toolPen}
                 onClick={() => {
-                  if (presenter.tool === 'pen' || presenter.tool === 'highlighter') {
-                    setOpenFlyout((f) => (f === 'style' ? null : 'style'));
+                  if (presenter.tool === 'pen') {
+                    setOpenFlyout((f) => (f === 'pen' ? null : 'pen'));
                   } else {
                     presenter.setTool('pen');
-                    setOpenFlyout('style');
+                    setOpenFlyout(null);
                   }
                 }}
-                className={`relative grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
-                  presenter.tool === 'pen' || presenter.tool === 'highlighter'
-                    ? 'bg-white/20 text-white'
+                className={`relative grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
+                  presenter.tool === 'pen'
+                    ? 'bg-white/25 text-white'
                     : 'text-white/65 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                {presenter.tool === 'highlighter' ? (
-                  <Highlighter className="h-3.5 w-3.5" />
-                ) : (
-                  <Pen className="h-3.5 w-3.5" />
-                )}
+                <Pen className="h-3 w-3" />
                 <span
                   className="absolute bottom-0.5 end-0.5 h-1.5 w-1.5 rounded-full border border-black/40"
                   style={{ backgroundColor: presenter.penColor }}
@@ -2020,15 +2962,42 @@ export const ScreenShareStage: React.FC<{
 
               <button
                 type="button"
-                title={t.toolShapes}
-                onClick={() => setOpenFlyout((f) => (f === 'shapes' ? null : 'shapes'))}
-                className={`grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
-                  presenter.tool === 'shape'
-                    ? 'bg-white/20 text-[#3EF2DF]'
+                title={t.toolHighlighter}
+                onClick={() => {
+                  if (presenter.tool === 'highlighter') {
+                    setOpenFlyout((f) => (f === 'highlighter' ? null : 'highlighter'));
+                  } else {
+                    presenter.setTool('highlighter');
+                    setOpenFlyout('highlighter');
+                  }
+                }}
+                className={`relative grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
+                  presenter.tool === 'highlighter'
+                    ? 'bg-white/25 text-white'
                     : 'text-white/65 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <ArrowUpRight className="h-3.5 w-3.5" />
+                <Highlighter className="h-3 w-3" />
+                <span
+                  className="absolute bottom-0.5 end-0.5 h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: presenter.highlightColor }}
+                />
+              </button>
+
+              <button
+                type="button"
+                title={t.toolSelect}
+                onClick={() => {
+                  presenter.setTool('select');
+                  setOpenFlyout(null);
+                }}
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
+                  presenter.tool === 'select'
+                    ? 'bg-white/25 text-[#3EF2DF]'
+                    : 'text-white/65 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <MousePointer2 className="h-3 w-3" />
               </button>
 
               <button
@@ -2038,13 +3007,26 @@ export const ScreenShareStage: React.FC<{
                   presenter.setTool('text');
                   setOpenFlyout(null);
                 }}
-                className={`grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
                   presenter.tool === 'text'
-                    ? 'bg-white/20 text-[#F3CF68]'
+                    ? 'bg-white/25 text-[#F3CF68]'
                     : 'text-white/65 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <Type className="h-3.5 w-3.5" />
+                <Type className="h-3 w-3" />
+              </button>
+
+              <button
+                type="button"
+                title={t.toolShapes}
+                onClick={() => setOpenFlyout((f) => (f === 'shapes' ? null : 'shapes'))}
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
+                  presenter.tool === 'shape'
+                    ? 'bg-white/25 text-[#3EF2DF]'
+                    : 'text-white/65 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <ArrowUpRight className="h-3 w-3" />
               </button>
 
               <button
@@ -2054,13 +3036,13 @@ export const ScreenShareStage: React.FC<{
                   presenter.setTool('eraser');
                   setOpenFlyout(null);
                 }}
-                className={`grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
                   presenter.tool === 'eraser'
-                    ? 'bg-white/20 text-white'
+                    ? 'bg-white/25 text-white'
                     : 'text-white/65 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <Eraser className="h-3.5 w-3.5" />
+                <Eraser className="h-3 w-3" />
               </button>
 
               <button
@@ -2070,25 +3052,56 @@ export const ScreenShareStage: React.FC<{
                   presenter.setTool('laser');
                   setOpenFlyout(null);
                 }}
-                className={`grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
                   presenter.tool === 'laser'
                     ? 'bg-red-500/35 text-red-200'
                     : 'text-white/65 hover:bg-white/10 hover:text-white'
                 }`}
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3 w-3" />
               </button>
 
-              <span className="my-0.5 h-px w-4 bg-white/10" />
+              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
+
+              {/* Side Rail Zoom In & Zoom Out */}
+              <button
+                type="button"
+                title={t.toolZoomIn}
+                onClick={() => presenter.zoomBy(0.3)}
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
+              {presenter.zoom > 1 ? (
+                <button
+                  type="button"
+                  title={t.toolZoomReset}
+                  onClick={() => presenter.resetZoomPan()}
+                  className="text-[8px] font-extrabold text-[#3EF2DF] leading-none py-0.5"
+                >
+                  {Math.round(presenter.zoom * 100)}%
+                </button>
+              ) : null}
+              <button
+                type="button"
+                title={t.toolZoomOut}
+                disabled={presenter.zoom <= 1}
+                onClick={() => presenter.zoomBy(-0.3)}
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white disabled:opacity-25"
+              >
+                <ZoomOut className="h-3 w-3" />
+              </button>
+
+              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
 
               <button
                 type="button"
                 title={t.toolUndo}
                 disabled={presenter.annotationsCount === 0}
                 onClick={() => presenter.undoAnnotation()}
-                className="grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white disabled:opacity-25"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white disabled:opacity-25"
               >
-                <Undo2 className="h-3.5 w-3.5" />
+                <Undo2 className="h-3 w-3" />
               </button>
 
               <button
@@ -2096,12 +3109,12 @@ export const ScreenShareStage: React.FC<{
                 title={t.toolClearBoard}
                 disabled={presenter.annotationsCount === 0}
                 onClick={() => presenter.clearInkBoard()}
-                className="grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg text-white/65 hover:bg-red-500/25 hover:text-red-200 disabled:opacity-25"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-red-500/25 hover:text-red-200 disabled:opacity-25"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3 w-3" />
               </button>
 
-              <span className="my-0.5 h-px w-4 bg-white/10" />
+              <span className="my-0.5 h-px w-4 shrink-0 bg-white/10" />
 
               <button
                 type="button"
@@ -2110,9 +3123,9 @@ export const ScreenShareStage: React.FC<{
                   setOpenFlyout(null);
                   addImageInputRef.current?.click();
                 }}
-                className="grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-[#F3CF68]"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-[#F3CF68]"
               >
-                <ImagePlus className="h-3.5 w-3.5" />
+                <ImagePlus className="h-3 w-3" />
               </button>
 
               <button
@@ -2122,84 +3135,55 @@ export const ScreenShareStage: React.FC<{
                   setOpenFlyout(null);
                   addVideoInputRef.current?.click();
                 }}
-                className={`grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg transition ${
+                className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg transition ${
                   presenter.boardVideo ? 'bg-[#3EF2DF]/20 text-[#3EF2DF]' : 'text-white/65 hover:bg-white/10 hover:text-[#3EF2DF]'
                 }`}
               >
-                <Film className="h-3.5 w-3.5" />
+                <Film className="h-3 w-3" />
               </button>
 
               <button
                 type="button"
                 title={t.toolThemeEdit}
                 onClick={() => setOpenFlyout((f) => (f === 'theme' ? null : 'theme'))}
-                className="grid h-6 w-6 sm:h-7 sm:w-7 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white"
               >
-                <Palette className="h-3.5 w-3.5" />
+                <Palette className="h-3 w-3" />
               </button>
             </div>
           </div>
         ) : null}
 
-        {/* Minimalist Floating Multi-Image Switcher Chip (Bottom-Start) */}
-        {hasInteractiveBoard && !presenter.boardVideo && presenter.boardImages.length > 0 ? (
+        {/* Pinned Image Stickers Quick-Inspect Bar (Bottom-Start) — tap any # to Spotlight popup! */}
+        {hasInteractiveBoard && presenter.stickers.length > 0 && !presenter.spotlightStickerId ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/65 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-md"
+            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/65 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-md"
           >
-            {presenter.boardImages.length > 1 ? (
-              <>
-                <button
-                  type="button"
-                  disabled={presenter.activeImageIdx <= 0}
-                  onClick={() => presenter.setActiveImageIdx((i) => Math.max(0, i - 1))}
-                  className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/10 disabled:opacity-30"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
-                </button>
-                <span className="font-bold text-[#F3CF68]">
-                  {presenter.activeImageIdx + 1}/{presenter.boardImages.length}
-                </span>
-                <button
-                  type="button"
-                  disabled={presenter.activeImageIdx >= presenter.boardImages.length - 1}
-                  onClick={() =>
-                    presenter.setActiveImageIdx((i) => Math.min(presenter.boardImages.length - 1, i + 1))
-                  }
-                  className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/10 disabled:opacity-30"
-                >
-                  <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
-                </button>
-              </>
-            ) : (
-              <span className="max-w-[90px] truncate px-1 text-[9px] font-semibold text-white/75">
-                {presenter.boardImages[0].name}
-              </span>
-            )}
-            <button
-              type="button"
-              title={presenter.mediaLayout === 'split' ? t.layoutFull : t.layoutSplit}
-              onClick={() => presenter.setMediaLayout((l) => (l === 'split' ? 'full' : 'split'))}
-              className="grid h-5 w-5 place-items-center rounded-full bg-white/10 text-[#3EF2DF] hover:bg-white/20"
-            >
-              {presenter.mediaLayout === 'split' ? <Maximize className="h-2.5 w-2.5" /> : <Columns2 className="h-2.5 w-2.5" />}
-            </button>
-            <button
-              type="button"
-              title={t.removeImg}
-              onClick={() => presenter.removeActiveBoardImage()}
-              className="grid h-5 w-5 place-items-center rounded-full text-red-300 hover:bg-red-500/20"
-            >
-              <X className="h-3 w-3" />
-            </button>
+            <span className="text-[9px] font-bold text-white/60 px-1">{t.stickersTitle}:</span>
+            {presenter.stickers.map((s, idx) => (
+              <button
+                key={s.id}
+                type="button"
+                title={t.spotlightZoom}
+                onClick={() => presenter.setSpotlightStickerId(s.id)}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold transition ${
+                  presenter.selectedObjectId === s.id
+                    ? 'bg-[#E5B94F] text-[#041B18]'
+                    : 'bg-white/12 text-white hover:bg-[#E5B94F]/30'
+                }`}
+              >
+                <ZoomIn className="h-2.5 w-2.5" /> {idx + 1}
+              </button>
+            ))}
           </div>
         ) : null}
 
-        {/* Minimalist Floating Video Control Pill (Play/Pause, Seek, Full/Split Toggle) */}
+        {/* Video Playback & Full/Fill/Sticker Bar */}
         {hasInteractiveBoard && presenter.boardVideo ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/72 px-2.5 py-1 text-[10px] text-white backdrop-blur-md"
+            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/75 px-2.5 py-1 text-[10px] text-white backdrop-blur-md"
           >
             <button
               type="button"
@@ -2229,25 +3213,42 @@ export const ScreenShareStage: React.FC<{
             </span>
             <button
               type="button"
-              onClick={() => presenter.toggleVideoMute()}
+              onClick={() => presenter.toggleVideoMuteLocal()}
               className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
             >
               {presenter.videoMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
             </button>
+            {/* Cycle Fit Full -> Cover Fill -> Sticker Mini */}
             <button
               type="button"
-              title={presenter.mediaLayout === 'split' ? t.layoutFull : t.layoutSplit}
-              onClick={() => presenter.setMediaLayout((l) => (l === 'split' ? 'full' : 'split'))}
-              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68] hover:bg-white/20"
+              onClick={() => {
+                const next: VideoFitMode =
+                  presenter.videoFitMode === 'contain'
+                    ? 'cover'
+                    : presenter.videoFitMode === 'cover'
+                      ? 'sticker'
+                      : 'contain';
+                presenter.setVideoFitMode(next);
+                if (next === 'sticker') {
+                  presenter.setSelectedObjectId('board-video');
+                  presenter.setTool('select');
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68] hover:bg-white/20"
             >
-              {presenter.mediaLayout === 'split' ? (
-                <Maximize className="h-2.5 w-2.5" />
+              {presenter.videoFitMode === 'contain' ? (
+                <>
+                  <Maximize className="h-2.5 w-2.5" /> {t.layoutFull}
+                </>
+              ) : presenter.videoFitMode === 'cover' ? (
+                <>
+                  <Maximize2 className="h-2.5 w-2.5" /> {t.layoutFill}
+                </>
               ) : (
-                <Columns2 className="h-2.5 w-2.5" />
+                <>
+                  <Columns2 className="h-2.5 w-2.5" /> {t.layoutSticker}
+                </>
               )}
-              <span className="hidden sm:inline">
-                {presenter.mediaLayout === 'split' ? t.layoutFull : t.layoutSplit}
-              </span>
             </button>
             <button
               type="button"
@@ -2260,11 +3261,11 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Minimalist Floating PDF / Text Page Switcher */}
+        {/* PDF / PPTX / Text Slide Navigation + Direct Page Number Jump + Embedded Audio */}
         {hasInteractiveBoard && presenter.totalPages > 1 ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/65 px-2 py-0.5 text-[10px] text-white backdrop-blur-md"
+            className="absolute bottom-2 start-2 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/72 px-2 py-0.5 text-[10px] text-white backdrop-blur-md"
           >
             <button
               type="button"
@@ -2275,9 +3276,45 @@ export const ScreenShareStage: React.FC<{
             >
               <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
             </button>
-            <span className="px-1 font-extrabold text-[#F3CF68]">
-              {presenter.page}/{presenter.totalPages}
-            </span>
+
+            {!jumpOpen ? (
+              <button
+                type="button"
+                title={t.goToPage}
+                onClick={() => {
+                  setJumpValue(String(presenter.page));
+                  setJumpOpen(true);
+                }}
+                className="rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#F3CF68] hover:bg-white/20"
+              >
+                {presenter.page} / {presenter.totalPages}
+              </button>
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  type="number"
+                  min={1}
+                  max={presenter.totalPages}
+                  value={jumpValue}
+                  onChange={(e) => setJumpValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleJumpPage();
+                    if (e.key === 'Escape') setJumpOpen(false);
+                  }}
+                  className="w-12 rounded-md bg-white/15 px-1.5 py-0.5 text-center text-[10px] font-bold text-white focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleJumpPage}
+                  className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
+                  title={t.goBtn}
+                >
+                  <Check className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={presenter.page >= presenter.totalPages}
@@ -2287,15 +3324,34 @@ export const ScreenShareStage: React.FC<{
             >
               <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
             </button>
+
+            {presenter.activeSlideHasAudio ? (
+              <button
+                type="button"
+                onClick={() => void presenter.toggleSlideAudio()}
+                className="ms-1 inline-flex items-center gap-1 rounded-full bg-[#E5B94F] px-2 py-0.5 text-[9px] font-extrabold text-[#041B18]"
+              >
+                {presenter.slideAudioPlaying ? <Pause className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
+                <span>{t.slideAudio}</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
+
+      {/* Private Presenter-Only Speaker Notes Strip (when PPTX slide has speaker notes) */}
+      {hasInteractiveBoard && presenter.activeSlideNotes ? (
+        <div className="border-t border-white/10 bg-[#051C28] px-3 py-1.5 text-[11px] text-white/80">
+          <span className="font-extrabold text-[#F3CF68] me-1.5">{t.speakerNotes}</span>
+          <span>{presenter.activeSlideNotes}</span>
+        </div>
+      ) : null}
     </div>
   );
 };
 
 // ---------------------------------------------------------------------------
-// Screen / Whiteboard / Multi-Image / Video / File Picker Sheet
+// Screen / Whiteboard / PPTX / PDF / Multi-Image / Video Picker Modal
 // ---------------------------------------------------------------------------
 
 export const ScreenSharePickerModal: React.FC<{
@@ -2349,6 +3405,8 @@ export const ScreenSharePickerModal: React.FC<{
     e.target.value = '';
     if (res.ok) {
       onClose();
+    } else if (res.legacyPpt) {
+      setErrMsg(t.pptLegacyHint);
     } else {
       setErrMsg(t.fileErr);
     }
@@ -2406,7 +3464,7 @@ export const ScreenSharePickerModal: React.FC<{
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,.pdf,application/pdf,.txt,.md"
+          accept=".pptx,.ppt,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/*,.txt,.md"
           multiple
           className="hidden"
           onChange={(e) => void handleFilesChange(e)}
@@ -2427,7 +3485,7 @@ export const ScreenSharePickerModal: React.FC<{
 
         {!boardOpen ? (
           <div className="space-y-2.5">
-            {/* Option 1: Broadcast Interactive Whiteboard */}
+            {/* Option 1: Broadcast Interactive Studio Whiteboard */}
             <div className="rounded-2xl border border-[#E5B94F]/45 bg-[#E5B94F]/10 p-3 space-y-2">
               <div className="flex items-center gap-3">
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E5B94F]/20 text-[#F3CF68]">
@@ -2456,7 +3514,7 @@ export const ScreenSharePickerModal: React.FC<{
               </div>
             </div>
 
-            {/* Option 2: Multi-Image / PDF / Text */}
+            {/* Option 2: PowerPoint (.pptx), PDF, or Multi-Image */}
             <button
               type="button"
               disabled={presenter.loadingFile}
@@ -2478,7 +3536,7 @@ export const ScreenSharePickerModal: React.FC<{
               </span>
             </button>
 
-            {/* Option 3: Video Player on Whiteboard */}
+            {/* Option 3: Video Player with Live Room Audio */}
             <button
               type="button"
               disabled={presenter.loadingFile}

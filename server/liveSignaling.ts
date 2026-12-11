@@ -687,7 +687,11 @@ export function attachLiveSignaling(server: http.Server): void {
           if (data && typeof data === 'object') {
             const d = data as Record<string, unknown>;
             if (d.kind === 'offer' || d.kind === 'answer') {
-              if (client.role === 'listener' && sdpPublishesAudio(d.sdp)) {
+              const curShare = roomScreenShares.get(client.roomId);
+              const isActiveApprovedSharer = Boolean(
+                client.screenShareApproved && curShare && curShare.sharerUserId === client.userId
+              );
+              if (client.role === 'listener' && !isActiveApprovedSharer && sdpPublishesAudio(d.sdp)) {
                 sendTo(client, {
                   type: 'error',
                   code: 'LISTENER_NO_PUBLISH',
