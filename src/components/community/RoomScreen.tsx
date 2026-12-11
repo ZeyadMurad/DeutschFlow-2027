@@ -793,10 +793,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             setShareBoardEditMode(true);
             setSharePickerOpen(true);
           }}
-          onSwitchFile={() => {
-            setShareBoardEditMode(false);
-            setSharePickerOpen(true);
-          }}
         />
       ) : null}
 

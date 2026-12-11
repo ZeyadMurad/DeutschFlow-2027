@@ -24,6 +24,7 @@ import { CONVERSATION_TOPICS, topicsForLevel } from './conversationTopics.js';
 import {
   broadcastRoom,
   closeRoom,
+  forceClearRoomScreenShare,
   getRoomLiveCount,
   isUserLiveNow,
   kickUser,
@@ -806,6 +807,25 @@ export function createLiveCommunityRouter(): express.Router {
     await query(`UPDATE live_rooms SET status = 'ended', ended_at = now(), updated_at = now() WHERE id = $1`, [room.id]);
     await closeParticipantRows(room.id, session.sub);
     closeRoom(room.id, 'host_ended');
+    res.json({ ok: true });
+  });
+
+  // ----- rooms: guaranteed REST fallback to stop active screen share / toggle host lock -----
+  router.post('/api/live/rooms/:id/screen-share/stop', requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live') {
+      res.status(404).json({ error: 'الغرفة لم تعد نشطة.' });
+      return;
+    }
+    const isHost = room.owner_id === session.sub;
+    const targetUserId =
+      typeof (req.body || {}).targetUserId === 'string' && (req.body || {}).targetUserId
+        ? String((req.body || {}).targetUserId)
+        : undefined;
+    const lockRoom =
+      typeof (req.body || {}).lockRoom === 'boolean' ? Boolean((req.body || {}).lockRoom) : undefined;
+    forceClearRoomScreenShare(room.id, session.sub, { isHost, targetUserId, lockRoom });
     res.json({ ok: true });
   });
 

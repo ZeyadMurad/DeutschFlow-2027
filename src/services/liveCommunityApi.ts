@@ -272,6 +272,16 @@ export function endLiveRoom(roomId: string): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/end`, { method: 'POST' });
 }
 
+export function stopRoomScreenShareApi(
+  roomId: string,
+  opts: { targetUserId?: string; lockRoom?: boolean } = {}
+): Promise<{ ok: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/screen-share/stop`, {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
 export function changeParticipantRole(roomId: string, target: string, role: 'speaker' | 'listener'): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/role`, { method: 'POST', body: JSON.stringify({ target, role }) });
 }

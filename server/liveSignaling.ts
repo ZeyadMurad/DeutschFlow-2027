@@ -406,6 +406,80 @@ export function closeRoom(roomId: string, reason: string): void {
   void endRoom(roomId, reason).catch(() => undefined);
 }
 
+/** Server-authoritative screen share stop / lock helper callable from both WS and REST fallback. */
+export function forceClearRoomScreenShare(
+  roomId: string,
+  requesterUserId: string,
+  opts: { isHost?: boolean; targetUserId?: string; lockRoom?: boolean } = {}
+): boolean {
+  const bucket = rooms.get(roomId);
+  const activeShare = roomScreenShares.get(roomId);
+  const reqClient = bucket?.get(requesterUserId);
+  const isHost = Boolean(opts.isHost) || reqClient?.role === 'host';
+  const requesterName = reqClient?.displayName || 'المضيف';
+
+  if (typeof opts.lockRoom === 'boolean' && isHost) {
+    const locked = Boolean(opts.lockRoom);
+    roomScreenLocked.set(roomId, locked);
+    if (locked) {
+      if (bucket) {
+        for (const peer of bucket.values()) {
+          if (peer.role !== 'host') {
+            peer.screenShareApproved = false;
+            if (peer.userId !== opts.targetUserId) {
+              sendTo(peer, { type: 'screen_share_permission', approved: false, reason: 'locked', by: requesterName });
+            }
+          }
+        }
+      }
+      roomScreenRequests.delete(roomId);
+      notifyHostsOnly(roomId, { type: 'screen_share_requests', requests: [] });
+    }
+  }
+
+  const targetUserId = opts.targetUserId || activeShare?.sharerUserId || '';
+  const canStopActive = Boolean(
+    activeShare && (isHost || activeShare.sharerUserId === requesterUserId) && (!opts.targetUserId || activeShare.sharerUserId === opts.targetUserId)
+  );
+
+  let stoppedUserId = '';
+  if (canStopActive && activeShare) {
+    stoppedUserId = activeShare.sharerUserId;
+    roomScreenShares.delete(roomId);
+    const targetClient = bucket?.get(stoppedUserId);
+    if (targetClient && targetClient.role !== 'host') {
+      targetClient.screenShareApproved = false;
+    }
+    if (isHost && stoppedUserId !== requesterUserId && targetClient) {
+      sendTo(targetClient, {
+        type: 'screen_share_force_stopped',
+        byHost: true,
+        by: requesterName,
+      });
+    }
+  } else if (isHost && targetUserId) {
+    const targetClient = bucket?.get(targetUserId);
+    if (targetClient && targetClient.role !== 'host') {
+      targetClient.screenShareApproved = false;
+      sendTo(targetClient, {
+        type: 'screen_share_permission',
+        approved: false,
+        reason: 'revoked',
+        by: requesterName,
+      });
+    }
+  }
+
+  broadcastRoom(roomId, {
+    type: 'screen_share_state',
+    share: publicSharePayload(roomId, false),
+    stoppedByHost: isHost && Boolean(stoppedUserId),
+    stoppedUserId,
+    locked: Boolean(roomScreenLocked.get(roomId)),
+  });
+  return canStopActive || isHost;
+}
+
 /** Real live presence: users currently connected inside any room. */
 export function isUserLiveNow(userId: string): boolean {
   return byUser.has(userId);
@@ -799,15 +873,26 @@ export function attachLiveSignaling(server: http.Server): void {
         }
         case 'screen_share_stop': {
           const activeShare = roomScreenShares.get(client.roomId);
-          if (activeShare && activeShare.sharerUserId === client.userId) {
+          if (activeShare && (activeShare.sharerUserId === client.userId || client.role === 'host')) {
+            const stoppedSharerId = activeShare.sharerUserId;
             roomScreenShares.delete(client.roomId);
-            if (client.role !== 'host') client.screenShareApproved = false;
-            broadcastRoom(client.roomId, {
-              type: 'screen_share_state',
-              share: null,
-              locked: Boolean(roomScreenLocked.get(client.roomId)),
-            });
+            const sharerClient = rooms.get(client.roomId)?.get(stoppedSharerId);
+            if (sharerClient && sharerClient.role !== 'host') {
+              sharerClient.screenShareApproved = false;
+            }
+            if (client.role === 'host' && stoppedSharerId !== client.userId && sharerClient) {
+              sendTo(sharerClient, {
+                type: 'screen_share_force_stopped',
+                byHost: true,
+                by: client.displayName,
+              });
+            }
           }
+          broadcastRoom(client.roomId, {
+            type: 'screen_share_state',
+            share: publicSharePayload(client.roomId, false),
+            locked: Boolean(roomScreenLocked.get(client.roomId)),
+          });
           break;
         }
         case 'screen_share_force_stop': {
@@ -819,59 +904,12 @@ export function attachLiveSignaling(server: http.Server): void {
             });
             break;
           }
-          const activeShare = roomScreenShares.get(client.roomId);
-          const targetUserId = String(msg.targetUserId || activeShare?.sharerUserId || '');
-          const hasLockToggle = typeof msg.lockRoom === 'boolean';
-          if (hasLockToggle) {
-            const locked = Boolean(msg.lockRoom);
-            roomScreenLocked.set(client.roomId, locked);
-            if (locked) {
-              const bucket = rooms.get(client.roomId);
-              if (bucket) {
-                for (const peer of bucket.values()) {
-                  if (peer.role !== 'host') {
-                    peer.screenShareApproved = false;
-                    if (peer.userId !== targetUserId) {
-                      sendTo(peer, { type: 'screen_share_permission', approved: false, reason: 'locked', by: client.displayName });
-                    }
-                  }
-                }
-              }
-              roomScreenRequests.delete(client.roomId);
-              notifyHostsOnly(client.roomId, { type: 'screen_share_requests', requests: [] });
-            }
-          }
-          let stoppedUserId = '';
-          if (targetUserId) {
-            const target = rooms.get(client.roomId)?.get(targetUserId);
-            if (target && target.role !== 'host') {
-              target.screenShareApproved = false;
-            }
-            if (activeShare && activeShare.sharerUserId === targetUserId) {
-              roomScreenShares.delete(client.roomId);
-              stoppedUserId = targetUserId;
-              if (target) {
-                sendTo(target, {
-                  type: 'screen_share_force_stopped',
-                  byHost: true,
-                  by: client.displayName,
-                });
-              }
-            } else if (target && target.role !== 'host') {
-              sendTo(target, {
-                type: 'screen_share_permission',
-                approved: false,
-                reason: 'revoked',
-                by: client.displayName,
-              });
-            }
-          }
-          broadcastRoom(client.roomId, {
-            type: 'screen_share_state',
-            share: publicSharePayload(client.roomId, false),
-            stoppedByHost: Boolean(stoppedUserId),
-            stoppedUserId,
-            locked: Boolean(roomScreenLocked.get(client.roomId)),
+          const targetUserId = typeof msg.targetUserId === 'string' && msg.targetUserId ? msg.targetUserId : undefined;
+          const lockRoom = typeof msg.lockRoom === 'boolean' ? msg.lockRoom : undefined;
+          forceClearRoomScreenShare(client.roomId, client.userId, {
+            isHost: true,
+            targetUserId,
+            lockRoom,
           });
           break;
         }

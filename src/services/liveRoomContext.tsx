@@ -34,6 +34,7 @@ import {
   leaveLiveRoom,
   respondToStageInvite,
   stepDownFromStage,
+  stopRoomScreenShareApi,
   toggleModerator,
   updateLiveRoom,
   type LiveRoom,
@@ -254,6 +255,7 @@ export const LiveRoomProvider: React.FC<{
 
   const sessionRef = useRef<LiveAudioSession | null>(null);
   const activeRef = useRef<ActiveRoom | null>(null);
+  const activeScreenShareRef = useRef<ActiveScreenShare | null>(null);
   const participantsRef = useRef<LivePeerInfo[]>([]);
   const rejoinTimerRef = useRef<number | null>(null);
   const screenToastTimerRef = useRef<number | null>(null);
@@ -261,6 +263,11 @@ export const LiveRoomProvider: React.FC<{
   const autoMicDoneRef = useRef(false);
   const myRoleRef = useRef<'host' | 'speaker' | 'listener'>('listener');
   const audioElsMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  const updateActiveScreenShare = useCallback((next: ActiveScreenShare | null) => {
+    activeScreenShareRef.current = next;
+    setActiveScreenShare(next);
+  }, []);
 
   const showScreenToast = useCallback((toast: ScreenPermissionToast) => {
     if (screenToastTimerRef.current !== null) {
@@ -281,7 +288,7 @@ export const LiveRoomProvider: React.FC<{
   }, [showScreenToast]);
 
   const resetScreenState = useCallback(() => {
-    setActiveScreenShare(null);
+    updateActiveScreenShare(null);
     setLocalScreenStream(null);
     setRemoteScreenStreams({});
     setScreenFrame(null);
@@ -290,7 +297,7 @@ export const LiveRoomProvider: React.FC<{
     setScreenShareLocked(false);
     setScreenRequests([]);
     showScreenToast(null);
-  }, [showScreenToast]);
+  }, [showScreenToast, updateActiveScreenShare]);
 
   // Pre-mark any room vocabulary words already inside the user's Smart Dictionary
   const dictSaved = useMemo(() => {
@@ -349,7 +356,7 @@ export const LiveRoomProvider: React.FC<{
         myRoleRef.current = you.role;
         setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
         setScreenShareApproved(you.role === 'host' || Boolean(you.screenShareApproved));
-        setActiveScreenShare(screenShare || null);
+        updateActiveScreenShare(screenShare || null);
         setScreenShareLocked(Boolean(locked));
         setScreenRequests(Array.isArray(reqs) ? reqs : []);
         setScreenRequestState('idle');
@@ -529,11 +536,12 @@ export const LiveRoomProvider: React.FC<{
         });
       },
       onScreenShareState: ({ share, locked, stoppedByHost, stoppedUserId }) => {
-        setActiveScreenShare(share);
+        updateActiveScreenShare(share);
         setScreenShareLocked(locked);
         if (!share) {
           setScreenFrame(null);
           setRemoteScreenStreams({});
+          setLocalScreenStream(null);
         }
         if (stoppedByHost && stoppedUserId && stoppedUserId === myUserIdOf()) {
           setLocalScreenStream(null);
@@ -545,6 +553,10 @@ export const LiveRoomProvider: React.FC<{
         setScreenRequestState('idle');
         if (!approved) {
           setLocalScreenStream(null);
+          if (activeScreenShareRef.current?.sharerUserId === myUserIdOf()) {
+            updateActiveScreenShare(null);
+            setScreenFrame(null);
+          }
           showScreenToast({
             kind: reason === 'locked' ? 'locked' : reason === 'revoked' ? 'revoked' : 'declined',
             by,
@@ -561,6 +573,10 @@ export const LiveRoomProvider: React.FC<{
       },
       onScreenShareForceStopped: ({ byHost, by }) => {
         setLocalScreenStream(null);
+        if (activeScreenShareRef.current?.sharerUserId === myUserIdOf()) {
+          updateActiveScreenShare(null);
+          setScreenFrame(null);
+        }
         if (myRoleRef.current !== 'host') {
           setScreenShareApproved(false);
         }
@@ -569,6 +585,8 @@ export const LiveRoomProvider: React.FC<{
         }
       },
       onScreenFrame: (frame) => {
+        const cur = activeScreenShareRef.current;
+        if (!cur || cur.sharerUserId !== frame.from) return;
         setScreenFrame(frame);
       },
       onPlaybackBlocked: (blocked) => {
@@ -730,13 +748,42 @@ export const LiveRoomProvider: React.FC<{
   }, []);
 
   const stopScreenShare = useCallback(() => {
-    sessionRef.current?.stopScreenShare();
+    updateActiveScreenShare(null);
     setLocalScreenStream(null);
-  }, []);
+    setScreenFrame(null);
+    setRemoteScreenStreams({});
+    sessionRef.current?.stopScreenShare();
+    const act = activeRef.current;
+    if (act) {
+      void stopRoomScreenShareApi(act.room.id).catch(() => undefined);
+    }
+  }, [updateActiveScreenShare]);
 
-  const hostForceStopScreenShare = useCallback((targetUserId?: string, lockRoom?: boolean) => {
-    sessionRef.current?.forceStopScreenShare(targetUserId, lockRoom);
-  }, []);
+  const hostForceStopScreenShare = useCallback(
+    (targetUserId?: string, lockRoom?: boolean) => {
+      sessionRef.current?.forceStopScreenShare(targetUserId, lockRoom);
+      if (typeof lockRoom === 'boolean') {
+        setScreenShareLocked(lockRoom);
+      }
+      const cur = activeScreenShareRef.current;
+      const stoppingActive =
+        Boolean(cur) && (targetUserId === cur?.sharerUserId || typeof lockRoom !== 'boolean');
+      if (stoppingActive) {
+        if (cur?.sharerUserId === sessionRef.current?.myId) {
+          sessionRef.current?.stopScreenShare();
+        }
+        updateActiveScreenShare(null);
+        setLocalScreenStream(null);
+        setScreenFrame(null);
+        setRemoteScreenStreams({});
+      }
+      const act = activeRef.current;
+      if (act) {
+        void stopRoomScreenShareApi(act.room.id, { targetUserId, lockRoom }).catch(() => undefined);
+      }
+    },
+    [updateActiveScreenShare]
+  );
 
   const joinRoom = useCallback(
     async (roomId: string): Promise<boolean> => {

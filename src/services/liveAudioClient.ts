@@ -696,15 +696,12 @@ export class LiveAudioSession {
   }
 
   stopScreenShare(): void {
-    const hadShare = Boolean(this.screenStream) || this.screenMode !== null;
     this.stopLocalScreenOnly();
     void this.unpublishScreenTrack();
     if (this.role !== 'host') {
       this.screenShareApproved = false;
     }
-    if (hadShare) {
-      this.wsSend({ type: 'screen_share_stop' });
-    }
+    this.wsSend({ type: 'screen_share_stop' });
   }
 
   private startDisplaySnapshotFallback(track: MediaStreamTrack, title: string): void {
@@ -1207,7 +1204,21 @@ export class LiveAudioSession {
         const share = (msg.share || null) as ActiveScreenShare | null;
         const locked = Boolean(msg.locked);
         if (!share) {
+          for (const [peerId, st] of this.remoteScreenStreams) {
+            st.getTracks().forEach((tr) => {
+              try {
+                tr.stop();
+              } catch {
+                // ignore
+              }
+            });
+            this.handlers.onPeerScreenStream?.(peerId, null);
+          }
           this.remoteScreenStreams.clear();
+          if (this.screenStream) {
+            this.stopLocalScreenOnly();
+            void this.unpublishScreenTrack();
+          }
         }
         this.handlers.onScreenShareState?.({
           share,
