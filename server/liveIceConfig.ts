@@ -27,6 +27,8 @@ interface CachedTurn {
 }
 
 let cfTurnCache: CachedTurn | null = null;
+let cfTurnCooldownUntil = 0;
+let cfTurnLastHealthy: boolean | null = null;
 let meteredTurnCache: CachedTurn | null = null;
 
 function parseTurnUrls(raw: string | undefined): string[] {
@@ -44,10 +46,11 @@ export function hasServerTurnConfigured(): boolean {
     urls.length > 0 &&
     Boolean(process.env.TURN_USER?.trim()) &&
     Boolean(process.env.TURN_PASS?.trim());
-  const hasCloudflare = Boolean(
+  const hasCloudflareEnv = Boolean(
     process.env.CLOUDFLARE_TURN_TOKEN_ID?.trim() &&
       process.env.CLOUDFLARE_TURN_API_TOKEN?.trim()
   );
+  const hasCloudflare = hasCloudflareEnv && cfTurnLastHealthy !== false;
   const hasMetered = Boolean(
     process.env.METERED_DOMAIN?.trim() && process.env.METERED_SECRET_KEY?.trim()
   );
@@ -76,10 +79,16 @@ export function buildHmacTurnServer(
 async function fetchCloudflareTurn(ttlSeconds: number): Promise<IceServerEntry[]> {
   const tokenId = process.env.CLOUDFLARE_TURN_TOKEN_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_TURN_API_TOKEN?.trim();
-  if (!tokenId || !apiToken) return [];
+  if (!tokenId || !apiToken) {
+    cfTurnLastHealthy = null;
+    return [];
+  }
   const now = Date.now();
   if (cfTurnCache && cfTurnCache.expiresAt > now + 60_000) {
     return cfTurnCache.servers;
+  }
+  if (cfTurnCooldownUntil > now) {
+    return cfTurnCache?.servers || [];
   }
   try {
     const controller = new AbortController();
@@ -97,19 +106,39 @@ async function fetchCloudflareTurn(ttlSeconds: number): Promise<IceServerEntry[]
       }
     );
     clearTimeout(timer);
-    if (!resp.ok) return cfTurnCache?.servers || [];
+    if (!resp.ok) {
+      let reason = '';
+      try {
+        const errBody = (await resp.json()) as { error?: string };
+        if (typeof errBody?.error === 'string') reason = errBody.error.slice(0, 120);
+      } catch {
+        // ignore non-json error body
+      }
+      cfTurnLastHealthy = false;
+      cfTurnCooldownUntil = now + 60_000;
+      console.warn(`[live-ice] Cloudflare TURN returned HTTP ${resp.status}${reason ? `: ${reason}` : ''}`);
+      return cfTurnCache?.servers || [];
+    }
     const data = (await resp.json()) as { iceServers?: IceServerEntry[] };
     const servers = Array.isArray(data.iceServers)
       ? data.iceServers.filter((s) => s && s.urls && (Array.isArray(s.urls) ? s.urls.length > 0 : true))
       : [];
     if (servers.length > 0) {
+      cfTurnLastHealthy = true;
+      cfTurnCooldownUntil = 0;
       cfTurnCache = {
         servers,
         expiresAt: now + Math.min(25 * 60_000, Math.floor((ttlSeconds * 1000) / 2)),
       };
+    } else {
+      cfTurnLastHealthy = false;
+      cfTurnCooldownUntil = now + 60_000;
     }
     return servers;
-  } catch {
+  } catch (err) {
+    cfTurnLastHealthy = false;
+    cfTurnCooldownUntil = now + 30_000;
+    console.warn('[live-ice] Cloudflare TURN fetch error:', err instanceof Error ? err.message : 'unknown');
     return cfTurnCache?.servers || [];
   }
 }
