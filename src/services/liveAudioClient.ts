@@ -60,6 +60,7 @@ export interface ActiveScreenShare {
   mode: 'screen' | 'file';
   title: string;
   startedAt: number;
+  mediaMeta?: { streamId: string; trackId: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
@@ -161,13 +162,13 @@ function wsUrl(wsPath: string): string {
 }
 
 /**
- * Tune Opus fmtp parameters for Zoom-grade voice clarity:
- * - minptime=10: 10ms low-latency frame packetization
+ * Tune Opus fmtp parameters for conference/studio voice & media clarity:
+ * - minptime=10;ptime=20: low-latency frame packetization
  * - useinbandfec=1: packet-loss error correction
- * - usedtx=1: silence compression (stops cross-talk room hum & echo accumulation)
- * - maxaveragebitrate=48000;maxplaybackrate=48000: crisp fullband German consonant clarity
+ * - usedtx=0: keep consonant attacks & quiet speech continuous (no syllable drops!)
+ * - maxaveragebitrate=96000;maxplaybackrate=48000: fullband clarity for speech & board media
  */
-function tuneOpusSdp(sdp: string): string {
+export function tuneOpusSdp(sdp: string): string {
   try {
     const lines = sdp.split('\r\n');
     let opusPt = '';
@@ -182,12 +183,12 @@ function tuneOpusSdp(sdp: string): string {
 
     const desired: Record<string, string> = {
       minptime: '10',
+      ptime: '20',
       useinbandfec: '1',
-      usedtx: '1',
-      maxaveragebitrate: '64000',
+      usedtx: '0',
+      maxaveragebitrate: '96000',
       maxplaybackrate: '48000',
       'sprop-maxcapturerate': '48000',
-      stereo: '0',
     };
 
     let fmtpReplaced = false;
@@ -208,6 +209,7 @@ function tuneOpusSdp(sdp: string): string {
       for (const [k, v] of Object.entries(desired)) {
         map.set(k, v);
       }
+      map.delete('stereo');
       const joined = [...map.entries()].map(([k, v]) => `${k}=${v}`).join(';');
       return `${prefix}${joined}`;
     });
@@ -226,29 +228,11 @@ function tuneOpusSdp(sdp: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// G.711 u-law codec (24kHz 8-bit) for low-latency WS fallback
+// 16-bit PCM + G.711 u-law codecs (24kHz) for studio-grade WS relay fallback
 // ---------------------------------------------------------------------------
 
 const MULAW_BIAS = 0x84;
 const MULAW_CLIP = 32635;
-
-function linearToMulaw(sampleFloat: number): number {
-  let pcm = Math.max(-1, Math.min(1, sampleFloat)) * 32767;
-  let sign = 0;
-  if (pcm < 0) {
-    sign = 0x80;
-    pcm = -pcm;
-  }
-  if (pcm > MULAW_CLIP) pcm = MULAW_CLIP;
-  pcm += MULAW_BIAS;
-
-  let exponent = 7;
-  for (let expMask = 0x4000; (pcm & expMask) === 0 && exponent > 0; exponent--, expMask >>= 1) {
-    // find highest bit
-  }
-  const mantissa = (Math.floor(pcm) >> (exponent + 3)) & 0x0f;
-  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
-}
 
 const MULAW_DECODE = new Float32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -274,6 +258,29 @@ function base64ToBytes(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
     out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function encodePcm16(samples: ArrayLike<number>): string {
+  const out = new Uint8Array(samples.length * 2);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const s = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    const v = s & 0xffff;
+    out[i * 2] = v & 0xff;
+    out[i * 2 + 1] = (v >> 8) & 0xff;
+  }
+  return bytesToBase64(out);
+}
+
+export function decodePcm16(bytes: Uint8Array): Float32Array {
+  const count = Math.floor(bytes.length / 2);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const raw = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+    const signed = (raw << 16) >> 16;
+    out[i] = signed / 32768;
   }
   return out;
 }
@@ -348,6 +355,7 @@ export class LiveAudioSession {
   // Board / Slide Media Audio WS PCM fallback capture (mirrors video/slide audio when P2P media isn't up)
   private mediaRelayNeeded = false;
   private mediaCaptureCtx: AudioContext | null = null;
+  private mediaCaptureOwnsCtx = false;
   private mediaCaptureSource: MediaStreamAudioSourceNode | null = null;
   private mediaCaptureNode: ScriptProcessorNode | null = null;
   private mediaCaptureGain: GainNode | null = null;
@@ -355,10 +363,21 @@ export class LiveAudioSession {
   private mediaPcmFracPos = 0;
   private mediaPcmPrevSample = 0;
   private mediaPcmNextTime = new Map<string, number>();
+  private lastExternalMediaAt = 0;
+  private pcmWasGated = true;
+  private peerMediaMeta = new Map<string, { streamId: string; trackId: string }>();
+  private trackStreamIdMap = new Map<string, string>();
+  private peerMediaElementPlaying = new Map<string, boolean>();
+  private prevMediaRtpStats = new Map<string, { bytes: number; energy: number; activeAt: number }>();
+  private rtcVerifiedMediaPeers = new Set<string>();
+  private pendingMediaQueue: Array<{ from: string; sr: number; fmt: 'pcm16' | 'ulaw'; d: string }> = [];
+  private pendingVoiceQueue: Array<{ from: string; sr: number; fmt: 'pcm16' | 'ulaw'; d: string }> = [];
+  private reportInFlight = false;
 
   // Shared Broadcast Studio Playback AudioContext
   private playbackCtx: AudioContext | null = null;
   private playbackVoiceInput: AudioNode | null = null;
+  private playbackMediaInput: AudioNode | null = null;
   private pcmNextTime = new Map<string, number>();
   private fallbackMediaOutputs = new Map<
     string,
@@ -429,15 +448,42 @@ export class LiveAudioSession {
         if (!Ctx) return true;
         this.playbackCtx = new Ctx({ latencyHint: 'interactive' });
         this.playbackVoiceInput = null;
+        this.playbackMediaInput = null;
       }
       if (this.playbackCtx.state === 'suspended') {
         await this.playbackCtx.resume();
       }
       const running = this.playbackCtx.state === 'running';
-      if (running) this.handlers.onPlaybackBlocked?.(false);
+      if (running) {
+        this.handlers.onPlaybackBlocked?.(false);
+        this.flushPendingAudioQueues();
+      }
       return running;
     } catch {
       return false;
+    }
+  }
+
+  /** Track whether the remote participant's HTML <audio> element for board media is actually playing unmuted. */
+  setMediaElementPlaying(userId: string, playing: boolean): void {
+    if (!userId) return;
+    if (playing) {
+      this.peerMediaElementPlaying.set(userId, true);
+    } else {
+      this.peerMediaElementPlaying.delete(userId);
+      this.rtcVerifiedMediaPeers.delete(userId);
+    }
+  }
+
+  private flushPendingAudioQueues(): void {
+    if (!this.playbackCtx || this.playbackCtx.state !== 'running') return;
+    const vq = this.pendingVoiceQueue.splice(0);
+    for (const item of vq) {
+      this.handleAudioPcm(item.from, item.sr, item.d, item.fmt);
+    }
+    const mq = this.pendingMediaQueue.splice(0);
+    for (const item of mq) {
+      this.handleMediaAudioPcm(item.from, item.sr, item.d, item.fmt);
     }
   }
 
@@ -474,6 +520,7 @@ export class LiveAudioSession {
       if (!this.playbackCtx || this.playbackCtx.state === 'closed') {
         this.playbackCtx = new Ctx({ latencyHint: 'interactive' });
         this.playbackVoiceInput = null;
+        this.playbackMediaInput = null;
       }
       if (this.playbackCtx.state === 'suspended') {
         void this.playbackCtx.resume().catch(() => undefined);
@@ -482,7 +529,7 @@ export class LiveAudioSession {
       const gain = this.playbackCtx.createGain();
       gain.gain.value = 1;
       source.connect(gain);
-      gain.connect(this.playbackCtx.destination);
+      gain.connect(this.getMediaPlaybackNode(this.playbackCtx));
       this.fallbackMediaOutputs.set(userId, { streamId: stream.id, source, gain });
     } catch {
       // ignore unsupported MediaStreamAudioSourceNode
@@ -780,6 +827,9 @@ export class LiveAudioSession {
     if (!track) {
       this.mediaAudioTrack = null;
       this.mediaAudioStream = null;
+      this.lastExternalMediaAt = 0;
+      this.mediaPcmDownBuf = [];
+      this.wsSend({ type: 'media_track_meta', streamId: '', trackId: '' });
       this.disconnectMediaRelayCapture();
       await this.unpublishMediaAudioTrack();
       return;
@@ -794,10 +844,65 @@ export class LiveAudioSession {
     }
     this.mediaAudioTrack = track;
     this.mediaAudioStream = new MediaStream([track]);
+    this.wsSend({
+      type: 'media_track_meta',
+      streamId: this.mediaAudioStream.id,
+      trackId: track.id,
+    });
     await this.publishMediaAudioTrack(track, this.mediaAudioStream);
     this.recomputeLocalRelayFlag();
-    // Always keep WS media_pcm standby up while any peer lacks live P2P media track
+    // Keep WS media_pcm standby up while any peer lacks confirmed live P2P media audio
     this.ensureMediaRelayCapture();
+  }
+
+  /** Direct in-context media PCM feed (called from ScreenShareStage inside the active video AudioContext so Android never drops frames). */
+  pushExternalMediaAudio(ch0: Float32Array, ch1: Float32Array | null, sampleRate: number): void {
+    if ((this.role !== 'host' && !this.screenShareApproved) || !ch0.length) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.lastExternalMediaAt = Date.now();
+    if (!this.shouldRunMediaRelay()) {
+      this.mediaPcmDownBuf = [];
+      return;
+    }
+    const len = ch0.length;
+    const inSr = sampleRate || 48000;
+    const step = inSr / TARGET_RELAY_SR;
+    let pos = this.mediaPcmFracPos;
+    while (pos < len) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const m0 = idx === 0 ? this.mediaPcmPrevSample : ch1 ? (ch0[idx - 1] + ch1[idx - 1]) * 0.5 : ch0[idx - 1];
+      const m1 = ch1 ? (ch0[idx] + ch1[idx]) * 0.5 : ch0[idx];
+      const m2 =
+        idx + 1 < len
+          ? ch1
+            ? (ch0[idx + 1] + ch1[idx + 1]) * 0.5
+            : ch0[idx + 1]
+          : m1;
+      // 3-tap low-pass anti-aliasing filter before decimation
+      const smoothed = 0.25 * m0 + 0.5 * m1 + 0.25 * m2;
+      const nextSmoothed = 0.25 * m1 + 0.5 * m2 + 0.25 * m2;
+      this.mediaPcmDownBuf.push(smoothed + (nextSmoothed - smoothed) * frac * 0.5);
+      pos += step;
+    }
+    this.mediaPcmFracPos = pos - len;
+    this.mediaPcmPrevSample = ch1 ? (ch0[len - 1] + ch1[len - 1]) * 0.5 : ch0[len - 1];
+
+    while (this.mediaPcmDownBuf.length >= RELAY_FRAME_SAMPLES) {
+      const frame = this.mediaPcmDownBuf.splice(0, RELAY_FRAME_SAMPLES);
+      let peak = 0;
+      for (let i = 0; i < frame.length; i++) {
+        const a = Math.abs(frame[i]);
+        if (a > peak) peak = a;
+      }
+      if (peak <= 0.0002) continue;
+      this.wsSend({
+        type: 'media_pcm',
+        sr: TARGET_RELAY_SR,
+        fmt: 'pcm16',
+        d: encodePcm16(frame),
+      });
+    }
   }
 
   pushScreenFrame(dataUrl: string, label?: string): void {
@@ -960,7 +1065,7 @@ export class LiveAudioSession {
       this.mediaCaptureNode?.disconnect();
       this.mediaCaptureGain?.disconnect();
       this.mediaCaptureSource?.disconnect();
-      if (this.mediaCaptureCtx && this.mediaCaptureCtx.state !== 'closed') {
+      if (this.mediaCaptureOwnsCtx && this.mediaCaptureCtx && this.mediaCaptureCtx.state !== 'closed') {
         void this.mediaCaptureCtx.close().catch(() => undefined);
       }
     } catch {
@@ -970,6 +1075,7 @@ export class LiveAudioSession {
     this.mediaCaptureGain = null;
     this.mediaCaptureSource = null;
     this.mediaCaptureCtx = null;
+    this.mediaCaptureOwnsCtx = false;
     this.mediaPcmDownBuf = [];
     this.mediaPcmFracPos = 0;
     this.mediaPcmPrevSample = 0;
@@ -998,6 +1104,13 @@ export class LiveAudioSession {
     this.remoteStreams.clear();
     this.remoteMediaAudioStreams.clear();
     this.remoteScreenStreams.clear();
+    this.peerMediaMeta.clear();
+    this.trackStreamIdMap.clear();
+    this.peerMediaElementPlaying.clear();
+    this.prevMediaRtpStats.clear();
+    this.rtcVerifiedMediaPeers.clear();
+    this.pendingMediaQueue = [];
+    this.pendingVoiceQueue = [];
     this.mediaAudioTrack = null;
     this.mediaAudioStream = null;
     this.activeSharerUserId = '';
@@ -1032,6 +1145,7 @@ export class LiveAudioSession {
     this.audioCtx = null;
     this.playbackCtx = null;
     this.playbackVoiceInput = null;
+    this.playbackMediaInput = null;
     if (this.ws) {
       try {
         this.ws.onclose = null;
@@ -1064,8 +1178,8 @@ export class LiveAudioSession {
     }, 15_000);
     if (this.relayWatchdog === null) {
       this.relayWatchdog = window.setInterval(() => {
-        this.reportRtcPeers();
-      }, 1500);
+        void this.inspectRtcStatsAndReport();
+      }, 1000);
     }
   }
 
@@ -1147,7 +1261,10 @@ export class LiveAudioSession {
           const frac = pos - idx;
           const s0 = idx === 0 ? this.pcmPrevSample : input[idx - 1];
           const s1 = input[idx];
-          const raw = s0 + (s1 - s0) * frac;
+          const s2 = idx + 1 < len ? input[idx + 1] : s1;
+          const lp0 = 0.25 * s0 + 0.5 * s1 + 0.25 * s2;
+          const lp1 = 0.25 * s1 + 0.5 * s2 + 0.25 * s2;
+          const raw = lp0 + (lp1 - lp0) * frac * 0.5;
           const hp = rcAlpha * (this.hpPrevOut + raw - this.hpPrevIn);
           this.hpPrevIn = raw;
           this.hpPrevOut = hp;
@@ -1164,18 +1281,27 @@ export class LiveAudioSession {
             const a = Math.abs(frame[i]);
             if (a > peak) peak = a;
           }
-          if (peak > 0.008) {
-            this.pcmHangover = 12; // 240ms speech tail
+          if (peak > 0.003) {
+            this.pcmHangover = 20; // 400ms natural speech tail prevents syllable truncation
           } else if (this.pcmHangover > 0) {
             this.pcmHangover -= 1;
           } else {
+            this.pcmWasGated = true;
             continue;
           }
-          const mulaw = new Uint8Array(RELAY_FRAME_SAMPLES);
-          for (let i = 0; i < RELAY_FRAME_SAMPLES; i++) {
-            mulaw[i] = linearToMulaw(frame[i]);
+          if (this.pcmWasGated) {
+            this.pcmWasGated = false;
+            const ramp = Math.min(64, frame.length);
+            for (let i = 0; i < ramp; i++) {
+              frame[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / ramp));
+            }
           }
-          this.wsSend({ type: 'audio_pcm', sr: TARGET_RELAY_SR, d: bytesToBase64(mulaw) });
+          this.wsSend({
+            type: 'audio_pcm',
+            sr: TARGET_RELAY_SR,
+            fmt: 'pcm16',
+            d: encodePcm16(frame),
+          });
         }
       };
 
@@ -1190,7 +1316,7 @@ export class LiveAudioSession {
     }
   }
 
-  /** Capture board/video/slide media audio via WS PCM relay whenever any peer doesn't have a live P2P media track. */
+  /** Capture native screen/tab audio via WS PCM relay whenever external push isn't feeding it. */
   private ensureMediaRelayCapture(): void {
     try {
       if ((this.role !== 'host' && !this.screenShareApproved) || !this.mediaAudioTrack || !this.mediaAudioStream) {
@@ -1202,8 +1328,14 @@ export class LiveAudioSession {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
-      if (!this.mediaCaptureCtx || this.mediaCaptureCtx.state === 'closed') {
+
+      // Prefer reusing the already user-unlocked playbackCtx so mobile Chrome never suspends capture!
+      if (this.playbackCtx && this.playbackCtx.state === 'running') {
+        this.mediaCaptureCtx = this.playbackCtx;
+        this.mediaCaptureOwnsCtx = false;
+      } else if (!this.mediaCaptureCtx || this.mediaCaptureCtx.state === 'closed') {
         this.mediaCaptureCtx = new Ctx({ latencyHint: 'interactive' });
+        this.mediaCaptureOwnsCtx = true;
       }
       if (this.mediaCaptureCtx.state === 'suspended') {
         void this.mediaCaptureCtx.resume().catch(() => undefined);
@@ -1222,6 +1354,8 @@ export class LiveAudioSession {
           this.mediaPcmDownBuf = [];
           return;
         }
+        // Yield cleanly whenever ScreenShareStage feeds PCM directly from the active media AudioContext
+        if (Date.now() - this.lastExternalMediaAt < 1000) return;
         if (!this.shouldRunMediaRelay()) return;
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
         const ch0 = ev.inputBuffer.getChannelData(0);
@@ -1233,10 +1367,13 @@ export class LiveAudioSession {
         while (pos < len) {
           const idx = Math.floor(pos);
           const frac = pos - idx;
-          const prev0 = idx === 0 ? this.mediaPcmPrevSample : ch0[idx - 1];
-          const cur0 = ch1 ? (ch0[idx] + ch1[idx]) * 0.5 : ch0[idx];
-          const sample = prev0 + (cur0 - prev0) * frac;
-          this.mediaPcmDownBuf.push(sample);
+          const m0 = idx === 0 ? this.mediaPcmPrevSample : ch1 ? (ch0[idx - 1] + ch1[idx - 1]) * 0.5 : ch0[idx - 1];
+          const m1 = ch1 ? (ch0[idx] + ch1[idx]) * 0.5 : ch0[idx];
+          const m2 =
+            idx + 1 < len ? (ch1 ? (ch0[idx + 1] + ch1[idx + 1]) * 0.5 : ch0[idx + 1]) : m1;
+          const s0 = 0.25 * m0 + 0.5 * m1 + 0.25 * m2;
+          const s1 = 0.25 * m1 + 0.5 * m2 + 0.25 * m2;
+          this.mediaPcmDownBuf.push(s0 + (s1 - s0) * frac * 0.5);
           pos += step;
         }
         this.mediaPcmFracPos = pos - len;
@@ -1249,12 +1386,13 @@ export class LiveAudioSession {
             const a = Math.abs(frame[i]);
             if (a > peak) peak = a;
           }
-          if (peak <= 0.0015) continue;
-          const mulaw = new Uint8Array(RELAY_FRAME_SAMPLES);
-          for (let i = 0; i < RELAY_FRAME_SAMPLES; i++) {
-            mulaw[i] = linearToMulaw(frame[i]);
-          }
-          this.wsSend({ type: 'media_pcm', sr: TARGET_RELAY_SR, d: bytesToBase64(mulaw) });
+          if (peak <= 0.0002) continue;
+          this.wsSend({
+            type: 'media_pcm',
+            sr: TARGET_RELAY_SR,
+            fmt: 'pcm16',
+            d: encodePcm16(frame),
+          });
         }
       };
 
@@ -1270,11 +1408,14 @@ export class LiveAudioSession {
   }
 
   private shouldRunMediaRelay(): boolean {
-    if (!this.mediaAudioTrack || !this.mediaAudioStream) return false;
+    const hasActiveExternalMedia =
+      Boolean(this.screenStream) && Date.now() - this.lastExternalMediaAt < 1500;
+    if ((!this.mediaAudioTrack || !this.mediaAudioStream) && !hasActiveExternalMedia) {
+      return false;
+    }
     if (this.mediaRelayNeeded) return true;
     const others = this.participantsSnapshot.filter((p) => p.userId && p.userId !== this.userId);
     if (others.length === 0) return false;
-    // Also bridge whenever any peer hasn't negotiated an active mediaAudioSender track yet
     return others.some((p) => {
       const ctx = this.peers.get(p.userId);
       if (!ctx) return true;
@@ -1283,7 +1424,7 @@ export class LiveAudioSession {
     });
   }
 
-  /** Broadcast Studio DSP chain for crystal-clear voice playback without hollowness or clipping. */
+  /** Broadcast Studio DSP chain for crystal-clear warm voice playback without harshness or clipping. */
   private getVoicePlaybackNode(ctx: AudioContext): AudioNode {
     if (this.playbackVoiceInput && this.playbackVoiceInput.context === ctx) {
       return this.playbackVoiceInput;
@@ -1291,21 +1432,21 @@ export class LiveAudioSession {
     try {
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.value = 105;
+      hp.frequency.value = 85;
       hp.Q.value = 0.7;
 
       const presence = ctx.createBiquadFilter();
       presence.type = 'peaking';
-      presence.frequency.value = 3000;
-      presence.Q.value = 1.1;
-      presence.gain.value = 2.5;
+      presence.frequency.value = 2800;
+      presence.Q.value = 1.0;
+      presence.gain.value = 1.5;
 
       const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -18;
-      comp.knee.value = 12;
-      comp.ratio.value = 3;
-      comp.attack.value = 0.005;
-      comp.release.value = 0.12;
+      comp.threshold.value = -14;
+      comp.knee.value = 10;
+      comp.ratio.value = 2.5;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.14;
 
       hp.connect(presence);
       presence.connect(comp);
@@ -1317,16 +1458,46 @@ export class LiveAudioSession {
     }
   }
 
-  private handleAudioPcm(from: string, sr: number, d: string): void {
+  /** Hi-fi flat playback chain with gentle anti-clipping limiter for board video / PPTX audio. */
+  private getMediaPlaybackNode(ctx: AudioContext): AudioNode {
+    if (this.playbackMediaInput && this.playbackMediaInput.context === ctx) {
+      return this.playbackMediaInput;
+    }
+    try {
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -3;
+      comp.knee.value = 6;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.002;
+      comp.release.value = 0.1;
+      comp.connect(ctx.destination);
+      this.playbackMediaInput = comp;
+      return comp;
+    } catch {
+      return ctx.destination;
+    }
+  }
+
+  private decodeIncomingSamples(bytes: Uint8Array, fmt: 'pcm16' | 'ulaw'): Float32Array {
+    if (fmt === 'pcm16' && bytes.length >= 2) {
+      return decodePcm16(bytes);
+    }
+    const out = new Float32Array(bytes.length);
+    for (let i = 0; i < bytes.length; i++) {
+      out[i] = MULAW_DECODE[bytes[i]];
+    }
+    return out;
+  }
+
+  private handleAudioPcm(from: string, sr: number, d: string, fmt: 'pcm16' | 'ulaw' = 'ulaw'): void {
     if (!from || from === this.userId || !d) return;
-    // Never overlap WS relay voice audio with a live WebRTC audio path
+    // Never overlap WS relay voice audio with a live WebRTC voice track
     const ctx = this.peers.get(from);
     if (ctx) {
       const ice = ctx.pc.iceConnectionState;
-      const hasLiveTrack =
-        this.remoteStreams.has(from) ||
-        ctx.pc.getReceivers().some((r) => r.track?.kind === 'audio' && r.track.readyState === 'live');
-      if ((ice === 'connected' || ice === 'completed') && hasLiveTrack) {
+      const vStream = this.remoteStreams.get(from);
+      const hasLiveVoice = Boolean(vStream && vStream.getAudioTracks().some((t) => t.readyState === 'live'));
+      if ((ice === 'connected' || ice === 'completed') && hasLiveVoice) {
         return;
       }
     }
@@ -1338,12 +1509,18 @@ export class LiveAudioSession {
       if (!this.playbackCtx || this.playbackCtx.state === 'closed') {
         this.playbackCtx = new Ctx({ latencyHint: 'interactive' });
         this.playbackVoiceInput = null;
+        this.playbackMediaInput = null;
       }
       if (this.playbackCtx.state === 'suspended') {
+        this.pendingVoiceQueue.push({ from, sr, fmt, d });
+        if (this.pendingVoiceQueue.length > 10) this.pendingVoiceQueue.shift();
+        this.handlers.onPlaybackBlocked?.(true);
         void this.playbackCtx
           .resume()
           .then(() => {
-            this.handlers.onPlaybackBlocked?.(this.playbackCtx?.state !== 'running');
+            const running = this.playbackCtx?.state === 'running';
+            this.handlers.onPlaybackBlocked?.(!running);
+            if (running) this.flushPendingAudioQueues();
           })
           .catch(() => {
             this.handlers.onPlaybackBlocked?.(true);
@@ -1352,23 +1529,31 @@ export class LiveAudioSession {
       }
 
       const bytes = base64ToBytes(d);
-      if (bytes.length === 0) return;
-      const buf = this.playbackCtx.createBuffer(1, bytes.length, sr || TARGET_RELAY_SR);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < bytes.length; i++) {
-        ch[i] = MULAW_DECODE[bytes[i]];
-      }
-      const src = this.playbackCtx.createBufferSource();
-      src.buffer = buf;
-      src.connect(this.getVoicePlaybackNode(this.playbackCtx));
+      const samples = this.decodeIncomingSamples(bytes, fmt);
+      if (samples.length === 0) return;
 
       const now = this.playbackCtx.currentTime;
       let nextAt = this.pcmNextTime.get(from) || 0;
-      if (nextAt < now + 0.005) {
-        nextAt = now + 0.018; // ultra-low-latency 18ms studio cushion
-      } else if (nextAt > now + 0.065) {
-        nextAt = now + 0.018; // tight drift clamp keeps speakers synchronized
+      const isGap = nextAt < now + 0.005;
+      if (isGap) {
+        nextAt = now + 0.022;
+        const ramp = Math.min(48, samples.length);
+        for (let i = 0; i < ramp; i++) {
+          samples[i] *= i / ramp;
+        }
+      } else if (nextAt > now + 0.11) {
+        nextAt = now + 0.026;
+        const ramp = Math.min(48, samples.length);
+        for (let i = 0; i < ramp; i++) {
+          samples[i] *= i / ramp;
+        }
       }
+
+      const buf = this.playbackCtx.createBuffer(1, samples.length, sr || TARGET_RELAY_SR);
+      buf.getChannelData(0).set(samples);
+      const src = this.playbackCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.getVoicePlaybackNode(this.playbackCtx));
       src.start(nextAt);
       this.pcmNextTime.set(from, nextAt + buf.duration);
     } catch {
@@ -1376,19 +1561,11 @@ export class LiveAudioSession {
     }
   }
 
-  private handleMediaAudioPcm(from: string, sr: number, d: string): void {
+  private handleMediaAudioPcm(from: string, sr: number, d: string, fmt: 'pcm16' | 'ulaw' = 'ulaw'): void {
     if (!from || from === this.userId || !d) return;
-    // Skip WS media audio ONLY when WebRTC already carries an unmuted live media audio track
-    const ctx = this.peers.get(from);
-    const mediaStream = this.remoteMediaAudioStreams.get(from);
-    if (ctx && mediaStream) {
-      const ice = ctx.pc.iceConnectionState;
-      const hasUnmutedLiveMedia = mediaStream
-        .getAudioTracks()
-        .some((tr) => tr.readyState === 'live' && !tr.muted);
-      if ((ice === 'connected' || ice === 'completed') && hasUnmutedLiveMedia) {
-        return;
-      }
+    // Skip WS media audio ONLY when WebRTC already proved real decoded non-zero media playback is running!
+    if (this.rtcVerifiedMediaPeers.has(from)) {
+      return;
     }
     try {
       const Ctx =
@@ -1398,12 +1575,18 @@ export class LiveAudioSession {
       if (!this.playbackCtx || this.playbackCtx.state === 'closed') {
         this.playbackCtx = new Ctx({ latencyHint: 'interactive' });
         this.playbackVoiceInput = null;
+        this.playbackMediaInput = null;
       }
       if (this.playbackCtx.state === 'suspended') {
+        this.pendingMediaQueue.push({ from, sr, fmt, d });
+        if (this.pendingMediaQueue.length > 14) this.pendingMediaQueue.shift();
+        this.handlers.onPlaybackBlocked?.(true);
         void this.playbackCtx
           .resume()
           .then(() => {
-            this.handlers.onPlaybackBlocked?.(this.playbackCtx?.state !== 'running');
+            const running = this.playbackCtx?.state === 'running';
+            this.handlers.onPlaybackBlocked?.(!running);
+            if (running) this.flushPendingAudioQueues();
           })
           .catch(() => {
             this.handlers.onPlaybackBlocked?.(true);
@@ -1412,23 +1595,31 @@ export class LiveAudioSession {
       }
 
       const bytes = base64ToBytes(d);
-      if (bytes.length === 0) return;
-      const buf = this.playbackCtx.createBuffer(1, bytes.length, sr || TARGET_RELAY_SR);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < bytes.length; i++) {
-        ch[i] = MULAW_DECODE[bytes[i]];
-      }
-      const src = this.playbackCtx.createBufferSource();
-      src.buffer = buf;
-      src.connect(this.playbackCtx.destination);
+      const samples = this.decodeIncomingSamples(bytes, fmt);
+      if (samples.length === 0) return;
 
       const now = this.playbackCtx.currentTime;
       let nextAt = this.mediaPcmNextTime.get(from) || 0;
-      if (nextAt < now + 0.008) {
-        nextAt = now + 0.028;
-      } else if (nextAt > now + 0.11) {
-        nextAt = now + 0.028;
+      const isGap = nextAt < now + 0.006;
+      if (isGap) {
+        nextAt = now + 0.03;
+        const ramp = Math.min(48, samples.length);
+        for (let i = 0; i < ramp; i++) {
+          samples[i] *= i / ramp;
+        }
+      } else if (nextAt > now + 0.16) {
+        nextAt = now + 0.032;
+        const ramp = Math.min(48, samples.length);
+        for (let i = 0; i < ramp; i++) {
+          samples[i] *= i / ramp;
+        }
       }
+
+      const buf = this.playbackCtx.createBuffer(1, samples.length, sr || TARGET_RELAY_SR);
+      buf.getChannelData(0).set(samples);
+      const src = this.playbackCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.getMediaPlaybackNode(this.playbackCtx));
       src.start(nextAt);
       this.mediaPcmNextTime.set(from, nextAt + buf.duration);
     } catch {
@@ -1449,7 +1640,7 @@ export class LiveAudioSession {
     const need = others.some((p) => {
       const ctx = this.peers.get(p.userId);
       if (!ctx) return false;
-      if (now - ctx.createdAt < 3200) return false;
+      if (now - ctx.createdAt < 1600) return false;
       return ctx.pc.iceConnectionState !== 'connected' && ctx.pc.iceConnectionState !== 'completed';
     });
     this.relayNeeded = need;
@@ -1467,29 +1658,91 @@ export class LiveAudioSession {
   }
 
   private reportRtcPeers(): void {
-    const connectedIds: string[] = [];
-    const mediaConnectedIds: string[] = [];
-    for (const [peerId, ctx] of this.peers) {
-      const ice = ctx.pc.iceConnectionState;
-      const audioReceivers = ctx.pc
-        .getReceivers()
-        .filter((r) => r.track?.kind === 'audio' && r.track.readyState === 'live');
-      const hasTrack = this.remoteStreams.has(peerId) || audioReceivers.length > 0;
-      if ((ice === 'connected' || ice === 'completed') && hasTrack) {
-        connectedIds.push(peerId);
+    void this.inspectRtcStatsAndReport();
+  }
+
+  private async inspectRtcStatsAndReport(): Promise<void> {
+    if (this.reportInFlight) return;
+    this.reportInFlight = true;
+    try {
+      const now = Date.now();
+      const connectedIds: string[] = [];
+      const mediaConnectedIds: string[] = [];
+
+      for (const [peerId, ctx] of this.peers) {
+        const ice = ctx.pc.iceConnectionState;
+        const voiceStream = this.remoteStreams.get(peerId);
         const mediaStream = this.remoteMediaAudioStreams.get(peerId);
-        const hasLiveUnmutedMedia =
-          (mediaStream
-            ? mediaStream.getAudioTracks().some((t) => t.readyState === 'live' && !t.muted)
-            : false) ||
-          audioReceivers.filter((r) => !r.track.muted).length > 1;
-        if (hasLiveUnmutedMedia) {
-          mediaConnectedIds.push(peerId);
+        const audioReceivers = ctx.pc
+          .getReceivers()
+          .filter((r) => r.track?.kind === 'audio' && r.track.readyState === 'live');
+        const hasVoiceTrack = Boolean(
+          (voiceStream && voiceStream.getAudioTracks().some((t) => t.readyState === 'live')) ||
+          (audioReceivers.length > 0 && !mediaStream) ||
+          audioReceivers.length > 1
+        );
+
+        if (ice === 'connected' || ice === 'completed') {
+          if (hasVoiceTrack) {
+            connectedIds.push(peerId);
+          }
+
+          const mediaTrack = mediaStream?.getAudioTracks().find((t) => t.readyState === 'live' && !t.muted);
+          const isElPlaying = Boolean(this.peerMediaElementPlaying.get(peerId));
+          let verifiedMedia = false;
+
+          if (mediaTrack && isElPlaying) {
+            const mediaReceiver = audioReceivers.find((r) => r.track.id === mediaTrack.id);
+            if (mediaReceiver && typeof mediaReceiver.getStats === 'function') {
+              try {
+                const stats = await mediaReceiver.getStats();
+                let curBytes = 0;
+                let curEnergy = 0;
+                let curAudioLevel = 0;
+                stats.forEach((report) => {
+                  if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+                    const r = report as unknown as {
+                      bytesReceived?: number;
+                      totalAudioEnergy?: number;
+                      audioLevel?: number;
+                    };
+                    curBytes += Number(r.bytesReceived || 0);
+                    curEnergy += Number(r.totalAudioEnergy || 0);
+                    curAudioLevel = Math.max(curAudioLevel, Number(r.audioLevel || 0));
+                  }
+                });
+                const prev = this.prevMediaRtpStats.get(peerId);
+                const dBytes = prev ? curBytes - prev.bytes : 0;
+                const dEnergy = prev ? curEnergy - prev.energy : 0;
+                const hasRealAudio =
+                  dEnergy > 0.0001 || curAudioLevel > 0.0008 || dBytes >= 2200;
+                const activeAt = hasRealAudio ? now : prev?.activeAt || 0;
+                this.prevMediaRtpStats.set(peerId, { bytes: curBytes, energy: curEnergy, activeAt });
+                verifiedMedia = activeAt > 0 && now - activeAt < 4000;
+              } catch {
+                verifiedMedia = false;
+              }
+            }
+          } else {
+            this.prevMediaRtpStats.delete(peerId);
+          }
+
+          if (verifiedMedia) {
+            this.rtcVerifiedMediaPeers.add(peerId);
+            mediaConnectedIds.push(peerId);
+          } else {
+            this.rtcVerifiedMediaPeers.delete(peerId);
+          }
+        } else {
+          this.rtcVerifiedMediaPeers.delete(peerId);
         }
       }
+
+      this.wsSend({ type: 'rtc_peers', connectedIds, mediaConnectedIds });
+      this.recomputeLocalRelayFlag();
+    } finally {
+      this.reportInFlight = false;
     }
-    this.wsSend({ type: 'rtc_peers', connectedIds, mediaConnectedIds });
-    this.recomputeLocalRelayFlag();
   }
 
   private handleMessage(raw: unknown): void {
@@ -1531,6 +1784,9 @@ export class LiveAudioSession {
           screenRequests,
         });
         this.activeSharerUserId = screenShare?.sharerUserId || '';
+        if (screenShare?.sharerUserId && screenShare.mediaMeta) {
+          this.peerMediaMeta.set(screenShare.sharerUserId, screenShare.mediaMeta);
+        }
         this.handlers.onScreenShareState?.({
           share: screenShare,
           locked: screenShareLocked,
@@ -1586,15 +1842,33 @@ export class LiveAudioSession {
         break;
       }
       case 'audio_pcm': {
-        this.handleAudioPcm(String(msg.from || ''), Number(msg.sr) || TARGET_RELAY_SR, String(msg.d || ''));
+        const fmt = msg.fmt === 'pcm16' ? 'pcm16' : 'ulaw';
+        this.handleAudioPcm(String(msg.from || ''), Number(msg.sr) || TARGET_RELAY_SR, String(msg.d || ''), fmt);
         break;
       }
       case 'media_pcm': {
+        const fmt = msg.fmt === 'pcm16' ? 'pcm16' : 'ulaw';
         this.handleMediaAudioPcm(
           String(msg.from || ''),
           Number(msg.sr) || TARGET_RELAY_SR,
-          String(msg.d || '')
+          String(msg.d || ''),
+          fmt
         );
+        break;
+      }
+      case 'media_track_meta': {
+        const sharerId = String(msg.sharerUserId || '');
+        const streamId = String(msg.streamId || '');
+        const trackId = String(msg.trackId || '');
+        if (sharerId) {
+          if (streamId || trackId) {
+            this.peerMediaMeta.set(sharerId, { streamId, trackId });
+          } else {
+            this.peerMediaMeta.delete(sharerId);
+          }
+          const peer = this.peers.get(sharerId);
+          if (peer) this.syncReceiverStreams(sharerId, peer.pc);
+        }
         break;
       }
       case 'screen_share_state': {
@@ -1613,13 +1887,20 @@ export class LiveAudioSession {
           }
           this.remoteMediaAudioStreams.clear();
           this.remoteScreenStreams.clear();
+          this.peerMediaMeta.clear();
+          this.rtcVerifiedMediaPeers.clear();
+          this.prevMediaRtpStats.clear();
           this.mediaPcmNextTime.clear();
+          this.pendingMediaQueue = [];
           if (this.screenStream) {
             this.stopLocalScreenOnly();
             void this.unpublishScreenTrack();
           }
         } else if (share.sharerUserId && share.sharerUserId !== this.userId) {
           const sharerId = share.sharerUserId;
+          if (share.mediaMeta) {
+            this.peerMediaMeta.set(sharerId, share.mediaMeta);
+          }
           const peer = this.peers.get(sharerId);
           if (peer) {
             this.syncReceiverStreams(sharerId, peer.pc);
@@ -1875,6 +2156,18 @@ export class LiveAudioSession {
     }
   }
 
+  private tuneVideoSenderQuality(sender: RTCRtpSender): void {
+    try {
+      const p = sender.getParameters();
+      if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 2_200_000;
+      p.degradationPreference = 'maintain-framerate';
+      void sender.setParameters(p).catch(() => undefined);
+    } catch {
+      // ignore unsupported
+    }
+  }
+
   private createPeer(otherUserId: string): void {
     if (this.peers.has(otherUserId)) return;
     const pc = new RTCPeerConnection({
@@ -1904,7 +2197,7 @@ export class LiveAudioSession {
         tracks.forEach((track) => {
           const sender = pc.addTrack(track, this.localStream!);
           ctx.micSender = sender;
-          this.tuneAudioSenderBitrate(sender);
+          this.tuneAudioSenderBitrate(sender, 64_000);
         });
       } else {
         const tr = pc.addTransceiver('audio', { direction: 'sendrecv' });
@@ -1916,7 +2209,7 @@ export class LiveAudioSession {
     if ((this.role === 'host' || this.screenShareApproved) && this.mediaAudioTrack && this.mediaAudioStream) {
       const sender = pc.addTrack(this.mediaAudioTrack, this.mediaAudioStream);
       ctx.mediaAudioSender = sender;
-      this.tuneAudioSenderBitrate(sender, 96_000);
+      this.tuneAudioSenderBitrate(sender, 128_000);
     }
 
     // Attach active screen share track if this client is authorized & sharing
@@ -1924,19 +2217,16 @@ export class LiveAudioSession {
       const vTrack = this.screenStream.getVideoTracks()[0];
       if (vTrack) {
         const sender = pc.addTrack(vTrack, this.screenStream);
-        try {
-          const p = sender.getParameters();
-          if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-          p.encodings[0].maxBitrate = 1_800_000;
-          void sender.setParameters(p).catch(() => undefined);
-        } catch {
-          // ignore
-        }
+        this.tuneVideoSenderQuality(sender);
       }
     }
 
     pc.ontrack = (event) => {
       const track = event.track;
+      const incomingStreamId = event.streams[0]?.id || '';
+      if (incomingStreamId) {
+        this.trackStreamIdMap.set(track.id, incomingStreamId);
+      }
       this.configureLowLatencyReceiver(event.receiver, track.kind);
       if (track.kind === 'video') {
         const vStream = new MediaStream([track]);
@@ -2033,19 +2323,53 @@ export class LiveAudioSession {
     const audioReceivers = pc
       .getReceivers()
       .filter((r) => r.track && r.track.kind === 'audio' && r.track.readyState === 'live');
-    if (audioReceivers.length > 0) {
-      this.configureLowLatencyReceiver(audioReceivers[0], 'audio');
+    const meta = this.peerMediaMeta.get(otherUserId);
+    const peerInfo = this.participantsSnapshot.find((p) => p.userId === otherUserId);
+
+    let voiceReceiver: RTCRtpReceiver | null = null;
+    let mediaReceiver: RTCRtpReceiver | null = null;
+
+    for (const r of audioReceivers) {
+      const tr = r.track;
+      const stId = this.trackStreamIdMap.get(tr.id) || '';
+      const isTaggedMedia = Boolean(
+        meta &&
+          ((meta.streamId && stId === meta.streamId) || (meta.trackId && tr.id === meta.trackId))
+      );
+      if (isTaggedMedia) {
+        mediaReceiver = r;
+      } else if (!voiceReceiver) {
+        voiceReceiver = r;
+      } else if (!mediaReceiver) {
+        mediaReceiver = r;
+      }
+    }
+
+    // If an approved listener shares board video with no mic transceiver, their sole audio track is media audio.
+    if (
+      !mediaReceiver &&
+      voiceReceiver &&
+      otherUserId === this.activeSharerUserId &&
+      peerInfo?.role === 'listener' &&
+      audioReceivers.length === 1
+    ) {
+      mediaReceiver = voiceReceiver;
+      voiceReceiver = null;
+    }
+
+    if (voiceReceiver) {
+      this.configureLowLatencyReceiver(voiceReceiver, 'audio');
       const existing = this.remoteStreams.get(otherUserId);
-      const track = audioReceivers[0].track;
+      const track = voiceReceiver.track;
       if (!existing || !existing.getAudioTracks().some((t) => t.id === track.id)) {
         const stream = new MediaStream([track]);
         this.remoteStreams.set(otherUserId, stream);
         this.handlers.onPeerAudio?.(otherUserId, stream);
       }
     }
-    if (audioReceivers.length > 1) {
-      this.configureLowLatencyReceiver(audioReceivers[1], 'audio');
-      const mTrack = audioReceivers[1].track;
+    if (mediaReceiver) {
+      this.configureLowLatencyReceiver(mediaReceiver, 'audio');
+      const mTrack = mediaReceiver.track;
       const existingM = this.remoteMediaAudioStreams.get(otherUserId);
       if (!existingM || !existingM.getAudioTracks().some((t) => t.id === mTrack.id)) {
         const mStream = new MediaStream([mTrack]);
@@ -2133,6 +2457,10 @@ export class LiveAudioSession {
     this.remoteStreams.delete(userId);
     this.remoteMediaAudioStreams.delete(userId);
     this.remoteScreenStreams.delete(userId);
+    this.peerMediaMeta.delete(userId);
+    this.peerMediaElementPlaying.delete(userId);
+    this.prevMediaRtpStats.delete(userId);
+    this.rtcVerifiedMediaPeers.delete(userId);
     this.pcmNextTime.delete(userId);
     this.mediaPcmNextTime.delete(userId);
     this.attachFallbackMediaOutput(userId, null);
@@ -2185,7 +2513,7 @@ export class LiveAudioSession {
             if (mTr.sender.track !== this.mediaAudioTrack) {
               await mTr.sender.replaceTrack(this.mediaAudioTrack).catch(() => undefined);
             }
-            this.tuneAudioSenderBitrate(mTr.sender, 96_000);
+            this.tuneAudioSenderBitrate(mTr.sender, 128_000);
           }
         }
         if ((this.role === 'host' || this.screenShareApproved) && this.screenStream) {
@@ -2286,26 +2614,12 @@ export class LiveAudioSession {
             tr.direction = 'sendonly';
           }
           await tr.sender.replaceTrack(track);
-          try {
-            const p = tr.sender.getParameters();
-            if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-            p.encodings[0].maxBitrate = 1_800_000;
-            void tr.sender.setParameters(p).catch(() => undefined);
-          } catch {
-            // ignore
-          }
+          this.tuneVideoSenderQuality(tr.sender);
           // Always renegotiate reused video transceivers so share #2+ refreshes remote decoders reliably
           this.requestNegotiation(otherUserId, ctx);
         } else {
           const sender = pc.addTrack(track, stream);
-          try {
-            const p = sender.getParameters();
-            if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
-            p.encodings[0].maxBitrate = 1_800_000;
-            void sender.setParameters(p).catch(() => undefined);
-          } catch {
-            // ignore
-          }
+          this.tuneVideoSenderQuality(sender);
           this.requestNegotiation(otherUserId, ctx);
         }
       } catch {
@@ -2324,13 +2638,13 @@ export class LiveAudioSession {
             tr.direction = 'sendonly';
           }
           await ctx.mediaAudioSender.replaceTrack(track);
-          this.tuneAudioSenderBitrate(ctx.mediaAudioSender, 96_000);
+          this.tuneAudioSenderBitrate(ctx.mediaAudioSender, 128_000);
           // Always renegotiate reused media transceiver so board video audio unmutes promptly
           this.requestNegotiation(otherUserId, ctx);
         } else {
           const sender = ctx.pc.addTrack(track, stream);
           ctx.mediaAudioSender = sender;
-          this.tuneAudioSenderBitrate(sender, 96_000);
+          this.tuneAudioSenderBitrate(sender, 128_000);
           this.requestNegotiation(otherUserId, ctx);
         }
       } catch {
@@ -2386,7 +2700,7 @@ export class LiveAudioSession {
     for (const [, ctx] of this.peers) {
       try {
         for (const t of ctx.pc.getTransceivers()) {
-          if (t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio') {
+          if ((t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio') && t.sender !== ctx.mediaAudioSender) {
             if (t.direction !== 'recvonly') {
               t.direction = 'recvonly';
             }

@@ -538,6 +538,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     pushScreenFrame: ctx.pushScreenFrame,
     stopScreenShare: ctx.stopScreenShare,
     setMediaAudioTrack: ctx.setMediaAudioTrack,
+    pushMediaAudioFrame: ctx.pushMediaAudioFrame,
   });
 
   const [speakingPulse, setSpeakingPulse] = useState(false);

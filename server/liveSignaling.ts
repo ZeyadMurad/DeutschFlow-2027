@@ -44,6 +44,7 @@ export interface RoomScreenShareState {
   mode: 'screen' | 'file';
   title: string;
   startedAt: number;
+  mediaMeta?: { streamId: string; trackId: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
@@ -72,7 +73,7 @@ const roomScreenShares = new Map<string, RoomScreenShareState>();
 const roomScreenRequests = new Map<string, Map<string, ScreenShareRequestItem>>();
 const roomScreenLocked = new Map<string, boolean>();
 const MAX_CHAT_HISTORY = 60;
-const P2P_RELAY_GRACE_MS = 3200;
+const P2P_RELAY_GRACE_MS = 1600;
 
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;
@@ -116,6 +117,7 @@ function publicSharePayload(roomId: string, includeFrame = false): Record<string
     mode: s.mode,
     title: s.title,
     startedAt: s.startedAt,
+    ...(s.mediaMeta ? { mediaMeta: s.mediaMeta } : {}),
     ...(includeFrame && s.lastFrame ? { lastFrame: s.lastFrame, lastSeq: s.lastSeq || 0, lastLabel: s.lastLabel || '' } : {}),
   };
 }
@@ -729,15 +731,16 @@ export function attachLiveSignaling(server: http.Server): void {
             break;
           }
           const sr = Math.min(48000, Math.max(8000, Math.round(Number(msg.sr) || 24000)));
+          const fmt = msg.fmt === 'pcm16' ? 'pcm16' : 'ulaw';
           const d = typeof msg.d === 'string' ? msg.d : '';
           if (!d || d.length > 16000) break;
           const now = Date.now();
           client.audioTimes = client.audioTimes.filter((t) => now - t < 1000);
-          if (client.audioTimes.length >= 70) break;
+          if (client.audioTimes.length >= 75) break;
           client.audioTimes.push(now);
           const bucket = rooms.get(client.roomId);
           if (!bucket) break;
-          const payload = JSON.stringify({ type: 'audio_pcm', from: client.userId, sr, d });
+          const payload = JSON.stringify({ type: 'audio_pcm', from: client.userId, sr, fmt, d });
           for (const [peerId, peer] of bucket) {
             if (peerId === client.userId) continue;
             // Do not duplicate audio to peers that already have live WebRTC audio from this speaker
@@ -758,15 +761,16 @@ export function attachLiveSignaling(server: http.Server): void {
           if (!curShare || curShare.sharerUserId !== client.userId) break;
           if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
           const sr = Math.min(48000, Math.max(8000, Math.round(Number(msg.sr) || 24000)));
+          const fmt = msg.fmt === 'pcm16' ? 'pcm16' : 'ulaw';
           const d = typeof msg.d === 'string' ? msg.d : '';
           if (!d || d.length > 16000) break;
           const now = Date.now();
           client.mediaAudioTimes = client.mediaAudioTimes.filter((t) => now - t < 1000);
-          if (client.mediaAudioTimes.length >= 80) break;
+          if (client.mediaAudioTimes.length >= 90) break;
           client.mediaAudioTimes.push(now);
           const bucket = rooms.get(client.roomId);
           if (!bucket) break;
-          const payload = JSON.stringify({ type: 'media_pcm', from: client.userId, sr, d });
+          const payload = JSON.stringify({ type: 'media_pcm', from: client.userId, sr, fmt, d });
           for (const [peerId, peer] of bucket) {
             if (peerId === client.userId) continue;
             if (peer.rtcMediaConnectedPeers.has(client.userId)) continue;
@@ -778,6 +782,25 @@ export function attachLiveSignaling(server: http.Server): void {
               }
             }
           }
+          break;
+        }
+        case 'media_track_meta': {
+          const curShare = roomScreenShares.get(client.roomId);
+          if (!curShare || curShare.sharerUserId !== client.userId) break;
+          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          const streamId = safeText(msg.streamId, 120);
+          const trackId = safeText(msg.trackId, 120);
+          curShare.mediaMeta = streamId || trackId ? { streamId, trackId } : null;
+          broadcastRoom(
+            client.roomId,
+            {
+              type: 'media_track_meta',
+              sharerUserId: client.userId,
+              streamId,
+              trackId,
+            },
+            client.userId
+          );
           break;
         }
         case 'screen_share_request': {
@@ -955,7 +978,7 @@ export function attachLiveSignaling(server: http.Server): void {
           if (!d || d.length > 360_000 || !/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d)) break;
           const now = Date.now();
           client.screenFrameTimes = client.screenFrameTimes.filter((t) => now - t < 1000);
-          if (client.screenFrameTimes.length >= 6) break;
+          if (client.screenFrameTimes.length >= 12) break;
           client.screenFrameTimes.push(now);
           const seq = Number(msg.seq) || 0;
           const label = safeText(msg.label, 80);

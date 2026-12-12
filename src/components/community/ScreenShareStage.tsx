@@ -701,10 +701,13 @@ export function useLessonPresenter(opts: {
     cfg: { mode: 'screen' | 'file'; title: string; sendSnapshots?: boolean }
   ) => Promise<boolean>;
   setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
+  pushMediaAudioFrame?: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
   pushScreenFrame: (dataUrl: string, label?: string) => void;
   stopScreenShare: () => void;
 }) {
-  const { startCustomScreenStream, setMediaAudioTrack, pushScreenFrame, stopScreenShare } = opts;
+  const { startCustomScreenStream, setMediaAudioTrack, pushMediaAudioFrame, pushScreenFrame, stopScreenShare } = opts;
+  const pushMediaAudioFrameRef = useRef(pushMediaAudioFrame);
+  pushMediaAudioFrameRef.current = pushMediaAudioFrame;
 
   const [source, setSource] = useState<PresentationSource | null>(null);
   const [page, setPage] = useState(1);
@@ -768,9 +771,13 @@ export function useLessonPresenter(opts: {
   const hiddenMediaHostRef = useRef<HTMLDivElement | null>(null);
   const mediaAudioCtxRef = useRef<AudioContext | null>(null);
   const mediaMonitorGainRef = useRef<GainNode | null>(null);
+  const mediaCaptureProcRef = useRef<ScriptProcessorNode | null>(null);
+  const mediaCaptureSilenceRef = useRef<GainNode | null>(null);
   const videoUrlRef = useRef<string | null>(null);
   const slideAudioElRef = useRef<HTMLAudioElement | null>(null);
   const slideAudioCtxRef = useRef<AudioContext | null>(null);
+  const slideCaptureProcRef = useRef<ScriptProcessorNode | null>(null);
+  const slideCaptureSilenceRef = useRef<GainNode | null>(null);
 
   const sourceRef = useRef<PresentationSource | null>(null);
   const pageRef = useRef(1);
@@ -1329,9 +1336,9 @@ export function useLessonPresenter(opts: {
       let lastTick = 0;
       const loop = () => {
         const now = performance.now();
-        if (now - lastTick >= 40) {
+        if (now - lastTick >= 33) {
           lastTick = now;
-          flushComposite(false, 260);
+          flushComposite(false, 160);
           setVideoTime(boardVideo.el.currentTime || 0);
         }
         rafId = requestAnimationFrame(loop);
@@ -1354,6 +1361,14 @@ export function useLessonPresenter(opts: {
   }, [source, boardVideo, videoPlaying, flushComposite]);
 
   const disposeSlideAudio = useCallback(() => {
+    try {
+      slideCaptureProcRef.current?.disconnect();
+      slideCaptureSilenceRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    slideCaptureProcRef.current = null;
+    slideCaptureSilenceRef.current = null;
     if (slideAudioElRef.current) {
       try {
         slideAudioElRef.current.pause();
@@ -1379,6 +1394,14 @@ export function useLessonPresenter(opts: {
       if (clearRemoteAudio) {
         void setMediaAudioTrack(null);
       }
+      try {
+        mediaCaptureProcRef.current?.disconnect();
+        mediaCaptureSilenceRef.current?.disconnect();
+      } catch {
+        // ignore
+      }
+      mediaCaptureProcRef.current = null;
+      mediaCaptureSilenceRef.current = null;
       if (mediaAudioCtxRef.current) {
         try {
           void mediaAudioCtxRef.current.close();
@@ -1502,7 +1525,7 @@ export function useLessonPresenter(opts: {
       let stream = streamRef.current;
       if (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
         const cap =
-          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(24) ||
+          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(30) ||
           null;
         if (!cap) return false;
         stream = cap;
@@ -1655,6 +1678,11 @@ export function useLessonPresenter(opts: {
         });
 
         vid.addEventListener('ended', () => setVideoPlaying(false));
+        vid.addEventListener('play', () => {
+          if (mediaAudioCtxRef.current?.state === 'suspended') {
+            void mediaAudioCtxRef.current.resume().catch(() => undefined);
+          }
+        });
         const item: BoardVideoItem = {
           id: 'board-video',
           name: file.name,
@@ -1689,10 +1717,13 @@ export function useLessonPresenter(opts: {
           }
         }
 
-        // Route <video> audio into BOTH remote room broadcast track AND echo-safe local monitor!
+        // Route <video> audio into BOTH WebRTC MediaStreamTrack AND direct same-context PCM capture!
         let audioTrack: MediaStreamTrack | null = null;
         try {
-          const actx = preUnlockedCtx;
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          const actx = preUnlockedCtx || (AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null);
           if (actx) {
             mediaAudioCtxRef.current = actx;
             if (actx.state === 'suspended') {
@@ -1700,7 +1731,7 @@ export function useLessonPresenter(opts: {
             }
             const srcNode = actx.createMediaElementSource(vid);
             const monitorGain = actx.createGain();
-            monitorGain.gain.value = 0.55; // Balanced monitor prevents speaker-to-mic bleed
+            monitorGain.gain.value = 0.42; // Echo-safe local preview monitor (room receives 100% raw srcNode)
             mediaMonitorGainRef.current = monitorGain;
             srcNode.connect(monitorGain);
             monitorGain.connect(actx.destination);
@@ -1708,6 +1739,23 @@ export function useLessonPresenter(opts: {
             const dest = actx.createMediaStreamDestination();
             srcNode.connect(dest);
             audioTrack = dest.stream.getAudioTracks()[0] || null;
+
+            // Direct same-context PCM tap so Android never drops frames across separate AudioContexts
+            if (typeof actx.createScriptProcessor === 'function') {
+              const proc = actx.createScriptProcessor(1024, 2, 1);
+              const silentTap = actx.createGain();
+              silentTap.gain.value = 0;
+              proc.onaudioprocess = (ev) => {
+                const ch0 = ev.inputBuffer.getChannelData(0);
+                const ch1 = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : null;
+                pushMediaAudioFrameRef.current?.(ch0, ch1, actx.sampleRate);
+              };
+              srcNode.connect(proc);
+              proc.connect(silentTap);
+              silentTap.connect(actx.destination);
+              mediaCaptureProcRef.current = proc;
+              mediaCaptureSilenceRef.current = silentTap;
+            }
           }
         } catch {
           if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
@@ -1779,12 +1827,27 @@ export function useLessonPresenter(opts: {
           if (actx.state === 'suspended') await actx.resume().catch(() => undefined);
           const node = actx.createMediaElementSource(aud);
           const monitorGain = actx.createGain();
-          monitorGain.gain.value = 0.65;
+          monitorGain.gain.value = 0.5;
           node.connect(monitorGain);
           monitorGain.connect(actx.destination);
           const dest = actx.createMediaStreamDestination();
           node.connect(dest);
           const track = dest.stream.getAudioTracks()[0] || null;
+          if (typeof actx.createScriptProcessor === 'function') {
+            const proc = actx.createScriptProcessor(1024, 2, 1);
+            const silentTap = actx.createGain();
+            silentTap.gain.value = 0;
+            proc.onaudioprocess = (ev) => {
+              const ch0 = ev.inputBuffer.getChannelData(0);
+              const ch1 = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : null;
+              pushMediaAudioFrameRef.current?.(ch0, ch1, actx.sampleRate);
+            };
+            node.connect(proc);
+            proc.connect(silentTap);
+            silentTap.connect(actx.destination);
+            slideCaptureProcRef.current = proc;
+            slideCaptureSilenceRef.current = silentTap;
+          }
           if (track) await setMediaAudioTrack(track);
         }
       } catch {
@@ -2195,6 +2258,9 @@ export function useLessonPresenter(opts: {
     if (vid.paused) {
       try {
         await vid.play();
+        if (mediaAudioCtxRef.current?.state === 'suspended') {
+          void mediaAudioCtxRef.current.resume().catch(() => undefined);
+        }
         setVideoPlaying(true);
       } catch {
         setVideoPlaying(false);
@@ -2210,6 +2276,9 @@ export function useLessonPresenter(opts: {
     (sec: number) => {
       const vid = boardVideoRef.current?.el;
       if (!vid) return;
+      if (mediaAudioCtxRef.current?.state === 'suspended') {
+        void mediaAudioCtxRef.current.resume().catch(() => undefined);
+      }
       vid.currentTime = Math.max(0, Math.min(vid.duration || 0, sec));
       setVideoTime(vid.currentTime);
       flushComposite(true, 0);
@@ -2221,7 +2290,7 @@ export function useLessonPresenter(opts: {
     setVideoMuted((m) => {
       const next = !m;
       if (mediaMonitorGainRef.current) {
-        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.55;
+        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.42;
       }
       return next;
     });
@@ -2508,6 +2577,9 @@ export const ScreenShareStage: React.FC<{
       el.srcObject = activeVideoStream;
     }
     el.muted = true;
+    if (el.readyState >= 2 || el.videoWidth > 0) {
+      setVideoReady(true);
+    }
     void el.play().catch(() => undefined);
     return () => {
       el.pause();
@@ -2938,9 +3010,14 @@ export const ScreenShareStage: React.FC<{
                 autoPlay
                 playsInline
                 muted
+                disableRemotePlayback
+                onLoadedMetadata={() => setVideoReady(true)}
                 onLoadedData={() => setVideoReady(true)}
+                onCanPlay={() => setVideoReady(true)}
                 onPlaying={() => setVideoReady(true)}
-                className={`h-full w-full object-contain ${videoReady ? 'block' : 'hidden'}`}
+                className={`h-full w-full object-contain transition-opacity duration-150 ${
+                  videoReady ? 'opacity-100 relative z-[1]' : 'opacity-0 pointer-events-none absolute inset-0'
+                }`}
               />
             ) : null}
             {!videoReady && fallbackDataUrl ? (

@@ -116,6 +116,7 @@ interface LiveRoomContextValue {
     opts: { mode: 'screen' | 'file'; title: string; sendSnapshots?: boolean }
   ) => Promise<boolean>;
   setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
+  pushMediaAudioFrame: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
   pushScreenFrame: (dataUrl: string, label?: string) => void;
   stopScreenShare: () => void;
   hostForceStopScreenShare: (targetUserId?: string, lockRoom?: boolean) => void;
@@ -691,19 +692,45 @@ export const LiveRoomProvider: React.FC<{
         try {
           await el.play();
           sessionRef.current?.attachFallbackMediaOutput(uid, null);
+          sessionRef.current?.setMediaElementPlaying(uid, true);
         } catch {
+          sessionRef.current?.setMediaElementPlaying(uid, false);
+          blocked = true;
           const stream = sessionRef.current?.getRemoteMediaAudioStream(uid) || null;
           if (stream) {
             sessionRef.current?.attachFallbackMediaOutput(uid, stream);
-          } else {
-            blocked = true;
           }
         }
+      } else if (el.srcObject && !el.paused && !el.muted) {
+        sessionRef.current?.setMediaElementPlaying(uid, true);
       }
     }
     setAudioBlocked(blocked);
     setAudioTick((k) => k + 1);
   }, []);
+
+  // Automatically unlock WebAudio + remote <audio> elements on any tap/scroll/key inside an active room
+  useEffect(() => {
+    if (!active) return;
+    const onGestureUnlock = () => {
+      const hasPausedEl =
+        Array.from(audioElsMapRef.current.values()).some((el) => el.srcObject && el.paused) ||
+        Array.from(mediaAudioElsMapRef.current.values()).some((el) => el.srcObject && el.paused);
+      if (audioBlocked || hasPausedEl) {
+        void enableAudioPlayback();
+      } else {
+        void sessionRef.current?.resumePlayback();
+      }
+    };
+    document.addEventListener('pointerdown', onGestureUnlock, { passive: true });
+    document.addEventListener('touchstart', onGestureUnlock, { passive: true });
+    document.addEventListener('keydown', onGestureUnlock, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', onGestureUnlock);
+      document.removeEventListener('touchstart', onGestureUnlock);
+      document.removeEventListener('keydown', onGestureUnlock);
+    };
+  }, [active, audioBlocked, enableAudioPlayback]);
 
   const resyncAudio = useCallback(async () => {
     const res = await sessionRef.current?.resyncAudio();
@@ -731,9 +758,12 @@ export const LiveRoomProvider: React.FC<{
           .play()
           .then(() => {
             sessionRef.current?.attachFallbackMediaOutput(peerId, null);
+            sessionRef.current?.setMediaElementPlaying(peerId, true);
           })
           .catch(() => {
+            sessionRef.current?.setMediaElementPlaying(peerId, false);
             sessionRef.current?.attachFallbackMediaOutput(peerId, stream);
+            setAudioBlocked(true);
           });
       }
     }
@@ -821,6 +851,13 @@ export const LiveRoomProvider: React.FC<{
   const setMediaAudioTrack = useCallback(async (track: MediaStreamTrack | null) => {
     await sessionRef.current?.setMediaAudioTrack(track);
   }, []);
+
+  const pushMediaAudioFrame = useCallback(
+    (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => {
+      sessionRef.current?.pushExternalMediaAudio(ch0, ch1, sampleRate);
+    },
+    []
+  );
 
   const pushScreenFrame = useCallback((dataUrl: string, label?: string) => {
     sessionRef.current?.pushScreenFrame(dataUrl, label);
@@ -1257,6 +1294,7 @@ export const LiveRoomProvider: React.FC<{
               ref={(el) => {
                 if (!el) {
                   mediaAudioElsMapRef.current.delete(uid);
+                  sessionRef.current?.setMediaElementPlaying(uid, false);
                   sessionRef.current?.attachFallbackMediaOutput(uid, null);
                   return;
                 }
@@ -1271,14 +1309,27 @@ export const LiveRoomProvider: React.FC<{
                     .then(() => {
                       setAudioBlocked(false);
                       sessionRef.current?.attachFallbackMediaOutput(uid, null);
+                      sessionRef.current?.setMediaElementPlaying(uid, true);
                     })
                     .catch(() => {
+                      sessionRef.current?.setMediaElementPlaying(uid, false);
                       sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
+                      setAudioBlocked(true);
                     });
+                } else if (el.srcObject && !el.paused && !el.muted) {
+                  sessionRef.current?.setMediaElementPlaying(uid, true);
                 }
               }}
               autoPlay
               playsInline
+              onPlaying={() => {
+                setAudioBlocked(false);
+                sessionRef.current?.attachFallbackMediaOutput(uid, null);
+                sessionRef.current?.setMediaElementPlaying(uid, true);
+              }}
+              onPause={() => {
+                sessionRef.current?.setMediaElementPlaying(uid, false);
+              }}
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
                 el.muted = false;
@@ -1288,9 +1339,12 @@ export const LiveRoomProvider: React.FC<{
                     .then(() => {
                       setAudioBlocked(false);
                       sessionRef.current?.attachFallbackMediaOutput(uid, null);
+                      sessionRef.current?.setMediaElementPlaying(uid, true);
                     })
                     .catch(() => {
+                      sessionRef.current?.setMediaElementPlaying(uid, false);
                       sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
+                      setAudioBlocked(true);
                     });
                 }
               }}
@@ -1349,6 +1403,7 @@ export const LiveRoomProvider: React.FC<{
     startNativeScreenShare,
     startCustomScreenStream,
     setMediaAudioTrack,
+    pushMediaAudioFrame,
     pushScreenFrame,
     stopScreenShare,
     hostForceStopScreenShare,
