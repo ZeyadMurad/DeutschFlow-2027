@@ -21,6 +21,7 @@ import type { RouterRequest } from './routerTypes.js';
 import { signLiveJoinToken } from './liveJoinToken.js';
 import { pushToUser } from './pushRoutes.js';
 import { CONVERSATION_TOPICS, topicsForLevel } from './conversationTopics.js';
+import { hasServerTurnConfigured, resolveLiveIceServers } from './liveIceConfig.js';
 import {
   broadcastRoom,
   closeRoom,
@@ -417,7 +418,30 @@ export function createLiveCommunityRouter(): express.Router {
       enabled: isDatabaseConfigured(),
       topics: true,
       audio: 'webrtc-mesh',
+      hasTurn: hasServerTurnConfigured(),
     });
+  });
+
+  // ----- authenticated ICE / TURN server resolver (never exposes secrets publicly) -----
+  router.get('/api/live/ice-servers', requireUserSession, async (req: RouterRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = req.userSession!;
+    try {
+      const config = await resolveLiveIceServers(session.sub);
+      res.json({
+        iceServers: config.iceServers,
+        hasTurn: config.hasTurn,
+        ttlSeconds: config.ttlSeconds,
+      });
+    } catch {
+      res.json({
+        iceServers: [
+          { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+        ],
+        hasTurn: false,
+        ttlSeconds: 300,
+      });
+    }
   });
 
   // ----- conversation topic library (§7A) -----

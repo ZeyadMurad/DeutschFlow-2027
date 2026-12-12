@@ -50,6 +50,7 @@ import {
   ScreenShareStage,
   useLessonPresenter,
 } from './ScreenShareStage';
+import { AudioDeviceTestPanel } from './AudioDeviceTestPanel';
 import type { UILanguage } from '../../types/media';
 
 const T = {
@@ -539,12 +540,14 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     stopScreenShare: ctx.stopScreenShare,
     setMediaAudioTrack: ctx.setMediaAudioTrack,
     pushMediaAudioFrame: ctx.pushMediaAudioFrame,
+    presentationBudget: ctx.presentationBudget,
+    audioRouteKind: ctx.audioRouteKind,
+    recordDiagnostic: ctx.recordDiagnostic,
   });
 
   const [speakingPulse, setSpeakingPulse] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
-  const rafRef = useRef<number | null>(null);
   const wasSharingRef = useRef(false);
 
   useEffect(() => {
@@ -560,17 +563,18 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   useEffect(() => {
     if (ctx.micState !== 'on') {
       setSpeakingPulse(false);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
       return;
     }
-    const loop = () => {
-      setSpeakingPulse(ctx.localLevel() > 0.08);
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
+    let lastPulse = false;
+    const id = window.setInterval(() => {
+      const next = ctx.localLevel() > 0.08;
+      if (next !== lastPulse) {
+        lastPulse = next;
+        setSpeakingPulse(next);
+      }
+    }, 120);
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      window.clearInterval(id);
     };
   }, [ctx.micState, ctx.localLevel]);
 
@@ -2314,11 +2318,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== HD AUDIO CLARITY & RESYNC MODAL ======== */}
+      {/* ======== HD AUDIO CLARITY, DEVICE ROUTING & RESYNC MODAL ======== */}
       {audioSheetOpen ? (
         <div className="fixed inset-0 z-[93] flex items-end justify-center bg-black/60 sm:items-center" onClick={() => setAudioSheetOpen(false)}>
           <div
-            className="w-full max-w-sm rounded-t-[28px] sm:rounded-[28px] bg-[#071C2B] text-white p-5 pb-7 shadow-2xl border border-[#3EF2DF]/25 space-y-3"
+            className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] bg-[#071C2B] text-white p-5 pb-7 shadow-2xl border border-[#3EF2DF]/25 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -2333,6 +2337,19 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               </button>
             </div>
             <p className="text-xs leading-relaxed text-white/75">{t.audioResyncSub}</p>
+            <AudioDeviceTestPanel
+              lang={lang}
+              devices={ctx.audioDevices}
+              selectedInputId={ctx.selectedInputId}
+              selectedOutputId={ctx.selectedOutputId}
+              routeKind={ctx.audioRouteKind}
+              onRefreshDevices={ctx.refreshAudioDevices}
+              onSelectInput={ctx.setInputDevice}
+              onSelectOutput={ctx.setOutputDevice}
+              networkStats={ctx.networkStats}
+              canViewDiagnostics={canMod}
+              getDiagnosticReport={ctx.getDiagnosticReport}
+            />
             <button
               type="button"
               disabled={audioResyncBusy}

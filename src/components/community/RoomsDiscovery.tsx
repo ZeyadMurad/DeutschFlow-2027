@@ -20,9 +20,11 @@ import {
   RefreshCw,
   Search,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import { useLiveRoom } from '../../services/liveRoomContext';
+import { AudioDeviceTestPanel } from './AudioDeviceTestPanel';
 import {
   createLiveRoom,
   fetchLiveRooms,
@@ -95,6 +97,8 @@ const T = {
     rejoin: 'إعادة الانضمام',
     ownerLiveBannerTitle: 'غرفتك ما زالت مفتوحة مباشر الآن — يمكنك إعادة الانضمام',
     ownerLiveRejoinBtn: 'إعادة الانضمام للغرفة',
+    audioTestBtn: 'اختبار الصوت',
+    audioTestTitle: 'اختبار الميكروفون والسماعة قبل الانضمام',
   },
   en: {
     title: 'Live Community',
@@ -152,6 +156,8 @@ const T = {
     rejoin: 'Rejoin',
     ownerLiveBannerTitle: 'Your room is still live — you can rejoin anytime',
     ownerLiveRejoinBtn: 'Rejoin Room',
+    audioTestBtn: 'Audio Test',
+    audioTestTitle: 'Pre-Join Mic & Speaker Test',
   },
   de: {
     title: 'Live Community',
@@ -209,6 +215,8 @@ const T = {
     rejoin: 'Erneut beitreten',
     ownerLiveBannerTitle: 'Dein Raum ist noch live — du kannst jederzeit wieder beitreten',
     ownerLiveRejoinBtn: 'Raum wieder betreten',
+    audioTestBtn: 'Audiotest',
+    audioTestTitle: 'Mikrofon- & Lautsprechertest vor dem Beitritt',
   },
 } as const;
 
@@ -293,6 +301,7 @@ export const RoomsDiscovery: React.FC<{
   const [searchQ, setSearchQ] = useState('');
   const [creating, setCreating] = useState(initialCreateOpen);
   const [created, setCreated] = useState<LiveRoom | null>(null);
+  const [audioTestOpen, setAudioTestOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -330,6 +339,15 @@ export const RoomsDiscovery: React.FC<{
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAudioTestOpen(true)}
+              className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-[#3EF2DF] hover:bg-white/20"
+              aria-label={t.audioTestBtn}
+              title={t.audioTestTitle}
+            >
+              <Volume2 className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => setSearchOpen((v) => !v)}
@@ -626,6 +644,41 @@ export const RoomsDiscovery: React.FC<{
           </div>
         )}
       </div>
+
+      {/* Pre-Join Mic & Speaker Self-Test Modal */}
+      {audioTestOpen ? (
+        <div
+          className="fixed inset-0 z-[95] flex items-end justify-center bg-black/65 sm:items-center"
+          onClick={() => setAudioTestOpen(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] bg-[#071C2B] text-white p-5 pb-7 shadow-2xl border border-[#3EF2DF]/25 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[#064E42] text-[#3EF2DF]">
+                  <Volume2 className="h-5 w-5" />
+                </span>
+                <h3 className="text-sm font-extrabold text-white">{t.audioTestTitle}</h3>
+              </div>
+              <button type="button" onClick={() => setAudioTestOpen(false)} className="text-white/70">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <AudioDeviceTestPanel
+              lang={lang}
+              devices={ctx.audioDevices}
+              selectedInputId={ctx.selectedInputId}
+              selectedOutputId={ctx.selectedOutputId}
+              routeKind={ctx.audioRouteKind}
+              onRefreshDevices={ctx.refreshAudioDevices}
+              onSelectInput={ctx.setInputDevice}
+              onSelectOutput={ctx.setOutputDevice}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 };

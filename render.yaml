@@ -55,4 +55,21 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         value: "mailto:zeadmorud2030@gmail.com"
+      # Live Community WebRTC TURN relay (server-side only; protects symmetric NAT/restrictive Wi-Fi)
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_SHARED_SECRET
+        sync: false
+      - key: TURN_USER
+        sync: false
+      - key: TURN_PASS
+        sync: false
+      - key: CLOUDFLARE_TURN_TOKEN_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false
+      - key: METERED_DOMAIN
+        sync: false
+      - key: METERED_SECRET_KEY
+        sync: false
 

@@ -27,6 +27,7 @@ interface Client {
   joinedAt: number;
   rtcConnectedPeers: Set<string>;
   rtcMediaConnectedPeers: Set<string>;
+  rtcVideoConnectedPeers: Set<string>;
   audioTimes: number[];
   mediaAudioTimes: number[];
   screenFrameTimes: number[];
@@ -44,7 +45,7 @@ export interface RoomScreenShareState {
   mode: 'screen' | 'file';
   title: string;
   startedAt: number;
-  mediaMeta?: { streamId: string; trackId: string } | null;
+  mediaMeta?: { streamId: string; trackId: string; mid?: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
@@ -73,7 +74,7 @@ const roomScreenShares = new Map<string, RoomScreenShareState>();
 const roomScreenRequests = new Map<string, Map<string, ScreenShareRequestItem>>();
 const roomScreenLocked = new Map<string, boolean>();
 const MAX_CHAT_HISTORY = 60;
-const P2P_RELAY_GRACE_MS = 1600;
+const P2P_RELAY_GRACE_MS = 2600;
 
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;
@@ -538,6 +539,7 @@ export function attachLiveSignaling(server: http.Server): void {
               joinedAt: 0,
               rtcConnectedPeers: new Set(),
               rtcMediaConnectedPeers: new Set(),
+              rtcVideoConnectedPeers: new Set(),
               audioTimes: [],
               mediaAudioTimes: [],
               screenFrameTimes: [],
@@ -614,6 +616,7 @@ export function attachLiveSignaling(server: http.Server): void {
               joinedAt: Date.now(),
               rtcConnectedPeers: new Set(),
               rtcMediaConnectedPeers: new Set(),
+              rtcVideoConnectedPeers: new Set(),
               audioTimes: [],
               mediaAudioTimes: [],
               screenFrameTimes: [],
@@ -715,8 +718,10 @@ export function attachLiveSignaling(server: http.Server): void {
         case 'rtc_peers': {
           const ids = Array.isArray(msg.connectedIds) ? msg.connectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
           const mIds = Array.isArray(msg.mediaConnectedIds) ? msg.mediaConnectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
+          const vIds = Array.isArray(msg.videoConnectedIds) ? msg.videoConnectedIds.map((v) => String(v || '')).filter(Boolean).slice(0, 60) : [];
           client.rtcConnectedPeers = new Set(ids);
           client.rtcMediaConnectedPeers = new Set(mIds);
+          client.rtcVideoConnectedPeers = new Set(vIds);
           recomputeRelayDemand(client.roomId);
           break;
         }
@@ -790,7 +795,8 @@ export function attachLiveSignaling(server: http.Server): void {
           if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
           const streamId = safeText(msg.streamId, 120);
           const trackId = safeText(msg.trackId, 120);
-          curShare.mediaMeta = streamId || trackId ? { streamId, trackId } : null;
+          const mid = safeText(msg.mid, 40);
+          curShare.mediaMeta = streamId || trackId || mid ? { streamId, trackId, ...(mid ? { mid } : {}) } : null;
           broadcastRoom(
             client.roomId,
             {
@@ -798,6 +804,7 @@ export function attachLiveSignaling(server: http.Server): void {
               sharerUserId: client.userId,
               streamId,
               trackId,
+              ...(mid ? { mid } : {}),
             },
             client.userId
           );
@@ -996,6 +1003,8 @@ export function attachLiveSignaling(server: http.Server): void {
           if (!bucket) break;
           for (const [peerId, peer] of bucket) {
             if (peerId === client.userId) continue;
+            // If peer already receives live WebRTC video from sharer, avoid redundant WS snapshot traffic
+            if (peer.rtcVideoConnectedPeers.has(client.userId)) continue;
             if (peer.ws.readyState === WebSocket.OPEN) {
               try {
                 peer.ws.send(payload);

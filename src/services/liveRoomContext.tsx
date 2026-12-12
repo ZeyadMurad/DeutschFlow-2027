@@ -23,6 +23,22 @@ import {
   type SpeakingQueueItem,
 } from './liveAudioClient';
 import {
+  enumerateAudioDevices,
+  isOutputSelectionSupported,
+  type AudioDevicesSnapshot,
+} from './audioDeviceManager';
+import {
+  budgetForTier,
+  emptyNetworkStats,
+  type AudioDiagnosticCategory,
+  type AudioDiagnosticEventType,
+  type AudioDiagnosticReport,
+  type AudioDiagnosticSeverity,
+  type AudioRouteKind,
+  type NetworkStatsSnapshot,
+  type PresentationBudget,
+} from './audioDiagnostics';
+import {
   addRoomVocab,
   cancelSpeakingRequest,
   changeParticipantRole,
@@ -158,6 +174,23 @@ interface LiveRoomContextValue {
   saveVocabToDictionary: (item: SharedVocabItem) => Promise<'added' | 'merged' | 'error'>;
   saveAllVocabToDictionary: () => Promise<{ added: number; merged: number }>;
   localLevel: () => number;
+  // Audio routing, Bluetooth/headphone, adaptive budget & diagnostics
+  audioDevices: AudioDevicesSnapshot;
+  selectedInputId: string;
+  selectedOutputId: string;
+  audioRouteKind: AudioRouteKind;
+  networkStats: NetworkStatsSnapshot;
+  presentationBudget: PresentationBudget;
+  refreshAudioDevices: () => Promise<AudioDevicesSnapshot>;
+  setInputDevice: (deviceId: string) => Promise<{ ok: boolean; reason?: string }>;
+  setOutputDevice: (deviceId: string) => Promise<void>;
+  getDiagnosticReport: () => AudioDiagnosticReport | null;
+  recordDiagnostic: (
+    type: AudioDiagnosticEventType,
+    category: AudioDiagnosticCategory,
+    severity: AudioDiagnosticSeverity,
+    detail: string
+  ) => void;
 }
 
 const Ctx = createContext<LiveRoomContextValue | null>(null);
@@ -209,6 +242,119 @@ function normalizePhrase(raw: string): string {
     .trim();
 }
 
+const RemoteVoiceAudioEl: React.FC<{
+  peerId: string;
+  stream: MediaStream;
+  outputDeviceId: string;
+  registerEl: (peerId: string, el: HTMLAudioElement | null) => void;
+  onBlocked: (blocked: boolean) => void;
+  onPlaybackStart: (peerId: string) => void;
+}> = React.memo(({ peerId, stream, outputDeviceId, registerEl, onBlocked, onPlaybackStart }) => {
+  const elRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const el = elRef.current;
+    if (!el) return;
+    registerEl(peerId, el);
+    el.muted = false;
+    el.volume = 1;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (el.paused) {
+      el.play()
+        .then(() => {
+          onBlocked(false);
+          onPlaybackStart(peerId);
+        })
+        .catch(() => onBlocked(true));
+    }
+    return () => {
+      registerEl(peerId, null);
+    };
+  }, [peerId, stream, registerEl, onBlocked, onPlaybackStart]);
+
+  useEffect(() => {
+    const el = elRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (!el || !isOutputSelectionSupported() || typeof el.setSinkId !== 'function') return;
+    el.setSinkId(outputDeviceId || '').catch(() => undefined);
+  }, [outputDeviceId]);
+
+  return (
+    <audio
+      ref={elRef}
+      autoPlay
+      playsInline
+      onPlaying={() => {
+        onBlocked(false);
+        onPlaybackStart(peerId);
+      }}
+      aria-hidden="true"
+      style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+    />
+  );
+});
+
+const RemoteMediaAudioEl: React.FC<{
+  peerId: string;
+  stream: MediaStream;
+  outputDeviceId: string;
+  registerEl: (peerId: string, el: HTMLAudioElement | null) => void;
+  onBlocked: (blocked: boolean) => void;
+  onPlayingState: (peerId: string, stream: MediaStream, playing: boolean) => void;
+}> = React.memo(({ peerId, stream, outputDeviceId, registerEl, onBlocked, onPlayingState }) => {
+  const elRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    const el = elRef.current;
+    if (!el) return;
+    registerEl(peerId, el);
+    el.muted = false;
+    el.volume = 1;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    if (el.paused) {
+      el.play()
+        .then(() => {
+          onBlocked(false);
+          onPlayingState(peerId, stream, true);
+        })
+        .catch(() => {
+          onBlocked(true);
+          onPlayingState(peerId, stream, false);
+        });
+    } else if (!el.muted) {
+      onPlayingState(peerId, stream, true);
+    }
+    return () => {
+      registerEl(peerId, null);
+      onPlayingState(peerId, stream, false);
+    };
+  }, [peerId, stream, registerEl, onBlocked, onPlayingState]);
+
+  useEffect(() => {
+    const el = elRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (!el || !isOutputSelectionSupported() || typeof el.setSinkId !== 'function') return;
+    el.setSinkId(outputDeviceId || '').catch(() => undefined);
+  }, [outputDeviceId]);
+
+  return (
+    <audio
+      ref={elRef}
+      autoPlay
+      playsInline
+      onPlaying={() => {
+        onBlocked(false);
+        onPlayingState(peerId, stream, true);
+      }}
+      onPause={() => onPlayingState(peerId, stream, false)}
+      aria-hidden="true"
+      style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+    />
+  );
+});
+
 export const LiveRoomProvider: React.FC<{
   lang: UILanguage;
   children: React.ReactNode;
@@ -242,7 +388,22 @@ export const LiveRoomProvider: React.FC<{
   const [stageInviteSentToast, setStageInviteSentToast] = useState('');
   const [stageInviteResultToast, setStageInviteResultToast] = useState<{ name: string; decision: 'accepted' | 'declined' } | null>(null);
   const [roomViewOpen, setRoomViewOpen] = useState(false);
-  const [audioTick, setAudioTick] = useState(0);
+
+  // Audio device routing, adaptive network QoS & stable per-peer audio streams
+  const [audioDevices, setAudioDevices] = useState<AudioDevicesSnapshot>(() => ({
+    inputs: [],
+    outputs: [],
+    outputSelectionSupported: isOutputSelectionSupported(),
+    detectedRoute: 'speaker',
+  }));
+  const [selectedInputId, setSelectedInputId] = useState('');
+  const [selectedOutputId, setSelectedOutputId] = useState('');
+  const [audioRouteKind, setAudioRouteKind] = useState<AudioRouteKind>('speaker');
+  const [networkStats, setNetworkStats] = useState<NetworkStatsSnapshot>(emptyNetworkStats);
+  const [presentationBudget, setPresentationBudget] = useState<PresentationBudget>(() =>
+    budgetForTier('good', false)
+  );
+  const [remoteVoiceStreams, setRemoteVoiceStreams] = useState<Record<string, MediaStream>>({});
 
   // Screen share state (Zoom-style presentation + host controls)
   const [activeScreenShare, setActiveScreenShare] = useState<ActiveScreenShare | null>(null);
@@ -294,6 +455,7 @@ export const LiveRoomProvider: React.FC<{
   const resetScreenState = useCallback(() => {
     updateActiveScreenShare(null);
     setLocalScreenStream(null);
+    setRemoteVoiceStreams({});
     setRemoteScreenStreams({});
     setRemoteMediaAudioStreams({});
     setScreenFrame(null);
@@ -365,6 +527,7 @@ export const LiveRoomProvider: React.FC<{
   useEffect(() => {
     const onOnline = () => {
       if (!activeRef.current || !sessionRef.current) return;
+      void sessionRef.current.handleNetworkRecovery();
       if (sessionRef.current.connectionState !== 'connected') {
         rejoinAttemptsRef.current = 0;
         if (rejoinTimerRef.current) {
@@ -374,9 +537,16 @@ export const LiveRoomProvider: React.FC<{
         scheduleRejoin();
       }
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && activeRef.current && sessionRef.current) {
+        void sessionRef.current.handleNetworkRecovery();
+      }
+    };
     window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [scheduleRejoin]);
 
@@ -438,7 +608,10 @@ export const LiveRoomProvider: React.FC<{
             });
           }, 350);
         }
-        setAudioTick((k) => k + 1);
+        void enumerateAudioDevices().then((snap) => {
+          setAudioDevices(snap);
+          setAudioRouteKind(snap.detectedRoute);
+        });
       },
       onPresence: (ps) => {
         participantsRef.current = ps;
@@ -450,7 +623,6 @@ export const LiveRoomProvider: React.FC<{
           }
           return next;
         });
-        setAudioTick((k) => k + 1);
       },
       onChat: (m) => {
         setChat((prev) => [...prev.slice(-199), m]);
@@ -556,8 +728,11 @@ export const LiveRoomProvider: React.FC<{
       },
       onHandRaised: () => undefined,
       onError: (m) => setMicError(m),
-      onPeerAudio: () => {
-        setAudioTick((k) => k + 1);
+      onPeerAudio: (userId, stream) => {
+        setRemoteVoiceStreams((prev) => {
+          if (prev[userId] === stream) return prev;
+          return { ...prev, [userId]: stream };
+        });
       },
       onPeerMediaAudio: (userId, stream) => {
         setRemoteMediaAudioStreams((prev) => {
@@ -566,7 +741,17 @@ export const LiveRoomProvider: React.FC<{
           else delete next[userId];
           return next;
         });
-        setAudioTick((k) => k + 1);
+      },
+      onDevicesChanged: (snap) => {
+        setAudioDevices(snap);
+        setAudioRouteKind(snap.detectedRoute);
+      },
+      onRouteChanged: (route) => {
+        setAudioRouteKind(route);
+      },
+      onNetworkStats: (stats, budget) => {
+        setNetworkStats(stats);
+        setPresentationBudget(budget);
       },
       onPeerScreenStream: (userId, stream) => {
         setRemoteScreenStreams((prev) => {
@@ -638,7 +823,14 @@ export const LiveRoomProvider: React.FC<{
         setPeerFailToast(true);
         window.setTimeout(() => setPeerFailToast(false), 8000);
       },
-      onPeerGone: () => setAudioTick((k) => k + 1),
+      onPeerGone: (userId) => {
+        setRemoteVoiceStreams((prev) => {
+          if (!(userId in prev)) return prev;
+          const next = { ...prev };
+          delete next[userId];
+          return next;
+        });
+      },
       onConnectionState: (s) => {
         setConnState(s);
         if (s === 'reconnecting') scheduleRejoin();
@@ -706,7 +898,6 @@ export const LiveRoomProvider: React.FC<{
       }
     }
     setAudioBlocked(blocked);
-    setAudioTick((k) => k + 1);
   }, []);
 
   // Automatically unlock WebAudio + remote <audio> elements on any tap/scroll/key inside an active room
@@ -767,7 +958,6 @@ export const LiveRoomProvider: React.FC<{
           });
       }
     }
-    setAudioTick((k) => k + 1);
   }, []);
 
   const requestScreenShare = useCallback(() => {
@@ -1240,121 +1430,119 @@ export const LiveRoomProvider: React.FC<{
 
   const clearLastInvitation = useCallback(() => setLastInvitation(null), []);
 
+  const refreshAudioDevices = useCallback(async (): Promise<AudioDevicesSnapshot> => {
+    const snap = sessionRef.current
+      ? await sessionRef.current.listDevices()
+      : await enumerateAudioDevices();
+    setAudioDevices(snap);
+    setAudioRouteKind(snap.detectedRoute);
+    return snap;
+  }, []);
+
+  const setInputDevice = useCallback(async (deviceId: string): Promise<{ ok: boolean; reason?: string }> => {
+    setSelectedInputId(deviceId || '');
+    if (!sessionRef.current) return { ok: true };
+    return await sessionRef.current.setInputDevice(deviceId);
+  }, []);
+
+  const setOutputDevice = useCallback(async (deviceId: string): Promise<void> => {
+    setSelectedOutputId(deviceId || '');
+    sessionRef.current?.setOutputDevice(deviceId);
+  }, []);
+
+  const getDiagnosticReport = useCallback((): AudioDiagnosticReport | null => {
+    return sessionRef.current?.getDiagnosticReport() || null;
+  }, []);
+
+  const recordDiagnostic = useCallback(
+    (
+      type: AudioDiagnosticEventType,
+      category: AudioDiagnosticCategory,
+      severity: AudioDiagnosticSeverity,
+      detail: string
+    ) => {
+      sessionRef.current?.recordDiagnostic(type, category, severity, detail);
+    },
+    []
+  );
+
+  const registerVoiceEl = useCallback((peerId: string, el: HTMLAudioElement | null) => {
+    if (el) audioElsMapRef.current.set(peerId, el);
+    else audioElsMapRef.current.delete(peerId);
+  }, []);
+
+  const registerMediaEl = useCallback((peerId: string, el: HTMLAudioElement | null) => {
+    if (el) mediaAudioElsMapRef.current.set(peerId, el);
+    else mediaAudioElsMapRef.current.delete(peerId);
+  }, []);
+
+  const handleVoicePlaybackStart = useCallback((peerId: string) => {
+    sessionRef.current?.recordDiagnostic(
+      'remote_playback_started',
+      'playback',
+      'info',
+      `Remote speaker playback started (${peerId.slice(0, 8)})`
+    );
+  }, []);
+
+  const handleMediaPlayingState = useCallback(
+    (peerId: string, stream: MediaStream, playing: boolean) => {
+      if (playing) {
+        sessionRef.current?.attachFallbackMediaOutput(peerId, null);
+        sessionRef.current?.setMediaElementPlaying(peerId, true);
+      } else {
+        sessionRef.current?.setMediaElementPlaying(peerId, false);
+        sessionRef.current?.attachFallbackMediaOutput(peerId, stream);
+      }
+    },
+    []
+  );
+
   // Remote voices keep playing while browsing elsewhere in DeutschFlow.
-  // Avoid display:none (`hidden`) so mobile Safari/Chrome WebRTC audio tracks start cleanly.
+  // Each peer uses an isolated memoized <audio> component so presence ticks NEVER reset srcObject or playback.
   const audioEls = useMemo(() => {
     if (!active) return null;
-    void audioTick;
     return (
       <>
-        {participants
-          .filter((p) => p.userId && p.userId !== myUserId)
-          .map((p) => (
-            <audio
-              key={p.userId}
-              ref={(el) => {
-                if (!el) {
-                  audioElsMapRef.current.delete(p.userId);
-                  return;
-                }
-                audioElsMapRef.current.set(p.userId, el);
-                el.muted = false;
-                el.volume = 1;
-                const stream = sessionRef.current?.getRemoteStream(p.userId);
-                if (stream && el.srcObject !== stream) {
-                  el.srcObject = stream;
-                }
-                if (el.srcObject && el.paused) {
-                  el.play()
-                    .then(() => setAudioBlocked(false))
-                    .catch(() => setAudioBlocked(true));
-                }
-              }}
-              autoPlay
-              playsInline
-              onLoadedMetadata={(e) => {
-                const el = e.currentTarget;
-                el.muted = false;
-                el.volume = 1;
-                if (el.paused) {
-                  el.play()
-                    .then(() => setAudioBlocked(false))
-                    .catch(() => setAudioBlocked(true));
-                }
-              }}
-              aria-hidden="true"
-              style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+        {Object.entries(remoteVoiceStreams)
+          .filter(([uid]) => uid && uid !== myUserId)
+          .map(([uid, stream]) => (
+            <RemoteVoiceAudioEl
+              key={`voice-${uid}-${stream.id}`}
+              peerId={uid}
+              stream={stream}
+              outputDeviceId={selectedOutputId}
+              registerEl={registerVoiceEl}
+              onBlocked={setAudioBlocked}
+              onPlaybackStart={handleVoicePlaybackStart}
             />
           ))}
         {Object.entries(remoteMediaAudioStreams)
           .filter(([uid]) => uid !== myUserId)
           .map(([uid, mStream]) => (
-            <audio
+            <RemoteMediaAudioEl
               key={`media-${uid}-${mStream.id}`}
-              ref={(el) => {
-                if (!el) {
-                  mediaAudioElsMapRef.current.delete(uid);
-                  sessionRef.current?.setMediaElementPlaying(uid, false);
-                  sessionRef.current?.attachFallbackMediaOutput(uid, null);
-                  return;
-                }
-                mediaAudioElsMapRef.current.set(uid, el);
-                el.muted = false;
-                el.volume = 1;
-                if (el.srcObject !== mStream) {
-                  el.srcObject = mStream;
-                }
-                if (el.srcObject && el.paused) {
-                  el.play()
-                    .then(() => {
-                      setAudioBlocked(false);
-                      sessionRef.current?.attachFallbackMediaOutput(uid, null);
-                      sessionRef.current?.setMediaElementPlaying(uid, true);
-                    })
-                    .catch(() => {
-                      sessionRef.current?.setMediaElementPlaying(uid, false);
-                      sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
-                      setAudioBlocked(true);
-                    });
-                } else if (el.srcObject && !el.paused && !el.muted) {
-                  sessionRef.current?.setMediaElementPlaying(uid, true);
-                }
-              }}
-              autoPlay
-              playsInline
-              onPlaying={() => {
-                setAudioBlocked(false);
-                sessionRef.current?.attachFallbackMediaOutput(uid, null);
-                sessionRef.current?.setMediaElementPlaying(uid, true);
-              }}
-              onPause={() => {
-                sessionRef.current?.setMediaElementPlaying(uid, false);
-              }}
-              onLoadedMetadata={(e) => {
-                const el = e.currentTarget;
-                el.muted = false;
-                el.volume = 1;
-                if (el.paused) {
-                  el.play()
-                    .then(() => {
-                      setAudioBlocked(false);
-                      sessionRef.current?.attachFallbackMediaOutput(uid, null);
-                      sessionRef.current?.setMediaElementPlaying(uid, true);
-                    })
-                    .catch(() => {
-                      sessionRef.current?.setMediaElementPlaying(uid, false);
-                      sessionRef.current?.attachFallbackMediaOutput(uid, mStream);
-                      setAudioBlocked(true);
-                    });
-                }
-              }}
-              aria-hidden="true"
-              style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+              peerId={uid}
+              stream={mStream}
+              outputDeviceId={selectedOutputId}
+              registerEl={registerMediaEl}
+              onBlocked={setAudioBlocked}
+              onPlayingState={handleMediaPlayingState}
             />
           ))}
       </>
     );
-  }, [active, audioTick, participants, myUserId, remoteMediaAudioStreams]);
+  }, [
+    active,
+    remoteVoiceStreams,
+    remoteMediaAudioStreams,
+    myUserId,
+    selectedOutputId,
+    registerVoiceEl,
+    registerMediaEl,
+    handleVoicePlaybackStart,
+    handleMediaPlayingState,
+  ]);
 
   const canModerate = myRole === 'host' || myIsModerator;
   const remoteScreenStream =
@@ -1362,82 +1550,181 @@ export const LiveRoomProvider: React.FC<{
       ? remoteScreenStreams[activeScreenShare.sharerUserId] || null
       : null;
 
-  const value: LiveRoomContextValue = {
-    active,
-    entering,
-    connState,
-    closed,
-    myUserId,
-    myRole,
-    myIsModerator,
-    canModerate,
-    participants,
-    queue,
-    chat,
-    unreadChatCount,
-    clearUnreadChat,
-    micState,
-    micError,
-    micMutedPeers,
-    requestState: myRole === 'listener' ? (queue.some((q) => q.userId === myUserId) ? 'pending' : 'idle') : 'stage',
-    stageWelcome,
-    declineToast,
-    peerFailToast,
-    muteReqToast,
-    audioBlocked,
-    enableAudioPlayback,
-    resyncAudio,
-    activeScreenShare,
-    localScreenStream,
-    remoteScreenStream,
-    screenFrame,
-    screenShareApproved,
-    screenRequestState,
-    screenShareLocked,
-    screenRequests,
-    screenPermissionToast,
-    clearScreenPermissionToast,
-    requestScreenShare,
-    cancelScreenShareRequest,
-    decideScreenShare,
-    startNativeScreenShare,
-    startCustomScreenStream,
-    setMediaAudioTrack,
-    pushMediaAudioFrame,
-    pushScreenFrame,
-    stopScreenShare,
-    hostForceStopScreenShare,
-    vocab,
-    dictSaved,
-    lastInvitation,
-    incomingStageInvite,
-    stageInviteSentToast,
-    stageInviteResultToast,
-    roomViewOpen,
-    joinRoom,
-    setRoomViewOpen,
-    leaveRoom,
-    dismissClosed,
-    clearLastInvitation,
-    toggleMic,
-    requestToSpeak,
-    cancelRequest,
-    respondStageInvite,
-    stepDownToListener,
-    sendChat,
-    hostPromote,
-    hostDemote,
-    hostToggleModerator,
-    hostRemove,
-    hostMute,
-    hostEnd,
-    updateRoomSettings,
-    decideRequest,
-    addVocab,
-    saveVocabToDictionary,
-    saveAllVocabToDictionary,
-    localLevel,
-  };
+  const value: LiveRoomContextValue = useMemo(
+    () => ({
+      active,
+      entering,
+      connState,
+      closed,
+      myUserId,
+      myRole,
+      myIsModerator,
+      canModerate,
+      participants,
+      queue,
+      chat,
+      unreadChatCount,
+      clearUnreadChat,
+      micState,
+      micError,
+      micMutedPeers,
+      requestState:
+        myRole === 'listener' ? (queue.some((q) => q.userId === myUserId) ? 'pending' : 'idle') : 'stage',
+      stageWelcome,
+      declineToast,
+      peerFailToast,
+      muteReqToast,
+      audioBlocked,
+      enableAudioPlayback,
+      resyncAudio,
+      activeScreenShare,
+      localScreenStream,
+      remoteScreenStream,
+      screenFrame,
+      screenShareApproved,
+      screenRequestState,
+      screenShareLocked,
+      screenRequests,
+      screenPermissionToast,
+      clearScreenPermissionToast,
+      requestScreenShare,
+      cancelScreenShareRequest,
+      decideScreenShare,
+      startNativeScreenShare,
+      startCustomScreenStream,
+      setMediaAudioTrack,
+      pushMediaAudioFrame,
+      pushScreenFrame,
+      stopScreenShare,
+      hostForceStopScreenShare,
+      vocab,
+      dictSaved,
+      lastInvitation,
+      incomingStageInvite,
+      stageInviteSentToast,
+      stageInviteResultToast,
+      roomViewOpen,
+      joinRoom,
+      setRoomViewOpen,
+      leaveRoom,
+      dismissClosed,
+      clearLastInvitation,
+      toggleMic,
+      requestToSpeak,
+      cancelRequest,
+      respondStageInvite,
+      stepDownToListener,
+      sendChat,
+      hostPromote,
+      hostDemote,
+      hostToggleModerator,
+      hostRemove,
+      hostMute,
+      hostEnd,
+      updateRoomSettings,
+      decideRequest,
+      addVocab,
+      saveVocabToDictionary,
+      saveAllVocabToDictionary,
+      localLevel,
+      audioDevices,
+      selectedInputId,
+      selectedOutputId,
+      audioRouteKind,
+      networkStats,
+      presentationBudget,
+      refreshAudioDevices,
+      setInputDevice,
+      setOutputDevice,
+      getDiagnosticReport,
+      recordDiagnostic,
+    }),
+    [
+      active,
+      entering,
+      connState,
+      closed,
+      myUserId,
+      myRole,
+      myIsModerator,
+      canModerate,
+      participants,
+      queue,
+      chat,
+      unreadChatCount,
+      clearUnreadChat,
+      micState,
+      micError,
+      micMutedPeers,
+      stageWelcome,
+      declineToast,
+      peerFailToast,
+      muteReqToast,
+      audioBlocked,
+      enableAudioPlayback,
+      resyncAudio,
+      activeScreenShare,
+      localScreenStream,
+      remoteScreenStream,
+      screenFrame,
+      screenShareApproved,
+      screenRequestState,
+      screenShareLocked,
+      screenRequests,
+      screenPermissionToast,
+      clearScreenPermissionToast,
+      requestScreenShare,
+      cancelScreenShareRequest,
+      decideScreenShare,
+      startNativeScreenShare,
+      startCustomScreenStream,
+      setMediaAudioTrack,
+      pushMediaAudioFrame,
+      pushScreenFrame,
+      stopScreenShare,
+      hostForceStopScreenShare,
+      vocab,
+      dictSaved,
+      lastInvitation,
+      incomingStageInvite,
+      stageInviteSentToast,
+      stageInviteResultToast,
+      roomViewOpen,
+      joinRoom,
+      leaveRoom,
+      dismissClosed,
+      clearLastInvitation,
+      toggleMic,
+      requestToSpeak,
+      cancelRequest,
+      respondStageInvite,
+      stepDownToListener,
+      sendChat,
+      hostPromote,
+      hostDemote,
+      hostToggleModerator,
+      hostRemove,
+      hostMute,
+      hostEnd,
+      updateRoomSettings,
+      decideRequest,
+      addVocab,
+      saveVocabToDictionary,
+      saveAllVocabToDictionary,
+      localLevel,
+      audioDevices,
+      selectedInputId,
+      selectedOutputId,
+      audioRouteKind,
+      networkStats,
+      presentationBudget,
+      refreshAudioDevices,
+      setInputDevice,
+      setOutputDevice,
+      getDiagnosticReport,
+      recordDiagnostic,
+    ]
+  );
 
   return (
     <Ctx.Provider value={value}>

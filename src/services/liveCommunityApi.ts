@@ -482,3 +482,12 @@ export function topicTitleFor(topic: LiveTopic | undefined, lang: UILanguage): s
   if (!topic) return '';
   return topic.title[lang] || topic.title.ar || topic.title.en;
 }
+
+export async function fetchLiveIceServers(): Promise<{
+  iceServers: RTCIceServer[];
+  hasTurn: boolean;
+  ttlSeconds: number;
+}> {
+  return jsonFetch('/api/live/ice-servers');
+}
+

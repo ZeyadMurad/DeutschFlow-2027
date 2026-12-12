@@ -59,6 +59,14 @@ import {
 import type { ActiveScreenShare } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
 import type { UILanguage } from '../../types/media';
+import { createPcmWorkletCapture, type PcmCaptureHandle } from '../../services/audioWorkletCapture';
+import type {
+  AudioDiagnosticCategory,
+  AudioDiagnosticEventType,
+  AudioDiagnosticSeverity,
+  AudioRouteKind,
+  PresentationBudget,
+} from '../../services/audioDiagnostics';
 import {
   parsePptxFile,
   renderPptxSlideToCanvas,
@@ -704,10 +712,33 @@ export function useLessonPresenter(opts: {
   pushMediaAudioFrame?: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
   pushScreenFrame: (dataUrl: string, label?: string) => void;
   stopScreenShare: () => void;
+  presentationBudget?: PresentationBudget;
+  audioRouteKind?: AudioRouteKind;
+  recordDiagnostic?: (
+    type: AudioDiagnosticEventType,
+    category: AudioDiagnosticCategory,
+    severity: AudioDiagnosticSeverity,
+    detail: string
+  ) => void;
 }) {
-  const { startCustomScreenStream, setMediaAudioTrack, pushMediaAudioFrame, pushScreenFrame, stopScreenShare } = opts;
+  const {
+    startCustomScreenStream,
+    setMediaAudioTrack,
+    pushMediaAudioFrame,
+    pushScreenFrame,
+    stopScreenShare,
+    presentationBudget,
+    audioRouteKind,
+    recordDiagnostic,
+  } = opts;
   const pushMediaAudioFrameRef = useRef(pushMediaAudioFrame);
   pushMediaAudioFrameRef.current = pushMediaAudioFrame;
+  const presentationBudgetRef = useRef(presentationBudget);
+  presentationBudgetRef.current = presentationBudget;
+  const audioRouteKindRef = useRef<AudioRouteKind>(audioRouteKind || 'speaker');
+  audioRouteKindRef.current = audioRouteKind || 'speaker';
+  const recordDiagnosticRef = useRef(recordDiagnostic);
+  recordDiagnosticRef.current = recordDiagnostic;
 
   const [source, setSource] = useState<PresentationSource | null>(null);
   const [page, setPage] = useState(1);
@@ -771,13 +802,13 @@ export function useLessonPresenter(opts: {
   const hiddenMediaHostRef = useRef<HTMLDivElement | null>(null);
   const mediaAudioCtxRef = useRef<AudioContext | null>(null);
   const mediaMonitorGainRef = useRef<GainNode | null>(null);
-  const mediaCaptureProcRef = useRef<ScriptProcessorNode | null>(null);
-  const mediaCaptureSilenceRef = useRef<GainNode | null>(null);
+  const mediaWorkletRef = useRef<PcmCaptureHandle | null>(null);
   const videoUrlRef = useRef<string | null>(null);
   const slideAudioElRef = useRef<HTMLAudioElement | null>(null);
   const slideAudioCtxRef = useRef<AudioContext | null>(null);
-  const slideCaptureProcRef = useRef<ScriptProcessorNode | null>(null);
-  const slideCaptureSilenceRef = useRef<GainNode | null>(null);
+  const slideWorkletRef = useRef<PcmCaptureHandle | null>(null);
+  const snapshotBusyRef = useRef(false);
+  const pdfCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const sourceRef = useRef<PresentationSource | null>(null);
   const pageRef = useRef(1);
@@ -1165,21 +1196,71 @@ export function useLessonPresenter(opts: {
       renderCompositeOnly();
       const { canvas } = ensureCanvases();
       const now = Date.now();
-      if (forceSnapshot || (throttleMs > 0 && now - lastFrameSentRef.current >= throttleMs)) {
-        lastFrameSentRef.current = now;
-        inkDirtyRef.current = false;
+      const budget = presentationBudgetRef.current;
+      const effectiveThrottle = Math.max(throttleMs, budget?.snapshotIntervalMs ?? throttleMs);
+      if (budget?.disableSnapshots && !forceSnapshot && now - lastFrameSentRef.current < 4500) {
+        return;
+      }
+      const shouldSend =
+        forceSnapshot || (effectiveThrottle > 0 && now - lastFrameSentRef.current >= effectiveThrottle);
+      if (!shouldSend || snapshotBusyRef.current) return;
+
+      lastFrameSentRef.current = now;
+      inkDirtyRef.current = false;
+      const quality = budget?.webpQuality ?? 0.72;
+      const label = currentLabel();
+      const startedAt = performance.now();
+
+      if (typeof canvas.toBlob === 'function') {
+        snapshotBusyRef.current = true;
         try {
-          const url = canvas.toDataURL('image/webp', 0.76);
-          pushScreenFrame(url, currentLabel());
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                snapshotBusyRef.current = false;
+                return;
+              }
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                snapshotBusyRef.current = false;
+                const elapsed = performance.now() - startedAt;
+                if (elapsed > 140) {
+                  recordDiagnosticRef.current?.(
+                    'presentation_overload',
+                    'presentation_overload',
+                    'warn',
+                    `Slow snapshot encode (${Math.round(elapsed)}ms)`
+                  );
+                }
+                if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+                  pushScreenFrame(reader.result, label);
+                }
+              };
+              reader.onerror = () => {
+                snapshotBusyRef.current = false;
+              };
+              reader.readAsDataURL(blob);
+            },
+            'image/webp',
+            quality
+          );
+          return;
         } catch {
-          // ignore
+          snapshotBusyRef.current = false;
         }
+      }
+
+      try {
+        const url = canvas.toDataURL('image/webp', quality);
+        pushScreenFrame(url, label);
+      } catch {
+        // ignore
       }
     },
     [renderCompositeOnly, ensureCanvases, pushScreenFrame, currentLabel]
   );
 
-  // Sync composite whenever reactive UI layers change (stickers, text, spotlight, curtain, timer, zoom, pan, fit mode)
+  // Sync composite whenever structural/ink UI layers change (exclude 1s timerRemaining to avoid heavy redraws)
   useEffect(() => {
     if (!source) return;
     redrawInkLayer();
@@ -1191,7 +1272,6 @@ export function useLessonPresenter(opts: {
     spotlightStickerId,
     curtainOpen,
     curtainFraction,
-    timerRemaining,
     videoFitMode,
     videoBox,
     zoom,
@@ -1199,6 +1279,12 @@ export function useLessonPresenter(opts: {
     redrawInkLayer,
     flushComposite,
   ]);
+
+  // Lightweight composite-only refresh on 1s lesson countdown ticks (zero ink redraw or snapshot spike)
+  useEffect(() => {
+    if (!source || !timerRunning) return;
+    scheduleComposite();
+  }, [source, timerRunning, timerRemaining, scheduleComposite]);
 
   // Countdown tick for Broadcast Lesson Timer
   useEffect(() => {
@@ -1215,10 +1301,57 @@ export function useLessonPresenter(opts: {
     return () => window.clearInterval(id);
   }, [timerRunning]);
 
-  // Render static base layer (board backdrop, PDF full height, PPTX slide, or text slide)
+  // Render static base layer (board backdrop, LRU-cached PDF + neighbor preload, PPTX slide, or text slide)
   useEffect(() => {
     if (!source) return;
     let cancelled = false;
+    let preloadTimer: number | null = null;
+
+    const renderPdfPageToCanvas = async (
+      pdfDoc: Extract<PresentationSource, { kind: 'pdf' }>['doc'],
+      docTitle: string,
+      numPages: number,
+      pgNum: number,
+      W: number,
+      H: number
+    ): Promise<HTMLCanvasElement | null> => {
+      const cacheKey = `${docTitle}::${numPages}::${pgNum}`;
+      const cached = pdfCacheRef.current.get(cacheKey);
+      if (cached) {
+        // Refresh LRU order
+        pdfCacheRef.current.delete(cacheKey);
+        pdfCacheRef.current.set(cacheKey, cached);
+        return cached;
+      }
+      const pdfPage = await pdfDoc.getPage(pgNum);
+      const vp0 = pdfPage.getViewport({ scale: 1 });
+      const fitScale = Math.min(W / vp0.width, H / vp0.height);
+      const hiResScale = Math.min(2.6, Math.max(1.15, fitScale * 1.55));
+      const vp = pdfPage.getViewport({ scale: hiResScale });
+      const pageCanvas = document.createElement('canvas');
+      pageCanvas.width = W;
+      pageCanvas.height = H;
+      const pgCtx = pageCanvas.getContext('2d');
+      if (!pgCtx) return null;
+      pgCtx.fillStyle = '#061520';
+      pgCtx.fillRect(0, 0, W, H);
+      const tmp = document.createElement('canvas');
+      tmp.width = Math.ceil(vp.width);
+      tmp.height = Math.ceil(vp.height);
+      const tg = tmp.getContext('2d');
+      if (!tg) return null;
+      await pdfPage.render({ canvas: tmp, canvasContext: tg, viewport: vp }).promise;
+      const dw = vp0.width * fitScale;
+      const dh = vp0.height * fitScale;
+      pgCtx.drawImage(tmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      pdfCacheRef.current.set(cacheKey, pageCanvas);
+      if (pdfCacheRef.current.size > 12) {
+        const oldestKey = pdfCacheRef.current.keys().next().value;
+        if (oldestKey) pdfCacheRef.current.delete(oldestKey);
+      }
+      return pageCanvas;
+    };
+
     const renderBase = async () => {
       const { base } = ensureCanvases();
       const g = base.getContext('2d');
@@ -1230,26 +1363,34 @@ export function useLessonPresenter(opts: {
         g.fillStyle = '#061520';
         g.fillRect(0, 0, W, H);
         try {
-          const pdfPage = await source.doc.getPage(page);
+          const rendered = await renderPdfPageToCanvas(
+            source.doc,
+            source.title,
+            source.numPages,
+            page,
+            W,
+            H
+          );
           if (cancelled) return;
-          const vp0 = pdfPage.getViewport({ scale: 1 });
-          // Full-height fit (zero wasted margins) rendered at 2x resolution for crisp zoom!
-          const fitScale = Math.min(W / vp0.width, H / vp0.height);
-          const hiResScale = Math.min(3.5, Math.max(1.2, fitScale * 1.8));
-          const vp = pdfPage.getViewport({ scale: hiResScale });
-          const tmp = document.createElement('canvas');
-          tmp.width = Math.ceil(vp.width);
-          tmp.height = Math.ceil(vp.height);
-          const tg = tmp.getContext('2d');
-          if (tg) {
-            await pdfPage.render({ canvas: tmp, canvasContext: tg, viewport: vp }).promise;
-            if (cancelled) return;
-            g.fillStyle = '#061520';
-            g.fillRect(0, 0, W, H);
-            const dw = vp0.width * fitScale;
-            const dh = vp0.height * fitScale;
-            g.drawImage(tmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
+          if (rendered) {
+            g.drawImage(rendered, 0, 0, W, H);
           }
+          // Preload next & previous pages asynchronously without competing with active speech frames
+          preloadTimer = window.setTimeout(() => {
+            if (cancelled || sourceRef.current !== source) return;
+            const targets = [page + 1, page - 1].filter((n) => n >= 1 && n <= source.numPages);
+            void (async () => {
+              for (const n of targets) {
+                if (cancelled || sourceRef.current !== source) break;
+                const k = `${source.title}::${source.numPages}::${n}`;
+                if (!pdfCacheRef.current.has(k)) {
+                  await renderPdfPageToCanvas(source.doc, source.title, source.numPages, n, W, H).catch(
+                    () => null
+                  );
+                }
+              }
+            })();
+          }, 120);
         } catch {
           g.fillStyle = '#FFFFFF';
           g.font = 'bold 28px sans-serif';
@@ -1325,10 +1466,11 @@ export function useLessonPresenter(opts: {
     void renderBase();
     return () => {
       cancelled = true;
+      if (preloadTimer !== null) window.clearTimeout(preloadTimer);
     };
   }, [source, page, ensureCanvases, redrawInkLayer, flushComposite]);
 
-  // Video rAF playback loop + periodic WS heartbeat / dirty ink sync
+  // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
   useEffect(() => {
     if (!source) return;
     if (boardVideo && videoPlaying) {
@@ -1336,9 +1478,12 @@ export function useLessonPresenter(opts: {
       let lastTick = 0;
       const loop = () => {
         const now = performance.now();
-        if (now - lastTick >= 33) {
+        const targetFps = presentationBudgetRef.current?.targetFps || 24;
+        const minInterval = Math.max(38, Math.round(1000 / targetFps));
+        if (now - lastTick >= minInterval) {
           lastTick = now;
-          flushComposite(false, 160);
+          const snapMs = presentationBudgetRef.current?.snapshotIntervalMs || 260;
+          flushComposite(false, snapMs);
           setVideoTime(boardVideo.el.currentTime || 0);
         }
         rafId = requestAnimationFrame(loop);
@@ -1349,26 +1494,25 @@ export function useLessonPresenter(opts: {
 
     const timer = window.setInterval(() => {
       const now = Date.now();
-      if (inkDirtyRef.current && now - lastFrameSentRef.current >= 360) {
+      const snapMs = Math.max(360, presentationBudgetRef.current?.snapshotIntervalMs || 520);
+      if (inkDirtyRef.current && now - lastFrameSentRef.current >= snapMs) {
         flushComposite(true, 0);
-      } else if (now - lastFrameSentRef.current >= 1600) {
+      } else if (!presentationBudgetRef.current?.disableSnapshots && now - lastFrameSentRef.current >= 2200) {
         flushComposite(true, 0);
       } else if (laserPosRef.current) {
-        flushComposite(false, 110);
+        flushComposite(false, 140);
       }
-    }, 120);
+    }, 140);
     return () => window.clearInterval(timer);
   }, [source, boardVideo, videoPlaying, flushComposite]);
 
   const disposeSlideAudio = useCallback(() => {
     try {
-      slideCaptureProcRef.current?.disconnect();
-      slideCaptureSilenceRef.current?.disconnect();
+      slideWorkletRef.current?.dispose();
     } catch {
       // ignore
     }
-    slideCaptureProcRef.current = null;
-    slideCaptureSilenceRef.current = null;
+    slideWorkletRef.current = null;
     if (slideAudioElRef.current) {
       try {
         slideAudioElRef.current.pause();
@@ -1395,13 +1539,11 @@ export function useLessonPresenter(opts: {
         void setMediaAudioTrack(null);
       }
       try {
-        mediaCaptureProcRef.current?.disconnect();
-        mediaCaptureSilenceRef.current?.disconnect();
+        mediaWorkletRef.current?.dispose();
       } catch {
         // ignore
       }
-      mediaCaptureProcRef.current = null;
-      mediaCaptureSilenceRef.current = null;
+      mediaWorkletRef.current = null;
       if (mediaAudioCtxRef.current) {
         try {
           void mediaAudioCtxRef.current.close();
@@ -1522,10 +1664,14 @@ export function useLessonPresenter(opts: {
         redrawInkLayer();
       }
 
+      if (sourceRef.current !== src) {
+        pdfCacheRef.current.clear();
+      }
       let stream = streamRef.current;
       if (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+        const capFps = Math.min(24, presentationBudgetRef.current?.targetFps || 24);
         const cap =
-          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(30) ||
+          (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(capFps) ||
           null;
         if (!cap) return false;
         stream = cap;
@@ -1568,6 +1714,9 @@ export function useLessonPresenter(opts: {
             img.onerror = () => reject(new Error('img-fail'));
             img.src = url;
           });
+          if (typeof img.decode === 'function') {
+            await img.decode().catch(() => undefined);
+          }
           URL.revokeObjectURL(url);
           const idx = existingCount + i;
           // Smart grid placement so multiple pinned stickers never stack blindly
@@ -1731,7 +1880,7 @@ export function useLessonPresenter(opts: {
             }
             const srcNode = actx.createMediaElementSource(vid);
             const monitorGain = actx.createGain();
-            monitorGain.gain.value = 0.42; // Echo-safe local preview monitor (room receives 100% raw srcNode)
+            monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42; // Echo-safe local monitor (room receives 100% raw srcNode)
             mediaMonitorGainRef.current = monitorGain;
             srcNode.connect(monitorGain);
             monitorGain.connect(actx.destination);
@@ -1740,22 +1889,18 @@ export function useLessonPresenter(opts: {
             srcNode.connect(dest);
             audioTrack = dest.stream.getAudioTracks()[0] || null;
 
-            // Direct same-context PCM tap so Android never drops frames across separate AudioContexts
-            if (typeof actx.createScriptProcessor === 'function') {
-              const proc = actx.createScriptProcessor(1024, 2, 1);
-              const silentTap = actx.createGain();
-              silentTap.gain.value = 0;
-              proc.onaudioprocess = (ev) => {
-                const ch0 = ev.inputBuffer.getChannelData(0);
-                const ch1 = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : null;
-                pushMediaAudioFrameRef.current?.(ch0, ch1, actx.sampleRate);
-              };
-              srcNode.connect(proc);
-              proc.connect(silentTap);
-              silentTap.connect(actx.destination);
-              mediaCaptureProcRef.current = proc;
-              mediaCaptureSilenceRef.current = silentTap;
-            }
+            // Off-main-thread AudioWorklet PCM tap (fallback to ScriptProcessorNode if unsupported)
+            mediaWorkletRef.current?.dispose();
+            mediaWorkletRef.current = await createPcmWorkletCapture({
+              ctx: actx,
+              source: srcNode,
+              targetSr: 24000,
+              frameSamples: 480,
+              highPass: false,
+              onFrame: (frame, sr) => {
+                pushMediaAudioFrameRef.current?.(frame, null, sr);
+              },
+            });
           }
         } catch {
           if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
@@ -1827,27 +1972,23 @@ export function useLessonPresenter(opts: {
           if (actx.state === 'suspended') await actx.resume().catch(() => undefined);
           const node = actx.createMediaElementSource(aud);
           const monitorGain = actx.createGain();
-          monitorGain.gain.value = 0.5;
+          monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.28 : 0.48;
           node.connect(monitorGain);
           monitorGain.connect(actx.destination);
           const dest = actx.createMediaStreamDestination();
           node.connect(dest);
           const track = dest.stream.getAudioTracks()[0] || null;
-          if (typeof actx.createScriptProcessor === 'function') {
-            const proc = actx.createScriptProcessor(1024, 2, 1);
-            const silentTap = actx.createGain();
-            silentTap.gain.value = 0;
-            proc.onaudioprocess = (ev) => {
-              const ch0 = ev.inputBuffer.getChannelData(0);
-              const ch1 = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : null;
-              pushMediaAudioFrameRef.current?.(ch0, ch1, actx.sampleRate);
-            };
-            node.connect(proc);
-            proc.connect(silentTap);
-            silentTap.connect(actx.destination);
-            slideCaptureProcRef.current = proc;
-            slideCaptureSilenceRef.current = silentTap;
-          }
+          slideWorkletRef.current?.dispose();
+          slideWorkletRef.current = await createPcmWorkletCapture({
+            ctx: actx,
+            source: node,
+            targetSr: 24000,
+            frameSamples: 480,
+            highPass: false,
+            onFrame: (frame, sr) => {
+              pushMediaAudioFrameRef.current?.(frame, null, sr);
+            },
+          });
           if (track) await setMediaAudioTrack(track);
         }
       } catch {
@@ -2290,7 +2431,7 @@ export function useLessonPresenter(opts: {
     setVideoMuted((m) => {
       const next = !m;
       if (mediaMonitorGainRef.current) {
-        mediaMonitorGainRef.current.gain.value = next ? 0 : 0.42;
+        mediaMonitorGainRef.current.gain.value = next ? 0 : audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42;
       }
       return next;
     });
@@ -2312,6 +2453,8 @@ export function useLessonPresenter(opts: {
   const clearPresenter = useCallback(() => {
     disposeVideoOnly(true);
     disposeSlideAudio();
+    pdfCacheRef.current.clear();
+    snapshotBusyRef.current = false;
     if (sourceRef.current?.kind === 'pptx') {
       revokePptxDeck(sourceRef.current.deck);
     }
