@@ -14,6 +14,7 @@ import React, {
   useState,
 } from 'react';
 import { Loader2, Mic, MicOff, X } from 'lucide-react';
+import { RoomMeetingRecorder } from './roomRecorder';
 import {
   LiveAudioSession,
   type ActiveScreenShare,
@@ -56,7 +57,8 @@ import {
   type LiveRoom,
   type SharedVocabItem,
   type StageInviteInfo,
-} from './liveCommunityApi';
+  uploadRoomRecording,
+} from './liveCommunityApi'
 import { useUserData } from '../context/UserDataContext';
 import type { CEFRLevel, UILanguage } from '../types/media';
 
@@ -105,6 +107,36 @@ interface LiveRoomContextValue {
   micState: 'off' | 'on' | 'requesting' | 'error';
   micError: string;
   micMutedPeers: Record<string, boolean>;
+  // --- Expansion §3/§4 camera ---
+  cameraOn: boolean;
+  cameraFacing: 'user' | 'environment';
+  localCameraStream: MediaStream | null;
+  remoteCameraStreams: Record<string, MediaStream>;
+  cameraError: string;
+  cameraLocked: boolean;
+  cameraLockedUsers: string[];
+  cameraInvite: { by: string; byName: string; roomName: string } | null;
+  cameraInviteNotice: string;
+  cameraSwitching: boolean;
+  toggleCamera: (facing?: 'user' | 'environment') => Promise<void>;
+  switchCameraFacing: () => Promise<void>;
+  hostCameraInvite: (userId: string) => void;
+  hostCameraLock: (userId: string | null, locked: boolean, lockRoom?: boolean) => void;
+  answerCameraInvite: (accepted: boolean) => void;
+  dismissCameraInvite: () => void;
+  // --- Expansion §6 recording ---
+  recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null;
+  recordingElapsed: number;
+  recordingBusy: boolean;
+  recordingNotice: string;
+  recordingConsentNeeded: boolean;
+  recordingAcked: boolean;
+  startRecording: () => void;
+  stopRecording: () => Promise<void>;
+  pauseRecording: () => void;
+  resumeRecording: () => void;
+  ackRecordingConsent: () => void;
+  dismissRecordingNotice: () => void;
   requestState: RoomRequestState;
   stageWelcome: boolean;
   declineToast: boolean;
@@ -408,6 +440,44 @@ export const LiveRoomProvider: React.FC<{
   // Screen share state (Zoom-style presentation + host controls)
   const [activeScreenShare, setActiveScreenShare] = useState<ActiveScreenShare | null>(null);
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
+  // --- Expansion §3/§4/§6 state ---
+  const [localCameraStream, setLocalCameraStream] = useState<MediaStream | null>(null);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [cameraError, setCameraError] = useState('');
+  const [cameraSwitching, setCameraSwitching] = useState(false);
+  const [cameraLocked, setCameraLocked] = useState(false);
+  const [cameraLockedUsers, setCameraLockedUsers] = useState<string[]>([]);
+  const [cameraInvite, setCameraInvite] = useState<{ by: string; byName: string; roomName: string } | null>(null);
+  const [cameraInviteNotice, setCameraInviteNotice] = useState('');
+  const [recording, setRecording] = useState<{ active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null>(null);
+  const [recordingElapsed, setRecordingElapsed] = useState(0);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [recordingNotice, setRecordingNotice] = useState('');
+  const [recordingConsentNeeded, setRecordingConsentNeeded] = useState(false);
+  const [recordingAcked, setRecordingAcked] = useState(false);
+  const recorderRef = useRef<RoomMeetingRecorder | null>(null);
+  const cameraFacingRef = useRef<'user' | 'environment'>('user');
+  const recordingStateRef = useRef<{ active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null>(null);
+  const localScreenStreamRef = useRef<MediaStream | null>(null);
+  const recordingTimerRef = useRef<number | null>(null);
+  const [remoteCameraStreams, setRemoteCameraStreams] = useState<Record<string, MediaStream>>({});
+
+  useEffect(() => {
+    cameraFacingRef.current = cameraFacing;
+  }, [cameraFacing]);
+  useEffect(() => {
+    recordingStateRef.current = recording;
+    if (!recording && recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  }, [recording]);
+  useEffect(() => {
+    localScreenStreamRef.current = localScreenStream;
+  }, [localScreenStream]);
+  useEffect(() => {
+    participantsRef.current = participants;
+  }, [participants]);
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
   const [remoteMediaAudioStreams, setRemoteMediaAudioStreams] = useState<Record<string, MediaStream>>({});
   const [screenFrame, setScreenFrame] = useState<ScreenFrameState | null>(null);
@@ -761,6 +831,64 @@ export const LiveRoomProvider: React.FC<{
           return next;
         });
       },
+      onPeerCameraStream: (userId, stream) => {
+        setRemoteCameraStreams((prev) => {
+          const next = { ...prev };
+          if (stream) next[userId] = stream;
+          else delete next[userId];
+          return next;
+        });
+      },
+      onCameraBlocked: (reason) => {
+        setLocalCameraStream(null);
+        setCameraError(reason === 'locked' ? 'قُفلّت الكاميرا بواسطة المضيف' : 'تعذر نشر الكاميرا');
+        window.setTimeout(() => setCameraError(''), 6000);
+      },
+      onCameraLockState: ({ locked, lockRoom, targetUserId }) => {
+        if (lockRoom) {
+          setCameraLocked(locked);
+          if (locked) setLocalCameraStream(null);
+        }
+        if (targetUserId) {
+          setCameraLockedUsers((prev) => (locked ? [...new Set([...prev, targetUserId])] : prev.filter((u) => u !== targetUserId)));
+        }
+      },
+      onCameraInvite: (info) => {
+        setCameraInvite(info);
+      },
+      onCameraInviteSent: () => {
+        setCameraInviteNotice('أُرسلت دعوة الكاميرا');
+        window.setTimeout(() => setCameraInviteNotice(''), 4000);
+      },
+      onCameraInviteResult: ({ targetName, result }) => {
+        if (result === 'accepted') setCameraInviteNotice(`${targetName || 'الطرف الآخر'} قبل دعوة الكاميرا 🎉`);
+        else if (result === 'declined') setCameraInviteNotice(`${targetName || 'الطرف الآخر'} اعتذر عن الكاميرا الآن`);
+        else if (result === 'cooldown') setCameraInviteNotice('انتظر قليلاً قبل دعوة نفس الطرف مجدداً');
+        window.setTimeout(() => setCameraInviteNotice(''), 5000);
+      },
+      onRoomMediaState: ({ cameras, cameraLockedUsers: lockedUsers, cameraLocked: roomLocked, recording: rec }) => {
+        if (rec?.active) {
+          setRecording(rec);
+          setRecordingConsentNeeded(true);
+          setRecordingAcked(false);
+        }
+        setCameraLocked(roomLocked);
+        setCameraLockedUsers(lockedUsers);
+      },
+      onRecordingState: ({ recording: rec, stoppedBy }) => {
+        if (rec?.active) {
+          setRecording(rec);
+          if (rec.startedBy !== myUserIdOf()) {
+            setRecordingConsentNeeded(true);
+            setRecordingAcked(false);
+          }
+        } else {
+          setRecording(null);
+          setRecordingConsentNeeded(false);
+          if (stoppedBy) setRecordingNotice('أوقف المضيف التسجيل');
+          window.setTimeout(() => setRecordingNotice(''), 5000);
+        }
+      },
       onScreenShareState: ({ share, locked, stoppedByHost, stoppedUserId }) => {
         updateActiveScreenShare(share);
         setScreenShareLocked(locked);
@@ -1038,6 +1166,207 @@ export const LiveRoomProvider: React.FC<{
     [startCustomScreenStream]
   );
 
+  // ------------------------------------------------------------------
+  // Camera actions (§3/§4) — real getUserMedia publication.
+  // ------------------------------------------------------------------
+  const acquireCamera = useCallback(async (facing: 'user' | 'environment'): Promise<{ stream: MediaStream } | { error: string }> => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      return { error: 'unsupported' };
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing === 'environment' ? { ideal: 'environment' } : { ideal: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 } },
+        audio: false, // audio stays on the existing microphone pipeline (§10)
+      });
+      return { stream };
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') return { error: 'permission' };
+      if (name === 'NotFoundError' || name === 'OverconstrainedError') return { error: 'no-device' };
+      if (name === 'NotReadableError') return { error: 'in-use' };
+      return { error: 'unavailable' };
+    }
+  }, []);
+
+  const CAMERA_ERRORS: Record<string, string> = {
+    unsupported: 'متصفحك لا يدعم الكاميرا (أو السياق غير آمن).',
+    permission: 'رُفض إذن الكاميرا — فعّله من إعدادات المتصفح.',
+    'no-device': 'لا توجد كاميرا متاحة على هذا الجهاز.',
+    'in-use': 'الكاميرا مستخدمة بواسطة تطبيق آخر.',
+    unavailable: 'الكاميرا غير متاحة الآن.',
+  };
+
+  const toggleCamera = useCallback(async (facing?: 'user' | 'environment') => {
+    const session = sessionRef.current;
+    if (!session) return;
+    if (session.isCameraOn) {
+      await session.stopCameraStream();
+      setLocalCameraStream(null);
+      setCameraError('');
+      return;
+    }
+    setCameraError('');
+    const want = facing || cameraFacingRef.current;
+    const res = await acquireCamera(want);
+    if ('error' in res) {
+      setCameraError(CAMERA_ERRORS[res.error] || 'تعذر تشغيل الكاميرا.');
+      window.setTimeout(() => setCameraError(''), 7000);
+      return;
+    }
+    const ok = await session.startCameraStream(res.stream, want);
+    if (ok) {
+      setLocalCameraStream(res.stream);
+      setCameraFacing(want);
+      setCameraError('');
+    } else {
+      res.stream.getTracks().forEach((t) => t.stop());
+      setCameraError('تعذر نشر الكاميرا — قد تكون مقفلة بواسطة المضيف.');
+      window.setTimeout(() => setCameraError(''), 7000);
+    }
+  }, [acquireCamera]);
+
+  const switchCameraFacing = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || !session.isCameraOn || cameraSwitching) return;
+    const nextFacing = cameraFacingRef.current === 'user' ? 'environment' : 'user';
+    setCameraSwitching(true);
+    try {
+      const res = await acquireCamera(nextFacing);
+      if ('error' in res) {
+        setCameraError(CAMERA_ERRORS[res.error] || 'لا توجد كاميرا أخرى على هذا الجهاز.');
+        window.setTimeout(() => setCameraError(''), 6000);
+        return;
+      }
+      const ok = await session.switchCameraStream(res.stream, nextFacing);
+      if (ok) {
+        setLocalCameraStream(res.stream);
+        setCameraFacing(nextFacing);
+      } else {
+        res.stream.getTracks().forEach((t) => t.stop());
+      }
+    } finally {
+      setCameraSwitching(false);
+    }
+  }, [acquireCamera, cameraSwitching]);
+
+  const hostCameraInvite = useCallback((userId: string) => {
+    sessionRef.current?.hostCameraInvite(userId);
+  }, []);
+
+  const hostCameraLock = useCallback((userId: string | null, locked: boolean, lockRoom = false) => {
+    sessionRef.current?.hostCameraLock(userId, locked, lockRoom);
+    if (lockRoom) setCameraLocked(locked);
+    if (userId) {
+      setCameraLockedUsers((prev) => (locked ? [...new Set([...prev, userId])] : prev.filter((u) => u !== userId)));
+    }
+  }, []);
+
+  const answerCameraInvite = useCallback((accepted: boolean) => {
+    sessionRef.current?.cameraInviteAnswer(accepted ? 'accepted' : 'declined');
+    setCameraInvite(null);
+    if (accepted) {
+      setCameraInviteNotice('قبلت — شغّل الكاميرا من زر الكاميرا');
+      window.setTimeout(() => setCameraInviteNotice(''), 6000);
+    }
+  }, []);
+
+  const dismissCameraInvite = useCallback(() => setCameraInvite(null), []);
+
+  // ------------------------------------------------------------------
+  // Recording actions (§6) — consent-gated, moderator-authorized.
+  // ------------------------------------------------------------------
+  const startRecording = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session || recording) return;
+    const rec = new RoomMeetingRecorder();
+    const res = rec.start({
+      getTiles: () => {
+        const tiles: Array<{ userId: string; name: string; stream: MediaStream | null; isLocal: boolean }> = [];
+        const me = sessionRef.current?.myId || '';
+        const cam = session.getLocalCameraStream();
+        if (cam) tiles.push({ userId: me, name: 'أنا', stream: cam, isLocal: true });
+        const screen = localScreenStreamRef.current;
+        if (screen) tiles.push({ userId: `${me}-screen`, name: 'العرض المشارك', stream: screen, isLocal: true });
+        for (const pr of participantsRef.current) {
+          tiles.push({ userId: pr.userId, name: pr.name, stream: session.getRemoteCameraStream(pr.userId) || session.getRemoteScreenStream(pr.userId), isLocal: false });
+        }
+        if (tiles.length === 0) tiles.push({ userId: me, name: 'أنا', stream: null, isLocal: true });
+        return tiles;
+      },
+      getLocalAudio: () => session.localVoiceStream() || null,
+      getRemoteAudio: () => participantsRef.current.map((pr) => ({ userId: pr.userId, stream: session.getRemoteStream(pr.userId) })),
+      labelsRtl: true,
+    });
+    if (!res.ok) {
+      setRecordingNotice(res.reason === 'recorder-unsupported' || res.reason === 'codec-unsupported'
+        ? 'متصفحك لا يدعم تسجيل الاجتماع.'
+        : 'تعذر بدء التسجيل.');
+      window.setTimeout(() => setRecordingNotice(''), 6000);
+      return;
+    }
+    recorderRef.current = rec;
+    sessionRef.current?.recordingAction('start');
+    setRecordingConsentNeeded(true);
+    setRecordingAcked(true);
+    recordingTimerRef.current = window.setInterval(() => {
+      if (recordingStateRef.current) {
+        setRecordingElapsed(Math.max(0, Math.floor((Date.now() - recordingStateRef.current.startedAt) / 1000)));
+      }
+    }, 1000);
+  }, [recording]);
+
+  const stopRecording = useCallback(async () => {
+    const rec = recorderRef.current;
+    const act = activeRef.current;
+    sessionRef.current?.recordingAction('stop');
+    if (recordingTimerRef.current !== null) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    setRecording(null);
+    setRecordingConsentNeeded(false);
+    if (!rec || !act) return;
+    setRecordingBusy(true);
+    try {
+      const { blob, durationSeconds, participants } = await rec.stop();
+      if (blob.size > 0) {
+        await uploadRoomRecording(act.room.id, {
+          blob,
+          durationSeconds,
+          participants,
+          title: act.room.title,
+        });
+        setRecordingNotice('حُفظ التسجيل ✓ — تجده في «تسجيلات الغرف»');
+      } else {
+        setRecordingNotice('انتهى التسجيل بلا محتوى قابل للحفظ.');
+      }
+    } catch (err) {
+      setRecordingNotice(err instanceof Error && err.message ? `تعذر حفظ التسجيل: ${err.message}` : 'تعذر حفظ التسجيل.');
+    } finally {
+      setRecordingBusy(false);
+      recorderRef.current = null;
+      window.setTimeout(() => setRecordingNotice(''), 8000);
+    }
+  }, []);
+
+  const pauseRecording = useCallback(() => {
+    recorderRef.current?.pause();
+    sessionRef.current?.recordingAction('pause');
+  }, []);
+
+  const resumeRecording = useCallback(() => {
+    recorderRef.current?.resume();
+    sessionRef.current?.recordingAction('resume');
+  }, []);
+
+  const ackRecordingConsent = useCallback(() => {
+    setRecordingAcked(true);
+    setRecordingConsentNeeded(false);
+    sessionRef.current?.recordingConsentAck();
+  }, []);
+
+  const dismissRecordingNotice = useCallback(() => setRecordingNotice(''), []);
+
   const setMediaAudioTrack = useCallback(async (track: MediaStreamTrack | null) => {
     await sessionRef.current?.setMediaAudioTrack(track);
   }, []);
@@ -1114,6 +1443,17 @@ export const LiveRoomProvider: React.FC<{
         setChat([]);
         setUnreadChatCount(0);
         setQueue([]);
+        setLocalCameraStream(null);
+        setCameraError('');
+        setCameraLocked(false);
+        setCameraLockedUsers([]);
+        setCameraInvite(null);
+        setCameraInviteNotice('');
+        setRecording(null);
+        setRecordingConsentNeeded(false);
+        setRecordingAcked(false);
+        setRecordingElapsed(0);
+        setRemoteCameraStreams({});
         setParticipants([]);
         setMicState('off');
         setMicError('');
@@ -1590,6 +1930,34 @@ export const LiveRoomProvider: React.FC<{
       requestScreenShare,
       cancelScreenShareRequest,
       decideScreenShare,
+      cameraOn: Boolean(sessionRef.current?.isCameraOn) || Boolean(localCameraStream),
+      cameraFacing,
+      localCameraStream,
+      remoteCameraStreams,
+      cameraError,
+      cameraLocked,
+      cameraLockedUsers,
+      cameraInvite,
+      cameraInviteNotice,
+      cameraSwitching,
+      toggleCamera,
+      switchCameraFacing,
+      hostCameraInvite,
+      hostCameraLock,
+      answerCameraInvite,
+      dismissCameraInvite,
+      recording,
+      recordingElapsed,
+      recordingBusy,
+      recordingNotice,
+      recordingConsentNeeded,
+      recordingAcked,
+      startRecording,
+      stopRecording,
+      pauseRecording,
+      resumeRecording,
+      ackRecordingConsent,
+      dismissRecordingNotice,
       startNativeScreenShare,
       startCustomScreenStream,
       setMediaAudioTrack,

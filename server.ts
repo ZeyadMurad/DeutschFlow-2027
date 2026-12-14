@@ -1058,6 +1058,9 @@ process.on('uncaughtException', (err) => {
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  // §6 recording upload needs a larger JSON body ONLY on that route
+  // (scoped regex so no other route accepts oversized payloads).
+  app.use(/^\/api\/live\/rooms\/[^/]+\/recording$/, express.json({ limit: '96mb' }));
 
   const SERVER_BUILD_ID = new Date().toISOString();
 

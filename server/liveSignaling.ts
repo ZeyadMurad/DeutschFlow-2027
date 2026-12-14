@@ -73,6 +73,44 @@ const roomChatHistory = new Map<string, RoomChatEntry[]>();
 const roomScreenShares = new Map<string, RoomScreenShareState>();
 const roomScreenRequests = new Map<string, Map<string, ScreenShareRequestItem>>();
 const roomScreenLocked = new Map<string, boolean>();
+
+// ---------------------------------------------------------------------------
+// Camera + recording state (Expansion §3/§4/§6) — mirrors the screen-share
+// pattern: room-scoped maps, host/moderator enforcement, honest snapshots.
+// ---------------------------------------------------------------------------
+export interface RoomCameraEntry { streamId: string; facing: 'user' | 'environment'; since: number; }
+const roomCameraStates = new Map<string, Map<string, RoomCameraEntry>>();
+const roomCameraLockedUsers = new Map<string, Set<string>>();
+const roomCameraLocked = new Map<string, boolean>();
+const cameraInviteCooldown = new Map<string, number>(); // `${roomId}:${target}` → ts
+export interface RoomRecordingState { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number; }
+const roomRecordingStates = new Map<string, RoomRecordingState>();
+const CAMERA_INVITE_COOLDOWN_MS = 30_000;
+
+function cameraSnapshotPayload(roomId: string): Record<string, unknown> {
+  const map = roomCameraStates.get(roomId);
+  const rec = roomRecordingStates.get(roomId);
+  return {
+    type: 'room_media_state',
+    cameras: map ? [...map.entries()].map(([userId, e]) => ({ userId, streamId: e.streamId, facing: e.facing })) : [],
+    cameraLockedUsers: [...(roomCameraLockedUsers.get(roomId) || [])],
+    cameraLocked: Boolean(roomCameraLocked.get(roomId)),
+    recording: rec ? { active: rec.active, paused: rec.paused, startedBy: rec.startedBy, startedByName: rec.startedByName, startedAt: rec.startedAt } : null,
+  };
+}
+
+function clearUserCamera(roomId: string, userId: string, broadcast = true): void {
+  const map = roomCameraStates.get(roomId);
+  if (map?.delete(userId)) {
+    if (broadcast) {
+      broadcastRoom(roomId, { type: 'camera_state', userId, on: false, streamId: null, facing: null });
+    }
+  }
+}
+
+function isModeratorOf(client: Client): boolean {
+  return client.role === 'host' || client.isModerator;
+}
 const MAX_CHAT_HISTORY = 60;
 const P2P_RELAY_GRACE_MS = 2600;
 
@@ -225,6 +263,15 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       locked: Boolean(roomScreenLocked.get(client.roomId)),
     });
   }
+  if (roomCameraStates.get(client.roomId)?.has(client.userId)) {
+    clearUserCamera(client.roomId, client.userId);
+  }
+  if (isModeratorOf(client) && roomRecordingStates.get(client.roomId)?.active) {
+    // The moderator who authorized the recording left — recording stops
+    // honestly rather than running uncontrolled (§6).
+    roomRecordingStates.delete(client.roomId);
+    broadcastRoom(client.roomId, { type: 'recording_state', recording: null, reason: 'moderator_left' });
+  }
   if (bucket) {
     bucket.delete(client.userId);
     if (bucket.size === 0) {
@@ -233,6 +280,13 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       roomScreenShares.delete(client.roomId);
       roomScreenRequests.delete(client.roomId);
       roomScreenLocked.delete(client.roomId);
+      roomCameraStates.delete(client.roomId);
+      roomCameraLockedUsers.delete(client.roomId);
+      roomCameraLocked.delete(client.roomId);
+      roomRecordingStates.delete(client.roomId);
+      for (const k of [...cameraInviteCooldown.keys()]) {
+        if (k.startsWith(`${client.roomId}:`)) cameraInviteCooldown.delete(k);
+      }
     }
   }
   if (byUser.get(client.userId) === client) byUser.delete(client.userId);
@@ -304,6 +358,10 @@ async function endRoom(roomId: string, reason: string): Promise<void> {
   roomScreenShares.delete(roomId);
   roomScreenRequests.delete(roomId);
   roomScreenLocked.delete(roomId);
+  roomCameraStates.delete(roomId);
+  roomCameraLockedUsers.delete(roomId);
+  roomCameraLocked.delete(roomId);
+  roomRecordingStates.delete(roomId);
 }
 
 // ---------------------------------------------------------------------------
@@ -651,6 +709,7 @@ export function attachLiveSignaling(server: http.Server): void {
               screenShareLocked: Boolean(roomScreenLocked.get(client.roomId)),
               screenRequests: client.role === 'host' ? screenRequestsList(client.roomId) : [],
             });
+            sendTo(client, cameraSnapshotPayload(client.roomId));
             broadcastPresence(client.roomId);
           } catch {
             ws.send(JSON.stringify({ type: 'error', message: 'تعذر إكمال الانضمام.' }));
@@ -808,6 +867,162 @@ export function attachLiveSignaling(server: http.Server): void {
             },
             client.userId
           );
+          break;
+        }
+        case 'camera_on': {
+          // §3: camera publication state. Locked users cannot publish.
+          if (roomCameraLocked.get(client.roomId) || roomCameraLockedUsers.get(client.roomId)?.has(client.userId)) {
+            sendTo(client, { type: 'camera_permission', approved: false, reason: 'locked' });
+            clearUserCamera(client.roomId, client.userId);
+            break;
+          }
+          const streamId = safeText(msg.streamId, 120);
+          if (!streamId) break;
+          const facing = msg.facing === 'environment' ? 'environment' : 'user';
+          let camMap = roomCameraStates.get(client.roomId);
+          if (!camMap) {
+            camMap = new Map();
+            roomCameraStates.set(client.roomId, camMap);
+          }
+          camMap.set(client.userId, { streamId, facing, since: Date.now() });
+          broadcastRoom(client.roomId, { type: 'camera_state', userId: client.userId, on: true, streamId, facing });
+          break;
+        }
+        case 'camera_off': {
+          clearUserCamera(client.roomId, client.userId);
+          break;
+        }
+        case 'camera_lock': {
+          // §4: host/moderator only, server-enforced (§11 no role spoofing).
+          if (!isModeratorOf(client)) {
+            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه قفل الكاميرا.' });
+            break;
+          }
+          const lockTarget = String(msg.targetUserId || '');
+          const lockOn = msg.locked !== false;
+          const lockRoom = msg.lockRoom === true;
+          if (lockRoom) {
+            if (lockOn) {
+              roomCameraLocked.set(client.roomId, true);
+              for (const uid of [...(roomCameraStates.get(client.roomId)?.keys() || [])]) clearUserCamera(client.roomId, uid);
+            } else {
+              roomCameraLocked.delete(client.roomId);
+            }
+          } else {
+            if (!lockTarget) break;
+            let lockedSet = roomCameraLockedUsers.get(client.roomId);
+            if (!lockedSet) {
+              lockedSet = new Set();
+              roomCameraLockedUsers.set(client.roomId, lockedSet);
+            }
+            if (lockOn) {
+              lockedSet.add(lockTarget);
+              clearUserCamera(client.roomId, lockTarget);
+            } else {
+              lockedSet.delete(lockTarget);
+              if (lockedSet.size === 0) roomCameraLockedUsers.delete(client.roomId);
+            }
+          }
+          broadcastRoom(client.roomId, {
+            type: 'camera_lock_state',
+            targetUserId: lockTarget || null,
+            locked: lockOn,
+            lockRoom,
+            by: client.userId,
+            byName: client.displayName,
+          });
+          break;
+        }
+        case 'camera_invite': {
+          // §4: host invites a participant to turn the camera on. No camera
+          // permission request or activation happens before explicit accept.
+          if (!isModeratorOf(client)) {
+            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه دعوة الكاميرا.' });
+            break;
+          }
+          const invTarget = String(msg.targetUserId || '');
+          if (!invTarget || invTarget === client.userId) break;
+          const cdKey = `${client.roomId}:${invTarget}`;
+          const lastInvite = cameraInviteCooldown.get(cdKey) || 0;
+          if (Date.now() - lastInvite < CAMERA_INVITE_COOLDOWN_MS) {
+            sendTo(client, { type: 'camera_invite_result', targetUserId: invTarget, result: 'cooldown', cooldownMs: CAMERA_INVITE_COOLDOWN_MS });
+            break;
+          }
+          cameraInviteCooldown.set(cdKey, Date.now());
+          const invClient = rooms.get(client.roomId)?.get(invTarget);
+          if (!invClient) {
+            sendTo(client, { type: 'camera_invite_result', targetUserId: invTarget, result: 'gone' });
+            break;
+          }
+          sendTo(invClient, {
+            type: 'camera_invite_incoming',
+            by: client.userId,
+            byName: client.displayName,
+            roomName: client.roomId,
+          });
+          sendTo(client, { type: 'camera_invite_sent', targetUserId: invTarget });
+          break;
+        }
+        case 'camera_invite_result': {
+          // §4: the invited participant answers; declined stays calm (no
+          // repeated prompts) and the 30s cooldown limits spam.
+          const invResult = msg.result === 'accepted' ? 'accepted' : msg.result === 'declined' ? 'declined' : '';
+          if (!invResult) break;
+          notifyHostsOnly(client.roomId, {
+            type: 'camera_invite_result',
+            targetUserId: client.userId,
+            targetName: client.displayName,
+            result: invResult,
+          });
+          break;
+        }
+        case 'recording_action': {
+          // §6: only the host/moderator controls recording; the state is
+          // broadcast so every participant and late joiner sees the truth.
+          if (!isModeratorOf(client)) {
+            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه التحكم بالتسجيل.' });
+            break;
+          }
+          const recAction = String(msg.action || '');
+          if (recAction === 'start') {
+            roomRecordingStates.set(client.roomId, {
+              active: true,
+              paused: false,
+              startedBy: client.userId,
+              startedByName: client.displayName,
+              startedAt: Date.now(),
+            });
+            broadcastRoom(client.roomId, {
+              type: 'recording_state',
+              recording: roomRecordingStates.get(client.roomId),
+              startedBy: client.userId,
+            });
+          } else if (recAction === 'pause' || recAction === 'resume') {
+            const rec = roomRecordingStates.get(client.roomId);
+            if (rec && rec.startedBy === client.userId) {
+              rec.paused = recAction === 'pause';
+              broadcastRoom(client.roomId, { type: 'recording_state', recording: rec });
+            }
+          } else if (recAction === 'stop') {
+            const rec = roomRecordingStates.get(client.roomId);
+            roomRecordingStates.delete(client.roomId);
+            broadcastRoom(client.roomId, {
+              type: 'recording_state',
+              recording: null,
+              stoppedBy: client.userId,
+              hadRecording: Boolean(rec),
+            });
+          }
+          break;
+        }
+        case 'recording_consent_ack': {
+          // §6 privacy: participants acknowledge the recording notice; the
+          // host sees who acknowledged (no silent participation).
+          notifyHostsOnly(client.roomId, {
+            type: 'recording_consent',
+            userId: client.userId,
+            name: client.displayName,
+          });
           break;
         }
         case 'screen_share_request': {

@@ -329,6 +329,13 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [libraryMode, setLibraryMode] = useState<'hub' | 'full'>('full');
   const [journeyTab, setJourneyTab] = useState<'overview' | 'cefr' | 'reports'>('overview');
   const [communityRoomId, setCommunityRoomId] = useState<string | undefined>(undefined);
+  // Expansion §7: #/invite/<token> deep link — unauthenticated visitors land
+  // on login; after auth the invite resolves and routes into the room.
+  const [pendingInviteToken, setPendingInviteToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const m = /^#\/invite\/([A-Za-z0-9_-]{20,80})$/.exec(window.location.hash || '');
+    return m ? m[1] : '';
+  });
   const [searchOpen, setSearchOpen] = useState(false);
 
   useEffect(() => {
@@ -337,6 +344,35 @@ const DeutschFlowWorkspace: React.FC = () => {
       setAccountOpen(false);
     }
   }, [initializing, session]);
+
+  // Expansion §7: resolve the pending room invitation once authenticated.
+  useEffect(() => {
+    if (initializing || !session || !pendingInviteToken) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { resolveRoomInvite } = await import('./services/liveCommunityApi');
+        const res = await resolveRoomInvite(pendingInviteToken);
+        if (cancelled || !res.invite?.roomId) return;
+        setCommunityRoomId(res.invite.roomId);
+        navigateTo('community', { communityRoomId: res.invite.roomId });
+        // clean the hash so a refresh doesn't re-trigger the invite flow
+        if (window.location.hash.startsWith('#/invite/')) {
+          history.replaceState(null, '', window.location.pathname + window.location.search + '#community');
+        }
+      } catch (err) {
+        // revoked/expired/full/friends-only — surface an accurate message
+        const message = err instanceof Error && err.message ? err.message : 'رابط الدعوة غير صالح.';
+        window.setTimeout(() => window.alert(message), 400);
+      } finally {
+        if (!cancelled) setPendingInviteToken('');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initializing, session, pendingInviteToken]);
 
   // Active modals
   const [readingArticle, setReadingArticle] = useState<NewsArticle | null>(null);

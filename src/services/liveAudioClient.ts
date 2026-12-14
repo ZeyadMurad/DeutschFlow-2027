@@ -126,6 +126,14 @@ export interface LiveAudioHandlers {
   onPeerMediaAudio?: (userId: string, stream: MediaStream | null) => void;
   onPeerScreenStream?: (userId: string, stream: MediaStream | null) => void;
   onPeerGone?: (userId: string) => void;
+  onPeerCameraStream?: (userId: string, stream: MediaStream | null) => void;
+  onCameraBlocked?: (reason: string) => void;
+  onCameraLockState?: (info: { locked: boolean; lockRoom: boolean; targetUserId: string | null; byName: string }) => void;
+  onCameraInvite?: (info: { by: string; byName: string; roomName: string }) => void;
+  onCameraInviteSent?: (info: { targetUserId: string }) => void;
+  onCameraInviteResult?: (info: { targetUserId: string; targetName?: string; result: string }) => void;
+  onRoomMediaState?: (state: { cameras: Array<{ userId: string; streamId: string; facing: string }>; cameraLockedUsers: string[]; cameraLocked: boolean; recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null }) => void;
+  onRecordingState?: (info: { recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null; startedBy?: string; stoppedBy?: string; reason?: string }) => void;
   onPeerFailed?: (userId: string) => void;
   onPlaybackBlocked?: (blocked: boolean) => void;
   onConnectionState?: (state: LiveAudioConnectionState) => void;
@@ -329,6 +337,7 @@ interface PeerCtx {
   micSender: RTCRtpSender | null;
   mediaAudioSender: RTCRtpSender | null;
   screenSender: RTCRtpSender | null;
+  cameraSender: RTCRtpSender | null;
 }
 
 interface PrevPeerStats {
@@ -358,6 +367,14 @@ export class LiveAudioSession {
   private remoteStreams = new Map<string, MediaStream>();
   private remoteMediaAudioStreams = new Map<string, MediaStream>();
   private remoteScreenStreams = new Map<string, MediaStream>();
+  // Expansion §3: camera slot SEPARATE from the presentation slot — a second
+  // video m-line per peer, routed remotely by the MediaStream id broadcast in
+  // camera_state (msid survives SDP; no transceiver-order assumptions).
+  private cameraStream: MediaStream | null = null;
+  private cameraFacing: 'user' | 'environment' = 'user';
+  private remoteCameraStreams = new Map<string, MediaStream>();
+  private peerCameraStreamIds = new Map<string, string>();
+  private cameraLockedByServer = false;
   private participantsSnapshot: LivePeerInfo[] = [];
   private localStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -1114,12 +1131,160 @@ export class LiveAudioSession {
     this.wsSend({ type: 'screen_share_decide', targetUserId, decision });
   }
 
+  hostCameraInvite(targetUserId: string): void {
+    this.wsSend({ type: 'camera_invite', targetUserId });
+  }
+
+  cameraInviteAnswer(result: 'accepted' | 'declined'): void {
+    this.wsSend({ type: 'camera_invite_result', result });
+  }
+
+  hostCameraLock(targetUserId: string | null, locked: boolean, lockRoom = false): void {
+    this.wsSend({ type: 'camera_lock', targetUserId, locked, lockRoom });
+  }
+
+  recordingAction(action: 'start' | 'stop' | 'pause' | 'resume'): void {
+    this.wsSend({ type: 'recording_action', action });
+  }
+
+  recordingConsentAck(): void {
+    this.wsSend({ type: 'recording_consent_ack' });
+  }
+
   forceStopScreenShare(targetUserId?: string, lockRoom?: boolean): void {
     const payload: Record<string, unknown> = { type: 'screen_share_force_stop' };
     if (targetUserId) payload.targetUserId = targetUserId;
     if (typeof lockRoom === 'boolean') payload.lockRoom = lockRoom;
     this.wsSend(payload);
   }
+
+  // ------------------------------------------------------------------
+  // Camera (Expansion §3) — real publication/subscription; the audio
+  // pipeline is untouched. Server camera locks are enforced locally too.
+  // ------------------------------------------------------------------
+
+  get isCameraOn(): boolean {
+    return Boolean(this.cameraStream && this.cameraStream.getVideoTracks().some((t) => t.readyState === 'live'));
+  }
+
+  get currentCameraFacing(): 'user' | 'environment' {
+    return this.cameraFacing;
+  }
+
+  getRemoteCameraStream(userId: string): MediaStream | null {
+    return this.remoteCameraStreams.get(userId) || null;
+  }
+
+  getLocalCameraStream(): MediaStream | null {
+    return this.cameraStream;
+  }
+
+  /** Local microphone stream for the recorder mixdown (§6). */
+  localVoiceStream(): MediaStream | null {
+    return this.localStream && this.localStream.getAudioTracks().some((t) => t.readyState === 'live') ? this.localStream : null;
+  }
+
+  async startCameraStream(stream: MediaStream, facing: 'user' | 'environment'): Promise<boolean> {
+    const track = stream.getVideoTracks()[0];
+    if (!track) return false;
+    // A server-side camera lock must never be bypassed (§4/§11).
+    if (this.cameraLockedByServer) {
+      stream.getTracks().forEach((t) => t.stop());
+      this.handlers.onCameraBlocked?.('locked');
+      return false;
+    }
+    if ('contentHint' in track) {
+      try {
+        track.contentHint = 'motion';
+      } catch {
+        // ignore
+      }
+    }
+    // Adaptive quality: modest defaults protect the voice-first mesh (§10).
+    try {
+      await track.applyConstraints({
+        width: { ideal: 640, max: 1280 },
+        height: { ideal: 480, max: 720 },
+        frameRate: { ideal: 15, max: 24 },
+      });
+    } catch {
+      // device may not support constraints — publish at native settings
+    }
+    this.stopCameraStream();
+    this.cameraStream = stream;
+    this.cameraFacing = facing;
+    track.onended = () => {
+      if (this.cameraStream === stream) void this.stopCameraStream();
+    };
+    const streamId = stream.id;
+    this.wsSend({ type: 'camera_on', streamId, facing });
+    for (const [, ctx] of this.peers) {
+      try {
+        const sender = ctx.pc.addTrack(track, stream);
+        ctx.cameraSender = sender;
+        this.tuneVideoSenderQuality(sender);
+      } catch {
+        // renegotiation races resolve via perfect negotiation
+      }
+    }
+    return true;
+  }
+
+  async switchCameraStream(stream: MediaStream, facing: 'user' | 'environment'): Promise<boolean> {
+    const track = stream.getVideoTracks()[0];
+    if (!track || !this.cameraStream) return false;
+    if ('contentHint' in track) {
+      try {
+        track.contentHint = 'motion';
+      } catch {
+        // ignore
+      }
+    }
+    const oldStream = this.cameraStream;
+    oldStream.getTracks().forEach((t) => t.stop());
+    this.cameraStream = stream;
+    this.cameraFacing = facing;
+    track.onended = () => {
+      if (this.cameraStream === stream) void this.stopCameraStream();
+    };
+    // msid changes with the new stream — re-broadcast so receivers re-route.
+    this.wsSend({ type: 'camera_on', streamId: stream.id, facing });
+    for (const [, ctx] of this.peers) {
+      try {
+        if (ctx.cameraSender) {
+          await ctx.cameraSender.replaceTrack(track);
+        } else {
+          ctx.cameraSender = ctx.pc.addTrack(track, stream);
+          this.tuneVideoSenderQuality(ctx.cameraSender);
+        }
+      } catch {
+        // renegotiation races resolve via perfect negotiation
+      }
+    }
+    return true;
+  }
+
+  async stopCameraStream(): Promise<void> {
+    const had = this.cameraStream;
+    this.cameraStream = null;
+    if (!had) return;
+    had.getTracks().forEach((t) => t.stop());
+    this.wsSend({ type: 'camera_off' });
+    for (const [, ctx] of this.peers) {
+      try {
+        if (ctx.cameraSender) {
+          await ctx.cameraSender.replaceTrack(null);
+          ctx.cameraSender = null;
+        }
+      } catch {
+        // peer closing
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Presentation (existing)
+  // ------------------------------------------------------------------
 
   async startScreenStream(
     stream: MediaStream,
@@ -1545,6 +1710,11 @@ export class LiveAudioSession {
     this.teardownCaptureNodes();
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.localStream = null;
+    this.cameraStream?.getTracks().forEach((t) => t.stop());
+    this.cameraStream = null;
+    this.remoteCameraStreams.clear();
+    this.peerCameraStreamIds.clear();
+    this.cameraLockedByServer = false;
     this.micEnabled = false;
     this.screenShareApproved = false;
     this.mediaRelayNeeded = false;
@@ -2534,6 +2704,89 @@ export class LiveAudioSession {
         }
         break;
       }
+      case 'camera_state': {
+        // §3: route camera video by the broadcast MediaStream id.
+        const camUserId = String(msg.userId || '');
+        if (!camUserId || camUserId === this.userId) break;
+        if (msg.on === false || !msg.streamId) {
+          this.peerCameraStreamIds.delete(camUserId);
+          if (this.remoteCameraStreams.delete(camUserId)) {
+            this.handlers.onPeerCameraStream?.(camUserId, null);
+          }
+          break;
+        }
+        this.peerCameraStreamIds.set(camUserId, String(msg.streamId));
+        break;
+      }
+      case 'camera_permission': {
+        // Server refused the camera publication (locked room / locked user).
+        if (msg.approved === false) {
+          this.cameraLockedByServer = true;
+          const had = this.cameraStream;
+          void this.stopCameraStream();
+          this.handlers.onCameraBlocked?.(String(msg.reason || 'locked'));
+          if (had) this.handlers.onCameraLockState?.({ locked: true, lockRoom: false, targetUserId: this.userId, byName: '' });
+        }
+        break;
+      }
+      case 'camera_lock_state': {
+        const lockTarget = typeof msg.targetUserId === 'string' ? msg.targetUserId : null;
+        const lockOn = msg.locked !== false;
+        if (lockTarget === this.userId || msg.lockRoom === true) {
+          this.cameraLockedByServer = lockOn && msg.lockRoom === true ? true : lockOn && lockTarget === this.userId;
+          if (lockTarget === this.userId && lockOn) void this.stopCameraStream();
+        }
+        this.handlers.onCameraLockState?.({
+          locked: lockOn,
+          lockRoom: msg.lockRoom === true,
+          targetUserId: lockTarget,
+          byName: String(msg.byName || ''),
+        });
+        break;
+      }
+      case 'camera_invite_incoming': {
+        this.handlers.onCameraInvite?.({
+          by: String(msg.by || ''),
+          byName: String(msg.byName || ''),
+          roomName: String(msg.roomName || ''),
+        });
+        break;
+      }
+      case 'camera_invite_sent': {
+        this.handlers.onCameraInviteSent?.({ targetUserId: String(msg.targetUserId || '') });
+        break;
+      }
+      case 'camera_invite_result': {
+        this.handlers.onCameraInviteResult?.({
+          targetUserId: String(msg.targetUserId || ''),
+          targetName: msg.targetName ? String(msg.targetName) : undefined,
+          result: String(msg.result || ''),
+        });
+        break;
+      }
+      case 'room_media_state': {
+        // Join-time snapshot (§9 reconcile after refresh/rejoin).
+        const cameras = (msg.cameras || []) as Array<{ userId: string; streamId: string; facing: string }>;
+        for (const c of cameras) {
+          if (c.userId && c.userId !== this.userId && c.streamId) {
+            this.peerCameraStreamIds.set(c.userId, c.streamId);
+          }
+        }
+        for (const lockedUserId of (msg.cameraLockedUsers || []) as string[]) {
+          if (lockedUserId === this.userId) this.cameraLockedByServer = true;
+        }
+        this.handlers.onRoomMediaState?.(msg as unknown as Parameters<NonNullable<LiveAudioHandlers['onRoomMediaState']>>[0]);
+        break;
+      }
+      case 'recording_state': {
+        this.handlers.onRecordingState?.({
+          recording: (msg.recording || null) as Parameters<NonNullable<LiveAudioHandlers['onRecordingState']>>[0]['recording'],
+          startedBy: msg.startedBy ? String(msg.startedBy) : undefined,
+          stoppedBy: msg.stoppedBy ? String(msg.stoppedBy) : undefined,
+          reason: msg.reason ? String(msg.reason) : undefined,
+        });
+        break;
+      }
       case 'screen_share_state': {
         const share = (msg.share || null) as ActiveScreenShare | null;
         const locked = Boolean(msg.locked);
@@ -2863,6 +3116,7 @@ export class LiveAudioSession {
       micSender: null,
       mediaAudioSender: null,
       screenSender: null,
+    cameraSender: null,
     };
     this.peers.set(otherUserId, ctx);
 
@@ -2897,6 +3151,15 @@ export class LiveAudioSession {
         this.tuneVideoSenderQuality(sender);
       }
     }
+    // Attach the active CAMERA track (§3) — own slot, own m-line.
+    if (this.cameraStream) {
+      const cTrack = this.cameraStream.getVideoTracks()[0];
+      if (cTrack) {
+        const sender = pc.addTrack(cTrack, this.cameraStream);
+        ctx.cameraSender = sender;
+        this.tuneVideoSenderQuality(sender);
+      }
+    }
 
     pc.ontrack = (event) => {
       const track = event.track;
@@ -2910,6 +3173,21 @@ export class LiveAudioSession {
       this.configureLowLatencyReceiver(event.receiver, track.kind);
       if (track.kind === 'video') {
         const vStream = new MediaStream([track]);
+        // Route by the broadcast MediaStream id (§3): camera vs presentation.
+        if (incomingStreamId && this.peerCameraStreamIds.get(otherUserId) === incomingStreamId) {
+          this.remoteCameraStreams.set(otherUserId, vStream);
+          this.handlers.onPeerCameraStream?.(otherUserId, vStream);
+          track.onended = () => {
+            if (this.remoteCameraStreams.get(otherUserId) === vStream) {
+              this.remoteCameraStreams.delete(otherUserId);
+              this.handlers.onPeerCameraStream?.(otherUserId, null);
+            }
+          };
+          track.onunmute = () => {
+            this.handlers.onPeerCameraStream?.(otherUserId, vStream);
+          };
+          return;
+        }
         this.remoteScreenStreams.set(otherUserId, vStream);
         this.handlers.onPeerScreenStream?.(otherUserId, vStream);
         track.onended = () => {
@@ -3173,6 +3451,8 @@ export class LiveAudioSession {
     this.remoteStreams.delete(userId);
     this.remoteMediaAudioStreams.delete(userId);
     this.remoteScreenStreams.delete(userId);
+    this.remoteCameraStreams.delete(userId);
+    this.peerCameraStreamIds.delete(userId);
     this.peerMediaMeta.delete(userId);
     this.peerMediaElementPlaying.delete(userId);
     this.pcmNextTime.delete(userId);

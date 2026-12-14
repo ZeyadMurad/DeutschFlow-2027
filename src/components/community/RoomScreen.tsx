@@ -40,10 +40,28 @@ import {
   Users,
   Volume2,
   X,
+  Video,
+  VideoOff,
+  SwitchCamera,
+  Circle,
+  Pause,
+  Play,
+  Link2,
+  Copy,
+  Share2,
+  RotateCcw,
+  Ban,
 } from 'lucide-react';
 import { useLiveRoom } from '../../services/liveRoomContext';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
 import { usernameAvatarUrl } from '../../services/accountApi';
+import {
+  createRoomInviteLink,
+  revokeRoomInviteLink,
+  fetchRoomRecordings,
+  deleteRoomRecording,
+  type RoomRecordingMeta,
+} from '../../services/liveCommunityApi';
 import { fetchPartnerCandidates, sendPartnerInvitation, type PartnerCandidate } from '../../services/liveCommunityApi';
 import {
   ScreenSharePickerModal,
@@ -166,6 +184,22 @@ const T = {
     hostExitEnd: 'إنهاء الغرفة للجميع',
     hostExitEndSub: 'تُغلق الجلسة فوراً ويخرج جميع المشاركين.',
     stayInRoom: 'البقاء في الغرفة',
+    camOn: 'الكاميرا مفتوحة', camOff: 'تشغيل الكاميرا', camSwitch: 'تبديل الكاميرا',
+    camErr: 'الكاميرا', camLocked: 'الكاميرا مقفلة', camInviteBtn: 'دعوة للكاميرا',
+    camLockBtn: 'قفل الكاميرا', camUnlockBtn: 'فك القفل', camLockRoom: 'قفل كاميرا الجميع',
+    camInviteTitle: 'دعوة لتشغيل الكاميرا', camInviteFrom: 'يدعوك المضيف', camAccept: 'أوافق', camDecline: 'اعتذار',
+    recStart: 'بدء التسجيل', recStop: 'إيقاف وحفظ', recPause: 'إيقاف مؤقت', recResume: 'استئناف',
+    recIndicator: 'جارٍ التسجيل', recConsentTitle: 'هذه الجلسة تُسجّل الآن',
+    recConsentBody: 'بدأ المضيف تسجيل الجلسة (الصوت والفيديو). بموافقتك يُحفظ تسجيل الجلسة للغرفة. يمكنك المغادرة إن لم ترغب.',
+    recConsentOk: 'أوافق على التسجيل', recNotice: 'التسجيل',
+    shareLink: 'رابط الغرفة', shareGen: 'إنشاء رابط دعوة', shareCopy: 'نسخ', shareCopied: 'نُسخ ✓',
+    shareNative: 'مشاركة', shareRotate: 'رابط جديد', shareRevoke: 'إبطال الرابط', shareRevoked: 'أُبطل الرابط ✓',
+    shareHint: 'الزائر يمرّ بتسجيل الدخول أولاً ثم يعود إلى هذه الغرفة تلقائياً.',
+    shareNone: 'لا يوجد رابط بعد.',
+    shareHostOnly: 'إنشاء الرابط للمضيف فقط.',
+    recordingsTitle: 'تسجيلات الغرف', recordingsOpen: 'التسجيلات', noRecordings: 'لا تسجيلات بعد.',
+    recSaved: 'حُفظ التسجيل', playRec: 'تشغيل', delRec: 'حذف', downloadRec: 'تنزيل',
+    recUploadFail: 'تعذر حفظ التسجيل',
   },
   en: {
     lobby: 'Lobby',
@@ -279,6 +313,22 @@ const T = {
     hostExitEnd: 'End Room for Everyone',
     hostExitEndSub: 'Closes the session immediately for all participants.',
     stayInRoom: 'Stay in Room',
+    camOn: 'Camera on', camOff: 'Turn camera on', camSwitch: 'Switch camera',
+    camErr: 'Camera', camLocked: 'Camera locked', camInviteBtn: 'Invite to camera',
+    camLockBtn: 'Lock camera', camUnlockBtn: 'Unlock', camLockRoom: 'Lock all cameras',
+    camInviteTitle: 'Camera invitation', camInviteFrom: 'The host invites you', camAccept: 'Accept', camDecline: 'Decline',
+    recStart: 'Start recording', recStop: 'Stop & save', recPause: 'Pause', recResume: 'Resume',
+    recIndicator: 'Recording', recConsentTitle: 'This session is being recorded',
+    recConsentBody: 'The host started recording (audio & video). Accepting lets the session recording be saved for the room. You can leave if you prefer.',
+    recConsentOk: 'I agree to recording', recNotice: 'Recording',
+    shareLink: 'Room link', shareGen: 'Create invite link', shareCopy: 'Copy', shareCopied: 'Copied ✓',
+    shareNative: 'Share', shareRotate: 'New link', shareRevoke: 'Revoke link', shareRevoked: 'Link revoked ✓',
+    shareHint: 'Visitors sign in first, then return straight to this room.',
+    shareNone: 'No link yet.',
+    shareHostOnly: 'Only the host can create the link.',
+    recordingsTitle: 'Room recordings', recordingsOpen: 'Recordings', noRecordings: 'No recordings yet.',
+    recSaved: 'Recording saved', playRec: 'Play', delRec: 'Delete', downloadRec: 'Download',
+    recUploadFail: 'Could not save the recording',
   },
   de: {
     lobby: 'Lobby',
@@ -392,6 +442,22 @@ const T = {
     hostExitEnd: 'Raum für alle beenden',
     hostExitEndSub: 'Beendet die Sitzung sofort für alle Teilnehmer.',
     stayInRoom: 'Im Raum bleiben',
+    camOn: 'Kamera an', camOff: 'Kamera einschalten', camSwitch: 'Kamera wechseln',
+    camErr: 'Kamera', camLocked: 'Kamera gesperrt', camInviteBtn: 'Zur Kamera einladen',
+    camLockBtn: 'Kamera sperren', camUnlockBtn: 'Entsperren', camLockRoom: 'Alle Kameras sperren',
+    camInviteTitle: 'Kamera-Einladung', camInviteFrom: 'Der Gastgeber lädt ein', camAccept: 'Annehmen', camDecline: 'Ablehnen',
+    recStart: 'Aufnahme starten', recStop: 'Stoppen & speichern', recPause: 'Pause', recResume: 'Fortsetzen',
+    recIndicator: 'Aufnahme', recConsentTitle: 'Diese Sitzung wird aufgezeichnet',
+    recConsentBody: 'Der Gastgeber hat die Aufnahme gestartet (Audio & Video). Mit Zustimmung wird die Sitzungsaufnahme für den Raum gespeichert. Du kannst auch gehen.',
+    recConsentOk: 'Ich stimme zu', recNotice: 'Aufnahme',
+    shareLink: 'Raum-Link', shareGen: 'Einladungslink erstellen', shareCopy: 'Kopieren', shareCopied: 'Kopiert ✓',
+    shareNative: 'Teilen', shareRotate: 'Neuer Link', shareRevoke: 'Link widerrufen', shareRevoked: 'Widerrufen ✓',
+    shareHint: 'Besucher melden sich zuerst an und kehren dann direkt in diesen Raum zurück.',
+    shareNone: 'Noch kein Link.',
+    shareHostOnly: 'Nur der Gastgeber kann den Link erstellen.',
+    recordingsTitle: 'Raumaufnahmen', recordingsOpen: 'Aufnahmen', noRecordings: 'Noch keine Aufnahmen.',
+    recSaved: 'Aufnahme gespeichert', playRec: 'Abspielen', delRec: 'Löschen', downloadRec: 'Herunterladen',
+    recUploadFail: 'Aufnahme konnte nicht gespeichert werden',
   },
 } as const;
 
@@ -500,6 +566,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [queueModalOpen, setQueueModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  // --- Expansion state (camera/record/share) ---
+  const [shareToken, setShareToken] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
+  const [recordings, setRecordings] = useState<RoomRecordingMeta[]>([]);
+  const [recordingsLoading, setRecordingsLoading] = useState(false);
   const [showAllListeners, setShowAllListeners] = useState(false);
   const [selectedPeer, setSelectedPeer] = useState<LivePeerInfo | null>(null);
 
@@ -642,6 +715,88 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
       setFriendsLoading(false);
     }
   };
+
+  // §7 room link actions — stable opaque token, host-authorized lifecycle.
+  const buildInviteUrl = (token: string) => `${window.location.origin}${window.location.pathname}#/invite/${token}`;
+  const ensureShareLink = async () => {
+    if (shareToken || shareBusy) return;
+    if (!room || !ctx.myIsModerator) return;
+    setShareBusy(true);
+    try {
+      const res = await createRoomInviteLink(room.id, { rotate: false, expiresInDays: 7 });
+      setShareToken(res.token);
+    } catch {
+      setShareToken('');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+  const rotateShareLink = async () => {
+    if (!room || !ctx.myIsModerator || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const res = await createRoomInviteLink(room.id, { rotate: true, expiresInDays: 7 });
+      setShareToken(res.token);
+      setShareCopied(false);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+  const revokeShareLink = async () => {
+    if (!room || !ctx.myIsModerator || !shareToken || shareBusy) return;
+    setShareBusy(true);
+    try {
+      await revokeRoomInviteLink(room.id, shareToken);
+      setShareToken('');
+      setShareCopied(false);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+  const copyShareLink = async () => {
+    if (!shareToken) return;
+    try {
+      await navigator.clipboard.writeText(buildInviteUrl(shareToken));
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2500);
+    } catch {
+      // clipboard unavailable — the readable link is shown for manual copy
+    }
+  };
+  const nativeShareLink = async () => {
+    if (!shareToken) return;
+    const url = buildInviteUrl(shareToken);
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: room?.title || 'DeutschFlow', text: 'انضم إلى غرفتي على DeutschFlow', url });
+        return;
+      } catch {
+        // user dismissed the sheet
+      }
+    }
+    await copyShareLink();
+  };
+  const openRecordings = async () => {
+    setRecordingsOpen(true);
+    setRecordingsLoading(true);
+    try {
+      const res = await fetchRoomRecordings();
+      setRecordings(res.recordings);
+    } catch {
+      setRecordings([]);
+    } finally {
+      setRecordingsLoading(false);
+    }
+  };
+  const fmtBytes = (n: number) => (n > 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+  const recElapsedText = ctx.recording
+    ? `${String(Math.floor(ctx.recordingElapsed / 60)).padStart(2, '0')}:${String(ctx.recordingElapsed % 60).padStart(2, '0')}`
+    : '';
+  const myDisplayName = ctx.participants.find((p) => p.userId === ctx.myUserId)?.name || t.you;
+  const camTiles: LivePeerInfo[] = Object.keys(ctx.remoteCameraStreams)
+    .map((uid) => ctx.participants.find((p) => p.userId === uid))
+    .filter((p): p is LivePeerInfo => Boolean(p));
+  const anyCameraActive = Boolean(ctx.localCameraStream) || camTiles.length > 0;
 
   const inviteFriend = async (userId: string) => {
     try {
@@ -870,6 +1025,70 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           </div>
         ) : null}
       </div>
+
+      {/* §3 CAMERA GRID — real published video tiles (Zoom-like, DeutschFlow identity) */}
+      {anyCameraActive ? (
+        <div className="mx-3 mb-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {/* my camera tile */}
+          {ctx.localCameraStream ? (
+            <div className="relative overflow-hidden rounded-2xl border border-[#F3CF68]/50 bg-[#041B18] shadow-lg" style={{ aspectRatio: '4/3' }}>
+              <video
+                ref={(el) => {
+                  if (el && el.srcObject !== ctx.localCameraStream) el.srcObject = ctx.localCameraStream;
+                }}
+                autoPlay
+                playsInline
+                muted
+                className="h-full w-full scale-x-[-1] object-cover"
+              />
+              <span className="absolute bottom-1.5 start-1.5 rounded-lg bg-black/55 px-2 py-0.5 text-[10px] font-bold text-white">
+                {myDisplayName} ({t.you})
+              </span>
+              <span className="absolute end-1.5 top-1.5 flex gap-1">
+                <button type="button" onClick={() => void ctx.switchCameraFacing()} disabled={ctx.cameraSwitching}
+                  title={t.camSwitch}
+                  className="grid h-7 w-7 place-items-center rounded-full bg-black/55 text-white hover:bg-black/75">
+                  <SwitchCamera className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" onClick={() => void ctx.toggleCamera()} title={t.camOff}
+                  className="grid h-7 w-7 place-items-center rounded-full bg-red-600/85 text-white hover:bg-red-600">
+                  <VideoOff className="h-3.5 w-3.5" />
+                </button>
+              </span>
+            </div>
+          ) : null}
+          {/* remote camera tiles */}
+          {camTiles.map((peer) => (
+            <div key={peer.userId} className="group relative overflow-hidden rounded-2xl border border-[#3EF2DF]/40 bg-[#041B18] shadow" style={{ aspectRatio: '4/3' }}>
+              <video
+                ref={(el) => {
+                  if (!el) return;
+                  const stream = ctx.remoteCameraStreams[peer.userId];
+                  if (stream && el.srcObject !== stream) {
+                    el.srcObject = stream;
+                    el.play().catch(() => undefined);
+                  }
+                }}
+                autoPlay
+                playsInline
+                className="h-full w-full object-cover"
+              />
+              <span className="absolute bottom-1.5 start-1.5 max-w-[75%] truncate rounded-lg bg-black/55 px-2 py-0.5 text-[10px] font-bold text-white">
+                {peer.name} · {peer.role === 'host' ? t.host : ''}
+              </span>
+              {ctx.myIsModerator && peer.userId !== ctx.myUserId ? (
+                <span className="absolute end-1.5 top-1.5 hidden gap-1 group-hover:flex">
+                  <button type="button" onClick={() => ctx.hostCameraLock(peer.userId, !ctx.cameraLockedUsers.includes(peer.userId))}
+                    title={ctx.cameraLockedUsers.includes(peer.userId) ? t.camUnlockBtn : t.camLockBtn}
+                    className="grid h-7 w-7 place-items-center rounded-full bg-black/55 text-[#F3CF68] hover:bg-black/75">
+                    <Ban className="h-3.5 w-3.5" />
+                  </button>
+                </span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {/* Audience Listeners section (IMG_95e88d9d) */}
       <div className="mx-3 rounded-2xl bg-[#051B27]/85 border border-white/10 px-4 py-3 backdrop-blur-md">
@@ -1264,6 +1483,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#083029] border border-[#3EF2DF]/25 px-3 py-1 text-xs font-extrabold">
                 <span className="h-2 w-2 rounded-full bg-[#34D399] shadow-[0_0_8px_#34D399] animate-pulse" /> {t.live}
               </span>
+              {ctx.recording?.active ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600/90 px-2.5 py-1 text-[11px] font-bold text-white">
+                  <Circle className="h-2.5 w-2.5 fill-white animate-pulse" /> {t.recIndicator} {recElapsedText}
+                </span>
+              ) : null}
             </div>
 
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/10 px-3 py-1 text-xs font-bold text-white/95">
@@ -1564,6 +1788,55 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   {ctx.micState === 'on' ? t.micOn : t.micOff}
                 </span>
               </button>
+            ) : null}
+
+            {/* §3 CAMERA — real publication beside the microphone (§8) */}
+            <button
+              type="button"
+              onClick={() => void ctx.toggleCamera()}
+              className="flex flex-col items-center gap-1"
+              title={ctx.cameraOn ? t.camOn : t.camOff}
+            >
+              <span
+                className={`grid h-11 w-11 place-items-center rounded-full transition ${
+                  ctx.cameraOn
+                    ? 'bg-[#064E42] text-[#3EF2DF] ring-2 ring-[#3EF2DF]/50'
+                    : 'bg-white/10 text-white hover:bg-white/15'
+                }`}
+              >
+                {ctx.cameraOn ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+              </span>
+              <span className="text-[10px] font-bold text-white/80">
+                {ctx.cameraOn ? t.camOn : t.camOff}
+              </span>
+            </button>
+
+            {/* §6 RECORDING — moderator-authorized, consent-gated */}
+            {ctx.myIsModerator && !ctx.recording?.active ? (
+              <button type="button" onClick={ctx.startRecording} className="flex flex-col items-center gap-1" title={t.recStart}>
+                <span className="grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white hover:bg-white/15">
+                  <Circle className="h-5 w-5" />
+                </span>
+                <span className="text-[10px] font-bold text-white/80">{t.recStart}</span>
+              </button>
+            ) : null}
+            {ctx.recording?.active ? (
+              <div className="flex items-center gap-1.5">
+                <button type="button" onClick={ctx.recording.paused ? ctx.resumeRecording : ctx.pauseRecording}
+                  className="flex flex-col items-center gap-1" title={ctx.recording.paused ? t.recResume : t.recPause}>
+                  <span className="grid h-11 w-11 place-items-center rounded-full bg-red-600/90 text-white animate-pulse">
+                    {ctx.recording.paused ? <Play className="h-5 w-5" /> : <Pause className="h-5 w-5" />}
+                  </span>
+                  <span className="text-[10px] font-bold text-white/80">{ctx.recording.paused ? t.recResume : recElapsedText}</span>
+                </button>
+                <button type="button" onClick={() => void ctx.stopRecording()} disabled={ctx.recordingBusy}
+                  className="flex flex-col items-center gap-1" title={t.recStop}>
+                  <span className="grid h-11 w-11 place-items-center rounded-full bg-red-700 text-white">
+                    <Square className="h-4.5 w-4.5" />
+                  </span>
+                  <span className="text-[10px] font-bold text-white/80">{t.recStop}</span>
+                </button>
+              </div>
             ) : null}
 
             <button
@@ -2239,6 +2512,47 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 <X className="h-5 w-5" />
               </button>
             </div>
+            {/* §7 SHAREABLE ROOM LINK — same invite dialog, token-based */}
+            <div className="mb-3 rounded-2xl border border-[#3EF2DF]/25 bg-[#05221F]/60 p-3.5">
+              <p className="mb-2 flex items-center gap-1.5 text-[11px] font-extrabold text-[#3EF2DF]">
+                <Link2 className="h-3.5 w-3.5" /> {t.shareLink}
+              </p>
+              {!ctx.myIsModerator ? (
+                <p className="text-[11px] text-white/60">{t.shareHostOnly}</p>
+              ) : !shareToken ? (
+                <button type="button" onClick={() => void ensureShareLink()} disabled={shareBusy}
+                  className="w-full rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] py-2.5 text-xs font-extrabold text-[#041B18] disabled:opacity-60">
+                  {shareBusy ? <Loader2 className="mx-auto h-4 w-4 animate-spin" /> : t.shareGen}
+                </button>
+              ) : (
+                <>
+                  <div className="mb-2 flex items-center gap-1.5">
+                    <code className="min-w-0 flex-1 truncate rounded-lg bg-black/40 px-2 py-1.5 text-[10px] text-[#A9C9C3]" dir="ltr">
+                      {buildInviteUrl(shareToken)}
+                    </code>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button type="button" onClick={() => void copyShareLink()}
+                      className="rounded-xl bg-[#0B453B] py-2 text-[11px] font-bold text-[#3EF2DF]">
+                      {shareCopied ? t.shareCopied : <><Copy className="me-1 inline h-3 w-3" />{t.shareCopy}</>}
+                    </button>
+                    <button type="button" onClick={() => void nativeShareLink()}
+                      className="rounded-xl bg-[#0B453B] py-2 text-[11px] font-bold text-[#3EF2DF]">
+                      <Share2 className="me-1 inline h-3 w-3" />{t.shareNative}
+                    </button>
+                    <button type="button" onClick={() => void rotateShareLink()} disabled={shareBusy}
+                      className="rounded-xl bg-[#0B453B] py-2 text-[11px] font-bold text-[#3EF2DF] disabled:opacity-60">
+                      <RotateCcw className="me-1 inline h-3 w-3" />{t.shareRotate}
+                    </button>
+                  </div>
+                  <button type="button" onClick={() => void revokeShareLink()} disabled={shareBusy}
+                    className="mt-1.5 w-full rounded-xl border border-red-500/40 py-1.5 text-[11px] font-bold text-red-300 disabled:opacity-60">
+                    <Ban className="me-1 inline h-3 w-3" />{t.shareRevoke}
+                  </button>
+                  <p className="mt-1.5 text-[10px] leading-relaxed text-white/50">{t.shareHint}</p>
+                </>
+              )}
+            </div>
             {friendsLoading ? (
               <div className="grid place-items-center py-6">
                 <Loader2 className="h-6 w-6 animate-spin text-[#E5B94F]" />
@@ -2447,6 +2761,60 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         presenter={presenter}
         initialBoardMode={shareBoardEditMode}
       />
+
+      {/* §4 CAMERA INVITATION — explicit consent, no auto-activation */}
+      {ctx.cameraInvite ? (
+        <div className="fixed inset-0 z-[92] grid place-items-center bg-black/55 px-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 text-center shadow-2xl dark:bg-[#062924]">
+            <span className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-full bg-gradient-to-br from-[#F3CF68] to-[#C8962E]">
+              <Video className="h-6 w-6 text-[#041B18]" />
+            </span>
+            <h3 className="text-base font-extrabold text-[#071C2B] dark:text-white">{t.camInviteTitle}</h3>
+            <p className="mt-1 text-xs text-[#77817E] dark:text-[#A9C9C3]">
+              {ctx.cameraInvite.byName} · {t.camInviteFrom}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={() => ctx.answerCameraInvite(true)}
+                className="flex-1 rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] py-2.5 text-sm font-extrabold text-[#041B18]">
+                {t.camAccept}
+              </button>
+              <button type="button" onClick={() => ctx.answerCameraInvite(false)}
+                className="flex-1 rounded-xl border border-[#0D4A42]/20 py-2.5 text-sm font-bold text-[#77817E] dark:text-[#A9C9C3]">
+                {t.camDecline}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* §6 RECORDING CONSENT — mandatory before participating in a recording */}
+      {ctx.recordingConsentNeeded && ctx.recording?.active && !ctx.recordingAcked ? (
+        <div className="fixed inset-0 z-[93] grid place-items-center bg-black/65 px-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 text-center shadow-2xl dark:bg-[#062924]">
+            <span className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-full bg-red-600">
+              <Circle className="h-6 w-6 fill-white text-white" />
+            </span>
+            <h3 className="text-base font-extrabold text-[#071C2B] dark:text-white">{t.recConsentTitle}</h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-[#77817E] dark:text-[#A9C9C3]">{t.recConsentBody}</p>
+            <button type="button" onClick={ctx.ackRecordingConsent}
+              className="mt-4 w-full rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] py-2.5 text-sm font-extrabold text-[#041B18]">
+              {t.recConsentOk}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* toasts: camera errors + notices */}
+      {ctx.cameraError ? (
+        <div className="fixed top-16 inset-x-3 z-[88] mx-auto max-w-sm rounded-xl border border-amber-300/40 bg-[#2A2208]/95 px-4 py-2.5 text-center text-xs font-bold text-[#F3CF68]">
+          {t.camErr}: {ctx.cameraError}
+        </div>
+      ) : null}
+      {ctx.cameraInviteNotice || ctx.recordingNotice ? (
+        <div className="fixed top-16 inset-x-3 z-[88] mx-auto max-w-sm rounded-xl border border-[#3EF2DF]/40 bg-[#05221F]/95 px-4 py-2.5 text-center text-xs font-bold text-[#3EF2DF]">
+          {ctx.cameraInviteNotice || ctx.recordingNotice}
+        </div>
+      ) : null}
     </div>
   );
 };

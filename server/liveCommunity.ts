@@ -172,6 +172,34 @@ async function ensureLiveTables(): Promise<boolean> {
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS reminder_30_sent boolean NOT NULL DEFAULT false`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS cover_data text`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS duration_minutes integer NOT NULL DEFAULT 60`);
+    // §7 shareable room links: opaque room-scoped invitation tokens.
+    await query(`CREATE TABLE IF NOT EXISTS live_room_invites (
+      id          bigserial PRIMARY KEY,
+      token       text NOT NULL UNIQUE,
+      room_id     text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+      created_by  uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+      expires_at  timestamptz,
+      revoked_at  timestamptz,
+      created_at  timestamptz NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_live_room_invites_room ON live_room_invites(room_id)`);
+    // §6 meeting recordings: consent-gated composite recordings (mesh
+    // topology → recorded at the authorizing moderator's client, coordinated
+    // + stored server-side; bytes PRIVATE, playback session-verified).
+    await query(`CREATE TABLE IF NOT EXISTS live_recordings (
+      id               text PRIMARY KEY,
+      room_id          text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+      room_title       text NOT NULL DEFAULT '',
+      recorded_by      uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+      duration_seconds integer NOT NULL DEFAULT 0,
+      size_bytes       integer NOT NULL DEFAULT 0,
+      mime             text NOT NULL DEFAULT 'video/webm',
+      participants     integer NOT NULL DEFAULT 0,
+      status           text NOT NULL DEFAULT 'ready' CHECK (status IN ('ready','failed')),
+      data             bytea NOT NULL,
+      created_at       timestamptz NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE INDEX IF NOT EXISTS idx_live_recordings_room ON live_recordings(room_id, created_at DESC)`);
     await query(`ALTER TABLE live_room_participants ADD COLUMN IF NOT EXISTS is_moderator boolean NOT NULL DEFAULT false`);
     await query(`ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS interests text NOT NULL DEFAULT ''`);
     await query(`ALTER TABLE live_speaking_requests ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT ''`);
@@ -1959,6 +1987,243 @@ export function createLiveCommunityRouter(): express.Router {
   });
 
   // ----- Teacher feedback (6-score rubric + general comments + suggestions) -----
+  // ----- §7 shareable room links (existing invite system, token-based) ----
+  router.post('/api/live/rooms/:id/invites', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.owner_id !== session.sub) {
+      res.status(403).json({ error: 'المضيف فقط يمكنه إنشاء روابط الدعوة.' });
+      return;
+    }
+    if (room.status === 'ended') {
+      res.status(409).json({ error: 'الغرفة منتهية — لا يمكن إنشاء رابط لها.' });
+      return;
+    }
+    // Rotate: revoke previous active tokens for this room (§7 lifecycle).
+    const rotate = (req.body || {}).rotate !== false;
+    if (rotate) {
+      await query(`UPDATE live_room_invites SET revoked_at = now() WHERE room_id = $1 AND revoked_at IS NULL`, [room.id]);
+    }
+    const token = crypto.randomBytes(24).toString('base64url'); // opaque, unguessable
+    const expiresInDays = Math.min(30, Math.max(1, Number((req.body || {}).expiresInDays) || 7));
+    await query(
+      `INSERT INTO live_room_invites (token, room_id, created_by, expires_at)
+       VALUES ($1, $2, $3, now() + ($4 || ' days')::interval)`,
+      [token, room.id, session.sub, String(expiresInDays)]
+    );
+    res.status(201).json({ ok: true, token, expiresInDays });
+  });
+
+  router.delete('/api/live/rooms/:id/invites/:token', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.owner_id !== session.sub) {
+      res.status(403).json({ error: 'المضيف فقط يمكنه إبطال روابط الدعوة.' });
+      return;
+    }
+    const upd = await query(
+      `UPDATE live_room_invites SET revoked_at = now() WHERE token = $1 AND room_id = $2 AND revoked_at IS NULL RETURNING id`,
+      [sanitize(req.params.token, 64), room.id]
+    );
+    res.json({ ok: true, revoked: upd.rows.length > 0 });
+  });
+
+  router.get('/api/live/invite/:token', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    await expireInvitations();
+    const session = req.userSession!;
+    const token = sanitize(req.params.token, 64);
+    if (!/^[A-Za-z0-9_-]{20,80}$/.test(token)) {
+      res.status(400).json({ error: 'رابط الدعوة غير صالح.' });
+      return;
+    }
+    const rows = await query<Record<string, unknown>>(
+      `SELECT r.id, r.title, r.status, r.room_type, r.cefr, r.capacity, r.scheduled_at,
+              up.username AS host_username, up.display_name AS host_name,
+              i.expires_at, i.revoked_at
+       FROM live_room_invites i
+       JOIN live_rooms r ON r.id = i.room_id
+       JOIN user_profiles up ON up.user_id = r.owner_id
+       WHERE i.token = $1
+       ORDER BY i.created_at DESC LIMIT 1`,
+      [token]
+    );
+    const row = rows.rows[0];
+    if (!row) {
+      res.status(404).json({ error: 'رابط الدعوة غير موجود.' });
+      return;
+    }
+    const expired = row.expires_at ? new Date(String(row.expires_at)).getTime() < Date.now() : false;
+    if (row.revoked_at || expired) {
+      res.status(410).json({ error: expired ? 'انتهت صلاحية رابط الدعوة.' : 'أبطل المضيف رابط الدعوة.' });
+      return;
+    }
+    const liveCount = getRoomLiveCount(String(row.id));
+    if (row.status === 'ended') {
+      res.status(410).json({ error: 'انتهت هذه الغرفة.' });
+      return;
+    }
+    const inviteSummary = {
+      roomId: String(row.id),
+      title: String(row.title),
+      status: String(row.status),
+      hostName: row.host_name || row.host_username,
+      cefr: String(row.cefr || ''),
+    };
+    if (row.status === 'live' && liveCount >= Number(row.capacity || 0)) {
+      res.status(409).json({ error: 'الغرفة ممتلئة الآن.', invite: inviteSummary });
+      return;
+    }
+    // Visibility policy: friends rooms resolve only for accepted friends/host.
+    if (row.room_type === 'friends') {
+      const vis = await query(
+        `SELECT 1 FROM friendships f
+         WHERE ((f.user_id = $1 AND f.friend_id = (SELECT owner_id FROM live_rooms WHERE id = $2))
+             OR (f.friend_id = $1 AND f.user_id = (SELECT owner_id FROM live_rooms WHERE id = $2)))
+         LIMIT 1`,
+        [session.sub, String(row.id)]
+      );
+      if (vis.rows.length === 0) {
+        const own = await query(`SELECT 1 FROM live_rooms WHERE id = $1 AND owner_id = $2`, [String(row.id), session.sub]);
+        if (own.rows.length === 0) {
+          res.status(403).json({ error: 'هذه غرفة أصدقاء — الرابط يعمل لأصدقاء المضيف فقط.' });
+          return;
+        }
+      }
+    }
+    res.json({ ok: true, invite: { ...inviteSummary, scheduledAt: row.scheduled_at || null, liveCount, capacity: Number(row.capacity || 0) } });
+  });
+
+  // ----- §6 meeting recordings: consented, private, session-verified -----
+  router.post('/api/live/rooms/:id/recording', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.owner_id !== session.sub) {
+      res.status(403).json({ error: 'المضيف فقط يمكنه حفظ تسجيل الغرفة.' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const dataB64 = String(body.data || '');
+    const recM = /^data:(video\/webm|video\/mp4);base64,([A-Za-z0-9+/=]+)$/.exec(dataB64);
+    if (!recM) {
+      res.status(400).json({ error: 'بيانات التسجيل غير صالحة.' });
+      return;
+    }
+    const bytes = Buffer.from(recM[2], 'base64');
+    const MAX_BYTES = 64 * 1024 * 1024;
+    if (bytes.length === 0 || bytes.length > MAX_BYTES) {
+      res.status(413).json({ error: 'حجم التسجيل يتجاوز الحد الأقصى (64MB).' });
+      return;
+    }
+    const mime = recM[1];
+    const duration = Math.min(7200, Math.max(1, Number(body.durationSeconds) || 0));
+    const participants = Math.min(50, Math.max(1, Number(body.participants) || 1));
+    const title = sanitize(body.title, 80) || room.title;
+    const recId = newId();
+    await query(
+      `INSERT INTO live_recordings (id, room_id, room_title, recorded_by, duration_seconds, size_bytes, mime, participants, status, data)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'ready',$9)`,
+      [recId, room.id, title, session.sub, duration, bytes.length, mime, participants, bytes]
+    );
+    res.status(201).json({ ok: true, id: recId, sizeBytes: bytes.length });
+  });
+
+  router.get('/api/live/recordings', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.json({ recordings: [] });
+      return;
+    }
+    const session = req.userSession!;
+    // Visible when I recorded it, hosted the room, or joined that room (§6
+    // authorized playback only — never public by default).
+    const rows = await query<Record<string, unknown>>(
+      `SELECT g.id, g.room_id, g.room_title, g.duration_seconds, g.size_bytes, g.mime, g.participants, g.status, g.created_at,
+              up.username AS recorded_by_username, up.display_name AS recorded_by_name,
+              (g.recorded_by = $1) AS mine
+       FROM live_recordings g
+       JOIN user_profiles up ON up.user_id = g.recorded_by
+       WHERE g.status = 'ready' AND (
+         g.recorded_by = $1
+         OR EXISTS (SELECT 1 FROM live_rooms r WHERE r.id = g.room_id AND r.owner_id = $1)
+         OR EXISTS (SELECT 1 FROM live_room_participants p WHERE p.room_id = g.room_id AND p.user_id = $1)
+       )
+       ORDER BY g.created_at DESC LIMIT 50`,
+      [session.sub]
+    );
+    res.json({
+      recordings: rows.rows.map((r) => ({
+        id: String(r.id),
+        roomId: String(r.room_id),
+        roomTitle: String(r.room_title),
+        durationSeconds: Number(r.duration_seconds) || 0,
+        sizeBytes: Number(r.size_bytes) || 0,
+        mime: String(r.mime),
+        participants: Number(r.participants) || 0,
+        createdAt: String(r.created_at),
+        recordedByName: r.recorded_by_name || r.recorded_by_username,
+        mine: r.mine === true,
+      })),
+    });
+  });
+
+  router.get('/api/live/recordings/:id', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).end();
+      return;
+    }
+    const session = req.userSession!;
+    const recPk = sanitize(req.params.id, 40);
+    const rows = await query<Record<string, unknown>>(
+      `SELECT g.data, g.mime, g.size_bytes
+       FROM live_recordings g
+       WHERE g.id = $1 AND g.status = 'ready' AND (
+         g.recorded_by = $2
+         OR EXISTS (SELECT 1 FROM live_rooms r WHERE r.id = g.room_id AND r.owner_id = $2)
+         OR EXISTS (SELECT 1 FROM live_room_participants p WHERE p.room_id = g.room_id AND p.user_id = $2)
+       )`,
+      [recPk, session.sub]
+    );
+    const recRow = rows.rows[0];
+    if (!recRow) {
+      res.status(404).json({ error: 'التسجيل غير موجود أو لا تملك صلاحية الوصول.' });
+      return;
+    }
+    const recData = recRow.data as Buffer;
+    res.setHeader('Content-Type', String(recRow.mime || 'video/webm'));
+    res.setHeader('Content-Length', String(recData.length));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(recData);
+  });
+
+  router.delete('/api/live/recordings/:id', requireUserSession, async (req: RouterRequest, res) => {
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const session = req.userSession!;
+    const del = await query(
+      `DELETE FROM live_recordings g USING live_rooms r
+       WHERE g.id = $1 AND g.room_id = r.id AND (g.recorded_by = $2 OR r.owner_id = $2) RETURNING g.id`,
+      [sanitize(req.params.id, 40), session.sub]
+    );
+    res.json({ ok: true, deleted: del.rows.length > 0 });
+  });
+
   router.post('/api/live/rooms/:id/feedback', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;
     const room = await loadRoom(req.params.id);

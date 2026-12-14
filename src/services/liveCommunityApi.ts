@@ -491,3 +491,97 @@ export async function fetchLiveIceServers(): Promise<{
   return jsonFetch('/api/live/ice-servers');
 }
 
+
+// --- Expansion §7: shareable room links (opaque tokens) ---
+
+export interface RoomInviteInfo {
+  roomId: string;
+  title: string;
+  status: string;
+  cefr?: string;
+  hostName?: string;
+  scheduledAt?: string | null;
+  liveCount?: number;
+  capacity?: number;
+}
+
+export function createRoomInviteLink(roomId: string, opts?: { rotate?: boolean; expiresInDays?: number }): Promise<{ ok: boolean; token: string; expiresInDays: number }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invites`, {
+    method: 'POST',
+    body: JSON.stringify({ rotate: opts?.rotate !== false, expiresInDays: opts?.expiresInDays || 7 }),
+  });
+}
+
+export function revokeRoomInviteLink(roomId: string, token: string): Promise<{ ok: boolean; revoked: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invites/${encodeURIComponent(token)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({}),
+  });
+}
+
+export function resolveRoomInvite(token: string): Promise<{ ok: boolean; invite: RoomInviteInfo }> {
+  return jsonFetch(`/api/live/invite/${encodeURIComponent(token)}`);
+}
+
+// --- Expansion §6: consented meeting recordings ---
+
+export interface RoomRecordingMeta {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  durationSeconds: number;
+  sizeBytes: number;
+  mime: string;
+  participants: number;
+  createdAt: string;
+  recordedByName: string;
+  mine: boolean;
+}
+
+export async function uploadRoomRecording(roomId: string, args: {
+  blob: Blob;
+  durationSeconds: number;
+  participants: number;
+  title?: string;
+}): Promise<{ ok: boolean; id: string; sizeBytes: number }> {
+  const { getStoredAuthToken } = await import('./api');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = getStoredAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  // data URL base64 (≤64MB file) — the scoped 96MB body limit covers it
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result));
+    fr.onerror = () => reject(new Error('read'));
+    fr.readAsDataURL(args.blob);
+  });
+  const res = await fetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ data: dataUrl, durationSeconds: args.durationSeconds, participants: args.participants, title: args.title }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(String(data.error || `HTTP ${res.status}`));
+  }
+  return data as { ok: boolean; id: string; sizeBytes: number };
+}
+
+export function fetchRoomRecordings(): Promise<{ recordings: RoomRecordingMeta[] }> {
+  return jsonFetch('/api/live/recordings');
+}
+
+/** Authorized, session-verified playback/download (never public). */
+export async function fetchRoomRecordingBlob(id: string): Promise<Blob> {
+  const { getStoredAuthToken } = await import('./api');
+  const headers: Record<string, string> = {};
+  const token = getStoredAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`/api/live/recordings/${encodeURIComponent(id)}`, { headers });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+}
+
+export function deleteRoomRecording(id: string): Promise<{ ok: boolean; deleted: boolean }> {
+  return jsonFetch(`/api/live/recordings/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({}) });
+}
