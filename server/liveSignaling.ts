@@ -83,6 +83,7 @@ const roomCameraStates = new Map<string, Map<string, RoomCameraEntry>>();
 const roomCameraLockedUsers = new Map<string, Set<string>>();
 const roomCameraLocked = new Map<string, boolean>();
 const cameraInviteCooldown = new Map<string, number>(); // `${roomId}:${target}` → ts
+const micInviteCooldown = new Map<string, number>(); // `${roomId}:${target}` → ts
 export interface RoomRecordingState { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number; }
 const roomRecordingStates = new Map<string, RoomRecordingState>();
 const CAMERA_INVITE_COOLDOWN_MS = 30_000;
@@ -284,8 +285,11 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       roomCameraLockedUsers.delete(client.roomId);
       roomCameraLocked.delete(client.roomId);
       roomRecordingStates.delete(client.roomId);
-      for (const k of [...cameraInviteCooldown.keys()]) {
-        if (k.startsWith(`${client.roomId}:`)) cameraInviteCooldown.delete(k);
+      for (const k of [...cameraInviteCooldown.keys(), ...micInviteCooldown.keys()]) {
+        if (k.startsWith(`${client.roomId}:`)) {
+          cameraInviteCooldown.delete(k);
+          micInviteCooldown.delete(k);
+        }
       }
     }
   }
@@ -867,6 +871,59 @@ export function attachLiveSignaling(server: http.Server): void {
             },
             client.userId
           );
+          break;
+        }
+        case 'mic_force_mute': {
+          // §4 Zoom parity: moderator mutes a participant NOW — server sets
+          // the authoritative state and the target's client turns its mic off.
+          if (!isModeratorOf(client)) {
+            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه كتم المشاركين.' });
+            break;
+          }
+          const fmTarget = String(msg.target || '');
+          if (!fmTarget || fmTarget === client.userId) break;
+          const fmClient = rooms.get(client.roomId)?.get(fmTarget);
+          if (!fmClient || (fmClient.role === 'host' && client.role !== 'host')) break;
+          fmClient.micMuted = true;
+          sendTo(fmClient, { type: 'mic_force_muted', by: client.userId, byName: client.displayName });
+          broadcastPresence(client.roomId);
+          break;
+        }
+        case 'mic_invite': {
+          // §4 Zoom parity: moderator ASKS a participant to unmute — the
+          // participant decides (accept opens their mic directly, decline is
+          // calm), with the same 30s anti-spam cooldown as camera invites.
+          if (!isModeratorOf(client)) {
+            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه طلب فتح الميكروفون.' });
+            break;
+          }
+          const miTarget = String(msg.target || '');
+          if (!miTarget || miTarget === client.userId) break;
+          const miKey = `${client.roomId}:${miTarget}`;
+          const miLast = micInviteCooldown.get(miKey) || 0;
+          if (Date.now() - miLast < CAMERA_INVITE_COOLDOWN_MS) {
+            sendTo(client, { type: 'mic_invite_result', targetUserId: miTarget, result: 'cooldown', cooldownMs: CAMERA_INVITE_COOLDOWN_MS });
+            break;
+          }
+          micInviteCooldown.set(miKey, Date.now());
+          const miClient = rooms.get(client.roomId)?.get(miTarget);
+          if (!miClient) {
+            sendTo(client, { type: 'mic_invite_result', targetUserId: miTarget, result: 'gone' });
+            break;
+          }
+          sendTo(miClient, { type: 'mic_invite_incoming', by: client.userId, byName: client.displayName });
+          sendTo(client, { type: 'mic_invite_sent', targetUserId: miTarget });
+          break;
+        }
+        case 'mic_invite_result': {
+          const miResult = msg.result === 'accepted' ? 'accepted' : msg.result === 'declined' ? 'declined' : '';
+          if (!miResult) break;
+          notifyHostsOnly(client.roomId, {
+            type: 'mic_invite_result',
+            targetUserId: client.userId,
+            targetName: client.displayName,
+            result: miResult,
+          });
           break;
         }
         case 'camera_on': {

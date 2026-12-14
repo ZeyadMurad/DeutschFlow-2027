@@ -130,6 +130,10 @@ export interface LiveAudioHandlers {
   onCameraBlocked?: (reason: string) => void;
   onCameraLockState?: (info: { locked: boolean; lockRoom: boolean; targetUserId: string | null; byName: string }) => void;
   onCameraInvite?: (info: { by: string; byName: string; roomName: string }) => void;
+  onMicForceMuted?: (byName: string) => void;
+  onMicInvite?: (info: { by: string; byName: string }) => void;
+  onMicInviteSent?: (info: { targetUserId: string }) => void;
+  onMicInviteResult?: (info: { targetUserId: string; targetName?: string; result: string }) => void;
   onCameraInviteSent?: (info: { targetUserId: string }) => void;
   onCameraInviteResult?: (info: { targetUserId: string; targetName?: string; result: string }) => void;
   onRoomMediaState?: (state: { cameras: Array<{ userId: string; streamId: string; facing: string }>; cameraLockedUsers: string[]; cameraLocked: boolean; recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null }) => void;
@@ -375,6 +379,39 @@ export class LiveAudioSession {
   private remoteCameraStreams = new Map<string, MediaStream>();
   private peerCameraStreamIds = new Map<string, string>();
   private cameraLockedByServer = false;
+  // §3 race fix: a remote video track can arrive BEFORE its camera_state
+  // (camera_on) broadcast — route it provisionally to the presentation slot,
+  // remember it, and MOVE it to the camera slot when the broadcast lands.
+  private screenRoutedByPeer = new Map<string, { streamId: string; vStream: MediaStream }>();
+  private cameraRoutedByPeer = new Map<string, { streamId: string; vStream: MediaStream }>();
+
+  private moveToCameraSlot(peerId: string, streamId: string): void {
+    const routed = this.screenRoutedByPeer.get(peerId);
+    if (!routed || routed.streamId !== streamId) return;
+    const vStream = routed.vStream;
+    this.screenRoutedByPeer.delete(peerId);
+    if (this.remoteScreenStreams.get(peerId) === vStream) {
+      this.remoteScreenStreams.delete(peerId);
+      this.handlers.onPeerScreenStream?.(peerId, null);
+    }
+    this.remoteCameraStreams.set(peerId, vStream);
+    this.cameraRoutedByPeer.set(peerId, { streamId, vStream });
+    this.handlers.onPeerCameraStream?.(peerId, vStream);
+  }
+
+  private moveToScreenSlot(peerId: string, streamId: string): void {
+    const routed = this.cameraRoutedByPeer.get(peerId);
+    if (!routed || routed.streamId !== streamId) return;
+    const vStream = routed.vStream;
+    this.cameraRoutedByPeer.delete(peerId);
+    if (this.remoteCameraStreams.get(peerId) === vStream) {
+      this.remoteCameraStreams.delete(peerId);
+      this.handlers.onPeerCameraStream?.(peerId, null);
+    }
+    this.remoteScreenStreams.set(peerId, vStream);
+    this.screenRoutedByPeer.set(peerId, { streamId, vStream });
+    this.handlers.onPeerScreenStream?.(peerId, vStream);
+  }
   private participantsSnapshot: LivePeerInfo[] = [];
   private localStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -1107,6 +1144,20 @@ export class LiveAudioSession {
     this.wsSend({ type: 'mute_request', target });
   }
 
+  /** §4 Zoom parity: moderator FORCE-mutes a participant (server-enforced). */
+  hostMicForceMute(target: string): void {
+    this.wsSend({ type: 'mic_force_mute', target });
+  }
+
+  /** §4 Zoom parity: moderator ASKS a participant to unmute (consent-first). */
+  hostMicInvite(target: string): void {
+    this.wsSend({ type: 'mic_invite', target });
+  }
+
+  micInviteAnswer(result: 'accepted' | 'declined'): void {
+    this.wsSend({ type: 'mic_invite_result', result });
+  }
+
   hostRemove(target: string): void {
     this.wsSend({ type: 'remove', target });
   }
@@ -1714,6 +1765,8 @@ export class LiveAudioSession {
     this.cameraStream = null;
     this.remoteCameraStreams.clear();
     this.peerCameraStreamIds.clear();
+    this.screenRoutedByPeer.clear();
+    this.cameraRoutedByPeer.clear();
     this.cameraLockedByServer = false;
     this.micEnabled = false;
     this.screenShareApproved = false;
@@ -2689,6 +2742,16 @@ export class LiveAudioSession {
         break;
       }
       case 'media_track_meta': {
+        // Presentation meta — if this peer's CAMERA slot holds the matching
+        // stream, move it to the presentation slot (routing race, other side).
+        const metaSharer = String(msg.sharerUserId || '');
+        const metaStreamId = String(msg.streamId || '');
+        if (metaSharer && metaSharer !== this.userId && metaStreamId) {
+          this.moveToScreenSlot(metaSharer, metaStreamId);
+        }
+        break;
+      }
+      case '__media_track_meta_orig': {
         const sharerId = String(msg.sharerUserId || '');
         const streamId = String(msg.streamId || '');
         const trackId = String(msg.trackId || '');
@@ -2710,12 +2773,16 @@ export class LiveAudioSession {
         if (!camUserId || camUserId === this.userId) break;
         if (msg.on === false || !msg.streamId) {
           this.peerCameraStreamIds.delete(camUserId);
+          this.cameraRoutedByPeer.delete(camUserId);
           if (this.remoteCameraStreams.delete(camUserId)) {
             this.handlers.onPeerCameraStream?.(camUserId, null);
           }
           break;
         }
         this.peerCameraStreamIds.set(camUserId, String(msg.streamId));
+        // Race fix: the video track may have landed in the presentation slot
+        // before this broadcast — move it where it belongs.
+        this.moveToCameraSlot(camUserId, String(msg.streamId));
         break;
       }
       case 'camera_permission': {
@@ -2958,6 +3025,32 @@ export class LiveAudioSession {
         this.handlers.onMuteRequest?.(String(msg.by || ''));
         break;
       }
+      case 'mic_force_muted': {
+        // §4 Zoom parity: the moderator muted this user directly — mic goes
+        // off NOW (not a request). Audio pipeline untouched otherwise.
+        this.disableMic();
+        this.handlers.onMicForceMuted?.(String(msg.byName || msg.by || ''));
+        break;
+      }
+      case 'mic_invite_incoming': {
+        this.handlers.onMicInvite?.({
+          by: String(msg.by || ''),
+          byName: String(msg.byName || ''),
+        });
+        break;
+      }
+      case 'mic_invite_sent': {
+        this.handlers.onMicInviteSent?.({ targetUserId: String(msg.targetUserId || '') });
+        break;
+      }
+      case 'mic_invite_result': {
+        this.handlers.onMicInviteResult?.({
+          targetUserId: String(msg.targetUserId || ''),
+          targetName: msg.targetName ? String(msg.targetName) : undefined,
+          result: String(msg.result || ''),
+        });
+        break;
+      }
       case 'removed': {
         this.stopLocalScreenOnly();
         this.closedByUser = true;
@@ -3176,10 +3269,14 @@ export class LiveAudioSession {
         // Route by the broadcast MediaStream id (§3): camera vs presentation.
         if (incomingStreamId && this.peerCameraStreamIds.get(otherUserId) === incomingStreamId) {
           this.remoteCameraStreams.set(otherUserId, vStream);
+          if (incomingStreamId) {
+            this.cameraRoutedByPeer.set(otherUserId, { streamId: incomingStreamId, vStream });
+          }
           this.handlers.onPeerCameraStream?.(otherUserId, vStream);
           track.onended = () => {
             if (this.remoteCameraStreams.get(otherUserId) === vStream) {
               this.remoteCameraStreams.delete(otherUserId);
+              this.cameraRoutedByPeer.delete(otherUserId);
               this.handlers.onPeerCameraStream?.(otherUserId, null);
             }
           };
@@ -3189,10 +3286,14 @@ export class LiveAudioSession {
           return;
         }
         this.remoteScreenStreams.set(otherUserId, vStream);
+        if (incomingStreamId) {
+          this.screenRoutedByPeer.set(otherUserId, { streamId: incomingStreamId, vStream });
+        }
         this.handlers.onPeerScreenStream?.(otherUserId, vStream);
         track.onended = () => {
           if (this.remoteScreenStreams.get(otherUserId) === vStream) {
             this.remoteScreenStreams.delete(otherUserId);
+            this.screenRoutedByPeer.delete(otherUserId);
             this.handlers.onPeerScreenStream?.(otherUserId, null);
           }
         };
@@ -3453,6 +3554,8 @@ export class LiveAudioSession {
     this.remoteScreenStreams.delete(userId);
     this.remoteCameraStreams.delete(userId);
     this.peerCameraStreamIds.delete(userId);
+    this.screenRoutedByPeer.delete(userId);
+    this.cameraRoutedByPeer.delete(userId);
     this.peerMediaMeta.delete(userId);
     this.peerMediaElementPlaying.delete(userId);
     this.pcmNextTime.delete(userId);

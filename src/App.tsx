@@ -355,17 +355,28 @@ const DeutschFlowWorkspace: React.FC = () => {
         const res = await resolveRoomInvite(pendingInviteToken);
         if (cancelled || !res.invite?.roomId) return;
         setCommunityRoomId(res.invite.roomId);
-        navigateTo('community', { communityRoomId: res.invite.roomId });
+        // Let the login flow finish its own navigation first, then land on
+        // the community with the invited room selected (§7). Navigated twice
+        // (700ms + 2500ms) so a late post-login navigation can't win.
+        const goCommunity = () => {
+          if (!cancelled) navigateTo('community', { communityRoomId: res.invite.roomId });
+        };
+        window.setTimeout(goCommunity, 700);
+        window.setTimeout(goCommunity, 2500);
         // clean the hash so a refresh doesn't re-trigger the invite flow
         if (window.location.hash.startsWith('#/invite/')) {
           history.replaceState(null, '', window.location.pathname + window.location.search + '#community');
         }
       } catch (err) {
-        // revoked/expired/full/friends-only — surface an accurate message
-        const message = err instanceof Error && err.message ? err.message : 'رابط الدعوة غير صالح.';
-        window.setTimeout(() => window.alert(message), 400);
-      } finally {
-        if (!cancelled) setPendingInviteToken('');
+        // revoked/expired/full/friends-only — surface an accurate message.
+        // 401 (not signed in yet) KEEPS the token: the effect re-runs right
+        // after login and resolves it then (§7 login → return-to-room flow).
+        const status = err instanceof Error && err.message ? err.message : '';
+        if (!status.includes('401')) {
+          const message = status || 'رابط الدعوة غير صالح.';
+          window.setTimeout(() => window.alert(message), 400);
+          if (!cancelled) setPendingInviteToken('');
+        }
       }
     })();
     return () => {

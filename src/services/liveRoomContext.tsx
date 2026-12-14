@@ -117,6 +117,12 @@ interface LiveRoomContextValue {
   cameraLockedUsers: string[];
   cameraInvite: { by: string; byName: string; roomName: string } | null;
   cameraInviteNotice: string;
+  micInvite: { by: string; byName: string } | null;
+  micNotice: string;
+  hostMicForceMute: (userId: string) => void;
+  hostMicInvite: (userId: string) => void;
+  answerMicInvite: (accepted: boolean) => void;
+  dismissMicInvite: () => void;
   cameraSwitching: boolean;
   toggleCamera: (facing?: 'user' | 'environment') => Promise<void>;
   switchCameraFacing: () => Promise<void>;
@@ -448,6 +454,8 @@ export const LiveRoomProvider: React.FC<{
   const [cameraLocked, setCameraLocked] = useState(false);
   const [cameraLockedUsers, setCameraLockedUsers] = useState<string[]>([]);
   const [cameraInvite, setCameraInvite] = useState<{ by: string; byName: string; roomName: string } | null>(null);
+  const [micInvite, setMicInvite] = useState<{ by: string; byName: string } | null>(null);
+  const [micNotice, setMicNotice] = useState('');
   const [cameraInviteNotice, setCameraInviteNotice] = useState('');
   const [recording, setRecording] = useState<{ active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null>(null);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
@@ -855,6 +863,24 @@ export const LiveRoomProvider: React.FC<{
       },
       onCameraInvite: (info) => {
         setCameraInvite(info);
+      },
+      onMicForceMuted: (byName) => {
+        setMicState('off');
+        setMicNotice(`أطفأ ${byName || 'المشرف'} الميكروفون`);
+        window.setTimeout(() => setMicNotice(''), 6000);
+      },
+      onMicInvite: (info) => {
+        setMicInvite(info);
+      },
+      onMicInviteSent: () => {
+        setMicNotice('أُرسل طلب فتح الميكروفون');
+        window.setTimeout(() => setMicNotice(''), 4000);
+      },
+      onMicInviteResult: ({ targetName, result }) => {
+        if (result === 'accepted') setMicNotice(`${targetName || 'الطرف الآخر'} فتح الميكروفون 🎙️`);
+        else if (result === 'declined') setMicNotice(`${targetName || 'الطرف الآخر'} فضّل البقاء مكتومًا الآن`);
+        else if (result === 'cooldown') setMicNotice('انتظر قليلاً قبل تكرار الطلب');
+        window.setTimeout(() => setMicNotice(''), 5000);
       },
       onCameraInviteSent: () => {
         setCameraInviteNotice('أُرسلت دعوة الكاميرا');
@@ -1264,10 +1290,17 @@ export const LiveRoomProvider: React.FC<{
   const answerCameraInvite = useCallback((accepted: boolean) => {
     sessionRef.current?.cameraInviteAnswer(accepted ? 'accepted' : 'declined');
     setCameraInvite(null);
-    if (accepted) {
-      setCameraInviteNotice('قبلت — شغّل الكاميرا من زر الكاميرا');
-      window.setTimeout(() => setCameraInviteNotice(''), 6000);
-    }
+    // §4 Zoom parity: accepting the host's invitation opens the camera RIGHT
+    // here — the accept click is the user gesture that authorizes getUserMedia.
+    if (accepted) void toggleCamera();
+  }, [toggleCamera]);
+
+  const hostMicForceMute = useCallback((userId: string) => {
+    sessionRef.current?.hostMicForceMute(userId);
+  }, []);
+
+  const hostMicInvite = useCallback((userId: string) => {
+    sessionRef.current?.hostMicInvite(userId);
   }, []);
 
   const dismissCameraInvite = useCallback(() => setCameraInvite(null), []);
@@ -1449,6 +1482,8 @@ export const LiveRoomProvider: React.FC<{
         setCameraLockedUsers([]);
         setCameraInvite(null);
         setCameraInviteNotice('');
+        setMicInvite(null);
+        setMicNotice('');
         setRecording(null);
         setRecordingConsentNeeded(false);
         setRecordingAcked(false);
@@ -1539,6 +1574,15 @@ export const LiveRoomProvider: React.FC<{
       setMicError('');
     }
   }, [micState, t.noMicAuth, t.noMicDev, t.noMicPerm, t.noMicUnavail]);
+
+  const answerMicInvite = useCallback((accepted: boolean) => {
+    sessionRef.current?.micInviteAnswer(accepted ? 'accepted' : 'declined');
+    setMicInvite(null);
+    // Accepting opens the mic directly (the click is the user gesture).
+    if (accepted) void toggleMic();
+  }, [toggleMic]);
+
+  const dismissMicInvite = useCallback(() => setMicInvite(null), []);
 
   const requestToSpeak = useCallback((note?: string) => {
     const s = sessionRef.current;
@@ -1670,6 +1714,7 @@ export const LiveRoomProvider: React.FC<{
             activeRef.current = next;
             return next;
           });
+
         }
         return true;
       } catch {
@@ -1939,6 +1984,12 @@ export const LiveRoomProvider: React.FC<{
       cameraLockedUsers,
       cameraInvite,
       cameraInviteNotice,
+      micInvite,
+      micNotice,
+      hostMicForceMute,
+      hostMicInvite,
+      answerMicInvite,
+      dismissMicInvite,
       cameraSwitching,
       toggleCamera,
       switchCameraFacing,

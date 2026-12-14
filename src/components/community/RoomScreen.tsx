@@ -197,6 +197,9 @@ const T = {
     shareHint: 'الزائر يمرّ بتسجيل الدخول أولاً ثم يعود إلى هذه الغرفة تلقائياً.',
     shareNone: 'لا يوجد رابط بعد.',
     shareHostOnly: 'إنشاء الرابط للمضيف فقط.',
+    micForceMute: 'كتم الميكروفون فورًا', micAskUnmute: 'طلب فتح الميكروفون',
+    micInviteTitle: 'طلب فتح الميكروفون', micInviteFrom: 'يدعوك المضيف لفتح الميكروفون',
+    micAccept: 'أوافق وأفتح', micDecline: 'الإبقاء مكتومًا',
     recordingsTitle: 'تسجيلات الغرف', recordingsOpen: 'التسجيلات', noRecordings: 'لا تسجيلات بعد.',
     recSaved: 'حُفظ التسجيل', playRec: 'تشغيل', delRec: 'حذف', downloadRec: 'تنزيل',
     recUploadFail: 'تعذر حفظ التسجيل',
@@ -326,6 +329,9 @@ const T = {
     shareHint: 'Visitors sign in first, then return straight to this room.',
     shareNone: 'No link yet.',
     shareHostOnly: 'Only the host can create the link.',
+    micForceMute: 'Mute microphone now', micAskUnmute: 'Ask to unmute',
+    micInviteTitle: 'Unmute request', micInviteFrom: 'The host asks you to unmute',
+    micAccept: 'Agree & unmute', micDecline: 'Stay muted',
     recordingsTitle: 'Room recordings', recordingsOpen: 'Recordings', noRecordings: 'No recordings yet.',
     recSaved: 'Recording saved', playRec: 'Play', delRec: 'Delete', downloadRec: 'Download',
     recUploadFail: 'Could not save the recording',
@@ -455,6 +461,9 @@ const T = {
     shareHint: 'Besucher melden sich zuerst an und kehren dann direkt in diesen Raum zurück.',
     shareNone: 'Noch kein Link.',
     shareHostOnly: 'Nur der Gastgeber kann den Link erstellen.',
+    micForceMute: 'Mikrofon sofort stummschalten', micAskUnmute: 'Um Entstummen bitten',
+    micInviteTitle: 'Entstumm-Anfrage', micInviteFrom: 'Der Gastgeber bittet um Entstummen',
+    micAccept: 'Zustimmen & öffnen', micDecline: 'Stumm bleiben',
     recordingsTitle: 'Raumaufnahmen', recordingsOpen: 'Aufnahmen', noRecordings: 'Noch keine Aufnahmen.',
     recSaved: 'Aufnahme gespeichert', playRec: 'Abspielen', delRec: 'Löschen', downloadRec: 'Herunterladen',
     recUploadFail: 'Aufnahme konnte nicht gespeichert werden',
@@ -477,6 +486,38 @@ function initials(name: string): string {
   const s = (name || '?').trim();
   return s ? s[0].toUpperCase() : '?';
 }
+
+// §3 Zoom-style: the participant's LIVE CAMERA plays INSIDE their circular
+// avatar; users with the camera off keep their profile picture / first letter.
+const VideoAvatar: React.FC<{
+  userId: string;
+  name: string;
+  src?: string;
+  fallbackClass?: string;
+  isLocal?: boolean;
+}> = ({ userId, name, src, fallbackClass, isLocal }) => {
+  const { localCameraStream, remoteCameraStreams } = useLiveRoom();
+  const stream = isLocal
+    ? localCameraStream
+    : remoteCameraStreams[userId] || null;
+  if (!stream || !stream.getVideoTracks().some((tr) => tr.readyState === 'live')) {
+    return <RoomAvatar src={src} name={name} fallbackClass={fallbackClass} />;
+  }
+  return (
+    <video
+      ref={(el) => {
+        if (el && el.srcObject !== stream) {
+          el.srcObject = stream;
+          el.play().catch(() => undefined);
+        }
+      }}
+      autoPlay
+      playsInline
+      muted={isLocal}
+      className={`h-full w-full object-cover ${isLocal ? 'scale-x-[-1]' : ''}`}
+    />
+  );
+};
 
 const RoomAvatar: React.FC<{ src?: string; name: string; fallbackClass?: string }> = ({
   src,
@@ -793,10 +834,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     ? `${String(Math.floor(ctx.recordingElapsed / 60)).padStart(2, '0')}:${String(ctx.recordingElapsed % 60).padStart(2, '0')}`
     : '';
   const myDisplayName = ctx.participants.find((p) => p.userId === ctx.myUserId)?.name || t.you;
-  const camTiles: LivePeerInfo[] = Object.keys(ctx.remoteCameraStreams)
-    .map((uid) => ctx.participants.find((p) => p.userId === uid))
-    .filter((p): p is LivePeerInfo => Boolean(p));
-  const anyCameraActive = Boolean(ctx.localCameraStream) || camTiles.length > 0;
+
 
   const inviteFriend = async (userId: string) => {
     try {
@@ -888,7 +926,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             }`}
           >
             <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#062924]">
-              <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xl font-extrabold text-[#F3CF68]" />
+              <VideoAvatar
+                userId={p.userId}
+                name={p.name}
+                src={avatarFor(p)}
+                fallbackClass="text-xl font-extrabold text-[#F3CF68]"
+                isLocal={p.userId === ctx.myUserId}
+              />
             </div>
 
             {/* Dark circular mic status badge (IMG_95e88d9d) */}
@@ -1026,70 +1070,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         ) : null}
       </div>
 
-      {/* §3 CAMERA GRID — real published video tiles (Zoom-like, DeutschFlow identity) */}
-      {anyCameraActive ? (
-        <div className="mx-3 mb-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {/* my camera tile */}
-          {ctx.localCameraStream ? (
-            <div className="relative overflow-hidden rounded-2xl border border-[#F3CF68]/50 bg-[#041B18] shadow-lg" style={{ aspectRatio: '4/3' }}>
-              <video
-                ref={(el) => {
-                  if (el && el.srcObject !== ctx.localCameraStream) el.srcObject = ctx.localCameraStream;
-                }}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full scale-x-[-1] object-cover"
-              />
-              <span className="absolute bottom-1.5 start-1.5 rounded-lg bg-black/55 px-2 py-0.5 text-[10px] font-bold text-white">
-                {myDisplayName} ({t.you})
-              </span>
-              <span className="absolute end-1.5 top-1.5 flex gap-1">
-                <button type="button" onClick={() => void ctx.switchCameraFacing()} disabled={ctx.cameraSwitching}
-                  title={t.camSwitch}
-                  className="grid h-7 w-7 place-items-center rounded-full bg-black/55 text-white hover:bg-black/75">
-                  <SwitchCamera className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" onClick={() => void ctx.toggleCamera()} title={t.camOff}
-                  className="grid h-7 w-7 place-items-center rounded-full bg-red-600/85 text-white hover:bg-red-600">
-                  <VideoOff className="h-3.5 w-3.5" />
-                </button>
-              </span>
-            </div>
-          ) : null}
-          {/* remote camera tiles */}
-          {camTiles.map((peer) => (
-            <div key={peer.userId} className="group relative overflow-hidden rounded-2xl border border-[#3EF2DF]/40 bg-[#041B18] shadow" style={{ aspectRatio: '4/3' }}>
-              <video
-                ref={(el) => {
-                  if (!el) return;
-                  const stream = ctx.remoteCameraStreams[peer.userId];
-                  if (stream && el.srcObject !== stream) {
-                    el.srcObject = stream;
-                    el.play().catch(() => undefined);
-                  }
-                }}
-                autoPlay
-                playsInline
-                className="h-full w-full object-cover"
-              />
-              <span className="absolute bottom-1.5 start-1.5 max-w-[75%] truncate rounded-lg bg-black/55 px-2 py-0.5 text-[10px] font-bold text-white">
-                {peer.name} · {peer.role === 'host' ? t.host : ''}
-              </span>
-              {ctx.myIsModerator && peer.userId !== ctx.myUserId ? (
-                <span className="absolute end-1.5 top-1.5 hidden gap-1 group-hover:flex">
-                  <button type="button" onClick={() => ctx.hostCameraLock(peer.userId, !ctx.cameraLockedUsers.includes(peer.userId))}
-                    title={ctx.cameraLockedUsers.includes(peer.userId) ? t.camUnlockBtn : t.camLockBtn}
-                    className="grid h-7 w-7 place-items-center rounded-full bg-black/55 text-[#F3CF68] hover:bg-black/75">
-                    <Ban className="h-3.5 w-3.5" />
-                  </button>
-                </span>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
-
       {/* Audience Listeners section (IMG_95e88d9d) */}
       <div className="mx-3 rounded-2xl bg-[#051B27]/85 border border-white/10 px-4 py-3 backdrop-blur-md">
         <div className="mb-2.5 flex items-center justify-between">
@@ -1117,7 +1097,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               className="group relative flex flex-col items-center gap-1"
             >
               <span className="relative h-11 w-11 overflow-hidden rounded-full border-[1.5px] border-white/30 bg-[#064E42] shadow transition group-hover:border-[#E5B94F]">
-                <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xs font-bold text-[#F3CF68]" />
+                <VideoAvatar
+                  userId={p.userId}
+                  name={p.name}
+                  src={avatarFor(p)}
+                  fallbackClass="text-xs font-bold text-[#F3CF68]"
+                  isLocal={p.userId === ctx.myUserId}
+                />
               </span>
               <span className="max-w-[52px] truncate text-[10px] font-medium text-white/75">
                 {p.name}
@@ -2299,6 +2285,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             {canMod && selectedPeer.userId !== ctx.myUserId && selectedPeer.role !== 'host' ? (
               <div className="mt-4 space-y-2">
                 {selectedPeer.role === 'listener' ? (
+                  <>
                   <button
                     type="button"
                     onClick={() => {
@@ -2309,6 +2296,29 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   >
                     <Mic className="h-4 w-4" /> {t.promote}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ctx.hostCameraInvite(selectedPeer.userId);
+                      setSelectedPeer(null);
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/20 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-white"
+                  >
+                    <Video className="h-4 w-4" /> {t.camInviteBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ctx.hostCameraLock(selectedPeer.userId, !ctx.cameraLockedUsers.includes(selectedPeer.userId));
+                      setSelectedPeer(null);
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/20 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-white"
+                  >
+                    <Ban className="h-4 w-4" />
+                    {' '}
+                    {ctx.cameraLockedUsers.includes(selectedPeer.userId) ? t.camUnlockBtn : t.camLockBtn}
+                  </button>
+                  </>
                 ) : (
                   <>
                     <button
@@ -2320,6 +2330,26 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                       className="flex w-full items-center justify-center gap-2 rounded-full bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/20 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-white"
                     >
                       <MicOff className="h-4 w-4" /> {t.mute}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        ctx.hostMicForceMute(selectedPeer.userId);
+                        setSelectedPeer(null);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/20 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-white"
+                    >
+                      <MicOff className="h-4 w-4" /> {t.micForceMute}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        ctx.hostMicInvite(selectedPeer.userId);
+                        setSelectedPeer(null);
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-full bg-[#F8F6EF] dark:bg-[#041B18] border border-[#064E42]/20 py-2.5 text-xs font-extrabold text-[#071C2B] dark:text-white"
+                    >
+                      <Mic className="h-4 w-4" /> {t.micAskUnmute}
                     </button>
                     <button
                       type="button"
@@ -2787,6 +2817,31 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
+      {/* §4 MIC INVITATION — the host ASKS; acceptance opens the mic directly */}
+      {ctx.micInvite ? (
+        <div className="fixed inset-0 z-[92] grid place-items-center bg-black/55 px-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 text-center shadow-2xl dark:bg-[#062924]">
+            <span className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-full bg-gradient-to-br from-[#F3CF68] to-[#C8962E]">
+              <Mic className="h-6 w-6 text-[#041B18]" />
+            </span>
+            <h3 className="text-base font-extrabold text-[#071C2B] dark:text-white">{t.micInviteTitle}</h3>
+            <p className="mt-1 text-xs text-[#77817E] dark:text-[#A9C9C3]">
+              {ctx.micInvite.byName} · {t.micInviteFrom}
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={() => ctx.answerMicInvite(true)}
+                className="flex-1 rounded-xl bg-gradient-to-br from-[#F3CF68] to-[#C8962E] py-2.5 text-sm font-extrabold text-[#041B18]">
+                {t.micAccept}
+              </button>
+              <button type="button" onClick={() => ctx.answerMicInvite(false)}
+                className="flex-1 rounded-xl border border-[#0D4A42]/20 py-2.5 text-sm font-bold text-[#77817E] dark:text-[#A9C9C3]">
+                {t.micDecline}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* §6 RECORDING CONSENT — mandatory before participating in a recording */}
       {ctx.recordingConsentNeeded && ctx.recording?.active && !ctx.recordingAcked ? (
         <div className="fixed inset-0 z-[93] grid place-items-center bg-black/65 px-4">
@@ -2810,9 +2865,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           {t.camErr}: {ctx.cameraError}
         </div>
       ) : null}
-      {ctx.cameraInviteNotice || ctx.recordingNotice ? (
+      {ctx.cameraInviteNotice || ctx.recordingNotice || ctx.micNotice ? (
         <div className="fixed top-16 inset-x-3 z-[88] mx-auto max-w-sm rounded-xl border border-[#3EF2DF]/40 bg-[#05221F]/95 px-4 py-2.5 text-center text-xs font-bold text-[#3EF2DF]">
-          {ctx.cameraInviteNotice || ctx.recordingNotice}
+          {ctx.cameraInviteNotice || ctx.recordingNotice || ctx.micNotice}
         </div>
       ) : null}
     </div>
