@@ -44,10 +44,13 @@ function redirectUri(req: express.Request): string {
   return `${originOf(req)}/api/auth/google/callback`;
 }
 
+const SAFE_INVITE_RE = /^[A-Za-z0-9_-]{12,64}$/;
+
 interface OAuthState {
   nonce: string;
   mode: 'signin' | 'link';
   linkUserId?: string;
+  inviteToken?: string;
   createdAt: number;
 }
 
@@ -86,10 +89,14 @@ export async function handleGoogleStart(req: express.Request, res: express.Respo
     linkUserId = session.sub;
   }
 
+  const rawInvite = typeof req.query.invite === 'string' ? req.query.invite.trim() : '';
+  const inviteToken = SAFE_INVITE_RE.test(rawInvite) ? rawInvite : undefined;
+
   const state: OAuthState = {
     nonce: crypto.randomBytes(16).toString('hex'),
     mode: linkMode ? 'link' : 'signin',
     linkUserId,
+    ...(inviteToken ? { inviteToken } : {}),
     createdAt: Date.now(),
   };
 
@@ -233,7 +240,11 @@ export async function handleGoogleCallback(req: express.Request, res: express.Re
     const token = signUserSession(userId, profile?.display_name || 'DeutschFlow Learner');
     await createSession({ userId, token, expiresAt: new Date(Date.now() + 30 * 86_400_000) }).catch(() => {});
     // Token travels in the URL fragment (never sent to servers/logs)
-    res.redirect(`${appUrl}/?googleAuth=ok${isNewUser ? '&newAccount=1' : ''}#token=${encodeURIComponent(token)}`);
+    const inviteQs =
+      oauthState.inviteToken && SAFE_INVITE_RE.test(oauthState.inviteToken)
+        ? `&invite=${encodeURIComponent(oauthState.inviteToken)}`
+        : '';
+    res.redirect(`${appUrl}/?googleAuth=ok${isNewUser ? '&newAccount=1' : ''}${inviteQs}#token=${encodeURIComponent(token)}`);
   } catch (err) {
     console.warn('[google-oauth] callback failed:', err instanceof Error ? err.message : err);
     fail('تعذر إكمال تسجيل الدخول عبر Google. أعد المحاولة.');

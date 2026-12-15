@@ -196,7 +196,15 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 // --- capabilities + topics ---
 
-export function fetchLiveCapabilities(): Promise<{ enabled: boolean; topics: boolean; audio: string }> {
+export function fetchLiveCapabilities(): Promise<{
+  enabled: boolean;
+  topics: boolean;
+  audio: string;
+  video?: boolean;
+  recordingStorage?: 's3' | 'local-ephemeral';
+  maxRecordingMb?: number;
+  retentionDays?: number;
+}> {
   return jsonFetch('/api/live/capabilities');
 }
 
@@ -253,6 +261,24 @@ export function updateLiveRoom(
   });
 }
 
+export interface CameraInviteInfoApi {
+  inviteId: number;
+  roomId: string;
+  roomTitle: string;
+  byUserId: string;
+  byName: string;
+}
+
+export interface RecordingStateApi {
+  recordingId: string;
+  status: 'consent_pending' | 'recording' | 'paused' | 'processing' | 'ready' | 'failed';
+  hostUserId: string;
+  hostName: string;
+  startedAt?: number;
+  policy: string;
+  consents: Record<string, 'pending' | 'accepted' | 'declined'>;
+}
+
 export function joinLiveRoom(roomId: string): Promise<{
   ok: boolean;
   joinToken: string;
@@ -260,6 +286,10 @@ export function joinLiveRoom(roomId: string): Promise<{
   isModerator: boolean;
   wsPath: string;
   pendingStageInvite?: StageInviteInfo | null;
+  pendingCameraInvite?: CameraInviteInfoApi | null;
+  cameraAllLocked?: boolean;
+  lockedCameraUserIds?: string[];
+  recording?: RecordingStateApi | null;
   room: LiveRoom;
 }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
@@ -491,97 +521,259 @@ export async function fetchLiveIceServers(): Promise<{
   return jsonFetch('/api/live/ice-servers');
 }
 
+// --- camera moderation (brief §4) ---
 
-// --- Expansion §7: shareable room links (opaque tokens) ---
-
-export interface RoomInviteInfo {
-  roomId: string;
-  title: string;
-  status: string;
-  cefr?: string;
-  hostName?: string;
-  scheduledAt?: string | null;
-  liveCount?: number;
-  capacity?: number;
-}
-
-export function createRoomInviteLink(roomId: string, opts?: { rotate?: boolean; expiresInDays?: number }): Promise<{ ok: boolean; token: string; expiresInDays: number }> {
-  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invites`, {
+export function inviteParticipantCamera(
+  roomId: string,
+  targetUserId: string
+): Promise<{ ok: boolean; inviteId: number; cooldownSeconds: number }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/camera-invite`, {
     method: 'POST',
-    body: JSON.stringify({ rotate: opts?.rotate !== false, expiresInDays: opts?.expiresInDays || 7 }),
+    body: JSON.stringify({ targetUserId }),
   });
 }
 
-export function revokeRoomInviteLink(roomId: string, token: string): Promise<{ ok: boolean; revoked: boolean }> {
-  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invites/${encodeURIComponent(token)}`, {
-    method: 'DELETE',
+export function respondCameraInvite(
+  roomId: string,
+  inviteId: number,
+  decision: 'accepted' | 'declined'
+): Promise<{ ok: boolean; decision: 'accepted' | 'declined' }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/camera-invite/respond`, {
+    method: 'POST',
+    body: JSON.stringify({ inviteId, decision }),
+  });
+}
+
+export function stopParticipantCamera(
+  roomId: string,
+  targetUserId: string
+): Promise<{ ok: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/camera-stop`, {
+    method: 'POST',
+    body: JSON.stringify({ targetUserId }),
+  });
+}
+
+export function setRoomCameraLock(
+  roomId: string,
+  opts: { targetUserId?: string; locked: boolean }
+): Promise<{ ok: boolean; locked: boolean }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/camera-lock`, {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
+// --- shareable room invite links (brief §7) ---
+
+export interface RoomInviteLinkRecord {
+  id: number;
+  tokenPrefix: string;
+  maxUses: number | null;
+  useCount: number;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface RoomInvitePreviewResponse {
+  valid: boolean;
+  code:
+    | 'VALID'
+    | 'AUTH_REQUIRED'
+    | 'NOT_FOUND'
+    | 'LINK_REVOKED'
+    | 'LINK_EXPIRED'
+    | 'LINK_EXHAUSTED'
+    | 'ROOM_ENDED'
+    | 'ROOM_SCHEDULED'
+    | 'ROOM_FULL'
+    | 'NOT_FRIEND'
+    | 'NOT_STUDENT';
+  canJoin: boolean;
+  requiresAuth?: boolean;
+  room: {
+    id?: string;
+    title: string;
+    topic: string;
+    cefr: string;
+    roomType: 'public' | 'friends' | 'class';
+    status: string;
+    hostName: string;
+    scheduledAt?: string | null;
+    durationMinutes?: number;
+    capacity?: number;
+    liveCount?: number;
+  } | null;
+  expiresAt?: string | null;
+}
+
+export function createRoomInviteLink(
+  roomId: string,
+  opts: { expiresHours?: number | null; maxUses?: number | null; regenerate?: boolean } = {}
+): Promise<{ ok: boolean; id: number; token: string; path: string; expiresAt: string | null; maxUses: number | null }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invite-link`, {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+}
+
+export function listRoomInviteLinks(roomId: string): Promise<{ links: RoomInviteLinkRecord[] }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/invite-link`);
+}
+
+export function revokeRoomInviteLink(roomId: string, linkId: number): Promise<{ ok: boolean }> {
+  return jsonFetch(
+    `/api/live/rooms/${encodeURIComponent(roomId)}/invite-link/${encodeURIComponent(String(linkId))}`,
+    { method: 'DELETE' }
+  );
+}
+
+export function inspectRoomInviteLink(token: string): Promise<RoomInvitePreviewResponse> {
+  return jsonFetch(`/api/live/invite/${encodeURIComponent(token)}`);
+}
+
+export function acceptRoomInviteLink(token: string): Promise<{ ok: boolean; roomId: string }> {
+  return jsonFetch(`/api/live/invite/${encodeURIComponent(token)}/accept`, {
+    method: 'POST',
     body: JSON.stringify({}),
   });
 }
 
-export function resolveRoomInvite(token: string): Promise<{ ok: boolean; invite: RoomInviteInfo }> {
-  return jsonFetch(`/api/live/invite/${encodeURIComponent(token)}`);
-}
+// --- meeting recording, consent, upload & playback (brief §6) ---
 
-// --- Expansion §6: consented meeting recordings ---
-
-export interface RoomRecordingMeta {
+export interface LiveRecordingItem {
   id: string;
   roomId: string;
   roomTitle: string;
-  durationSeconds: number;
+  hostUserId: string;
+  hostName: string;
+  title: string;
+  status: 'consent_pending' | 'recording' | 'paused' | 'processing' | 'ready' | 'failed' | 'expired';
+  consentPolicy: string;
+  mimeType: string;
+  storageProvider: 'local-ephemeral' | 's3';
   sizeBytes: number;
-  mime: string;
-  participants: number;
+  durationSeconds: number | null;
+  errorMessage: string | null;
+  retentionExpiresAt: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
   createdAt: string;
-  recordedByName: string;
-  mine: boolean;
+  streamUrl: string | null;
+  downloadUrl: string | null;
+  canDelete: boolean;
 }
 
-export async function uploadRoomRecording(roomId: string, args: {
-  blob: Blob;
-  durationSeconds: number;
-  participants: number;
-  title?: string;
-}): Promise<{ ok: boolean; id: string; sizeBytes: number }> {
-  const { getStoredAuthToken } = await import('./api');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = getStoredAuthToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  // data URL base64 (≤64MB file) — the scoped 96MB body limit covers it
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onload = () => resolve(String(fr.result));
-    fr.onerror = () => reject(new Error('read'));
-    fr.readAsDataURL(args.blob);
-  });
-  const res = await fetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording`, {
+export function startRoomRecording(
+  roomId: string,
+  opts: { title?: string; policy?: 'all_consent' | 'continue_consented_only' } = {}
+): Promise<{ ok: boolean; recording: RecordingStateApi }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/start`, {
     method: 'POST',
-    headers,
-    body: JSON.stringify({ data: dataUrl, durationSeconds: args.durationSeconds, participants: args.participants, title: args.title }),
+    body: JSON.stringify(opts),
   });
+}
+
+export function beginRoomRecording(
+  roomId: string,
+  recordingId: string
+): Promise<{ ok: boolean; recording: RecordingStateApi }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/begin`, {
+    method: 'POST',
+    body: JSON.stringify({ recordingId }),
+  });
+}
+
+export function submitRecordingConsent(
+  roomId: string,
+  recordingId: string,
+  decision: 'accepted' | 'declined'
+): Promise<{ ok: boolean; recording: RecordingStateApi }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/consent`, {
+    method: 'POST',
+    body: JSON.stringify({ recordingId, decision }),
+  });
+}
+
+export function pauseRoomRecording(
+  roomId: string,
+  recordingId: string
+): Promise<{ ok: boolean; recording: RecordingStateApi }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/pause`, {
+    method: 'POST',
+    body: JSON.stringify({ recordingId }),
+  });
+}
+
+export function resumeRoomRecording(
+  roomId: string,
+  recordingId: string
+): Promise<{ ok: boolean; recording: RecordingStateApi }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/resume`, {
+    method: 'POST',
+    body: JSON.stringify({ recordingId }),
+  });
+}
+
+export function stopRoomRecording(
+  roomId: string,
+  recordingId: string
+): Promise<{ ok: boolean; status: string }> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recording/stop`, {
+    method: 'POST',
+    body: JSON.stringify({ recordingId }),
+  });
+}
+
+export async function uploadRecordingChunk(
+  roomId: string,
+  recordingId: string,
+  seq: number,
+  chunk: Blob
+): Promise<{ ok: boolean; seq: number; bytes: number }> {
+  const { getStoredAuthToken } = await import('./api');
+  const token = getStoredAuthToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(
+    `/api/live/rooms/${encodeURIComponent(roomId)}/recording/${encodeURIComponent(recordingId)}/chunk?seq=${seq}`,
+    { method: 'POST', headers, body: chunk }
+  );
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     throw new Error(String(data.error || `HTTP ${res.status}`));
   }
-  return data as { ok: boolean; id: string; sizeBytes: number };
+  return data as { ok: boolean; seq: number; bytes: number };
 }
 
-export function fetchRoomRecordings(): Promise<{ recordings: RoomRecordingMeta[] }> {
+export function finalizeRoomRecording(
+  roomId: string,
+  recordingId: string,
+  opts: { durationSec: number; mimeType: string; aborted?: boolean; error?: string }
+): Promise<{ ok: boolean; recording?: LiveRecordingItem }> {
+  return jsonFetch(
+    `/api/live/rooms/${encodeURIComponent(roomId)}/recording/${encodeURIComponent(recordingId)}/finalize`,
+    { method: 'POST', body: JSON.stringify(opts) }
+  );
+}
+
+export function fetchRoomRecordings(roomId: string): Promise<{
+  recordings: LiveRecordingItem[];
+  storageProvider: 'local-ephemeral' | 's3';
+}> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/recordings`);
+}
+
+export function fetchAllMyRecordings(): Promise<{
+  recordings: LiveRecordingItem[];
+  storageProvider: 'local-ephemeral' | 's3';
+}> {
   return jsonFetch('/api/live/recordings');
 }
 
-/** Authorized, session-verified playback/download (never public). */
-export async function fetchRoomRecordingBlob(id: string): Promise<Blob> {
-  const { getStoredAuthToken } = await import('./api');
-  const headers: Record<string, string> = {};
-  const token = getStoredAuthToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`/api/live/recordings/${encodeURIComponent(id)}`, { headers });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.blob();
+export function deleteRecordingApi(recordingId: string): Promise<{ ok: boolean }> {
+  return jsonFetch(`/api/live/recordings/${encodeURIComponent(recordingId)}`, { method: 'DELETE' });
 }
 
-export function deleteRoomRecording(id: string): Promise<{ ok: boolean; deleted: boolean }> {
-  return jsonFetch(`/api/live/recordings/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({}) });
-}
+

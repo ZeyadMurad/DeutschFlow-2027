@@ -16,6 +16,7 @@ import {
   CalendarClock,
   Clock,
   Crown,
+  Film,
   GraduationCap,
   Handshake,
   Loader2,
@@ -49,6 +50,7 @@ import { RoomsDiscovery } from './RoomsDiscovery';
 import { PartnerDiscovery, FriendsTab } from './PartnerDiscovery';
 import { ClassesTab } from './ClassesTab';
 import { RoomScreen } from './RoomScreen';
+import { RecordingsLibraryModal } from './RecordingControlsAndModal';
 
 const T = {
   ar: {
@@ -93,6 +95,7 @@ const T = {
     rejoin: 'إعادة الانضمام',
     ownerLiveBannerTitle: 'غرفتك ما زالت مفتوحة مباشر الآن — يمكنك إعادة الانضمام',
     ownerLiveRejoinBtn: 'إعادة الانضمام للغرفة',
+    recordings: 'التسجيلات',
   },
   en: {
     brand: 'DeutschFlow',
@@ -136,6 +139,7 @@ const T = {
     rejoin: 'Rejoin',
     ownerLiveBannerTitle: 'Your room is still live — you can rejoin anytime',
     ownerLiveRejoinBtn: 'Rejoin Room',
+    recordings: 'Recordings',
   },
   de: {
     brand: 'DeutschFlow',
@@ -179,6 +183,7 @@ const T = {
     rejoin: 'Erneut beitreten',
     ownerLiveBannerTitle: 'Dein Raum ist noch live — du kannst jederzeit wieder beitreten',
     ownerLiveRejoinBtn: 'Raum wieder betreten',
+    recordings: 'Aufnahmen',
   },
 } as const;
 
@@ -211,6 +216,7 @@ export const LiveCommunitySection: React.FC<{
   const [meAvatarFailed, setMeAvatarFailed] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [wsInviteToast, setWsInviteToast] = useState<string>('');
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
 
   const loadLanding = useCallback(async () => {
     try {
@@ -346,6 +352,15 @@ export const LiveCommunitySection: React.FC<{
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRecordingsOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 text-xs font-extrabold text-[#F3CF68] backdrop-blur-sm transition hover:bg-white/20"
+                  title={t.recordings}
+                >
+                  <Film className="h-3.5 w-3.5" />
+                  <span>{t.recordings}</span>
+                </button>
                 {me ? (
                   <span
                     title={me.display_name || me.username}
@@ -805,6 +820,12 @@ export const LiveCommunitySection: React.FC<{
           </div>
         </div>
       ) : null}
+      {/* Session Recordings Library Modal (§6) */}
+      <RecordingsLibraryModal
+        lang={lang}
+        open={recordingsOpen}
+        onClose={() => setRecordingsOpen(false)}
+      />
     </div>
   );
 };

@@ -36,6 +36,7 @@ import {
   type AccountCapabilities,
   type OnboardingPayload,
 } from '../services/accountApi';
+import { captureInviteFromCurrentUrl } from '../services/roomInviteHelper';
 import type { CEFRLevel } from '../types/media';
 
 const FINGERPRINT_HINT_KEY = 'df_biometric_hint_v1';
@@ -480,7 +481,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [notifyProfileUpdated]);
 
   const startGoogleSignIn = useCallback((mode: 'signin' | 'link' = 'signin') => {
-    window.location.href = mode === 'link' ? '/api/auth/google/start?mode=link' : '/api/auth/google/start';
+    const invite = captureInviteFromCurrentUrl(false);
+    const params = new URLSearchParams();
+    if (mode === 'link') params.set('mode', 'link');
+    if (invite) params.set('invite', invite);
+    const qs = params.toString();
+    window.location.href = qs ? `/api/auth/google/start?${qs}` : '/api/auth/google/start';
   }, []);
 
   const signOut = useCallback(() => {

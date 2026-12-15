@@ -15,9 +15,15 @@
 
 import { fetchLiveIceServers, type LiveRoom, type SharedVocabItem, type StageInviteInfo } from './liveCommunityApi';
 import {
+  acquireSafeCameraStream,
   acquireSafeMicStream,
+  classifyCameraError,
   enumerateAudioDevices,
+  enumerateVideoDevices,
+  isLikelyLowEndMobile,
   type AudioDevicesSnapshot,
+  type CameraAcquireFailureReason,
+  type VideoDevicesSnapshot,
 } from './audioDeviceManager';
 import {
   AudioDiagnosticsCollector,
@@ -49,8 +55,31 @@ export interface LivePeerInfo {
   role: 'host' | 'speaker' | 'listener';
   isModerator?: boolean;
   micMuted?: boolean;
+  cameraEnabled?: boolean;
+  cameraLocked?: boolean;
+  cameraFacing?: 'user' | 'environment' | 'unknown';
+  cameraMeta?: { streamId: string; trackId: string; mid?: string } | null;
   avatarV?: number;
   live: boolean;
+}
+
+export interface CameraInviteInfo {
+  inviteId: number;
+  roomId: string;
+  roomTitle: string;
+  byUserId: string;
+  byName: string;
+  cooldownSeconds?: number;
+}
+
+export interface RoomRecordingState {
+  recordingId: string;
+  status: 'consent_pending' | 'recording' | 'paused' | 'processing' | 'ready' | 'failed';
+  hostUserId: string;
+  hostName: string;
+  startedAt?: number;
+  policy: string;
+  consents: Record<string, 'pending' | 'accepted' | 'declined'>;
 }
 
 export interface SpeakingQueueItem {
@@ -105,6 +134,9 @@ export interface LiveAudioHandlers {
     screenShare?: ActiveScreenShare | null;
     screenShareLocked?: boolean;
     screenRequests?: ScreenShareRequest[];
+    cameraAllLocked?: boolean;
+    lockedCameraUserIds?: string[];
+    recording?: RoomRecordingState | null;
   }) => void;
   onPresence?: (participants: LivePeerInfo[]) => void;
   onChat?: (msg: RoomChatPayload) => void;
@@ -126,22 +158,11 @@ export interface LiveAudioHandlers {
   onPeerMediaAudio?: (userId: string, stream: MediaStream | null) => void;
   onPeerScreenStream?: (userId: string, stream: MediaStream | null) => void;
   onPeerGone?: (userId: string) => void;
-  onPeerCameraStream?: (userId: string, stream: MediaStream | null) => void;
-  onCameraBlocked?: (reason: string) => void;
-  onCameraLockState?: (info: { locked: boolean; lockRoom: boolean; targetUserId: string | null; byName: string }) => void;
-  onCameraInvite?: (info: { by: string; byName: string; roomName: string }) => void;
-  onMicForceMuted?: (byName: string) => void;
-  onMicInvite?: (info: { by: string; byName: string }) => void;
-  onMicInviteSent?: (info: { targetUserId: string }) => void;
-  onMicInviteResult?: (info: { targetUserId: string; targetName?: string; result: string }) => void;
-  onCameraInviteSent?: (info: { targetUserId: string }) => void;
-  onCameraInviteResult?: (info: { targetUserId: string; targetName?: string; result: string }) => void;
-  onRoomMediaState?: (state: { cameras: Array<{ userId: string; streamId: string; facing: string }>; cameraLockedUsers: string[]; cameraLocked: boolean; recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null }) => void;
-  onRecordingState?: (info: { recording: { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number } | null; startedBy?: string; stoppedBy?: string; reason?: string }) => void;
   onPeerFailed?: (userId: string) => void;
   onPlaybackBlocked?: (blocked: boolean) => void;
   onConnectionState?: (state: LiveAudioConnectionState) => void;
   onDevicesChanged?: (snapshot: AudioDevicesSnapshot) => void;
+  onVideoDevicesChanged?: (snapshot: VideoDevicesSnapshot) => void;
   onRouteChanged?: (route: AudioRouteKind) => void;
   onNetworkStats?: (stats: NetworkStatsSnapshot, budget: PresentationBudget) => void;
   onLiveInvitation?: (info: { invitationId: string; from: string; senderId: string }) => void;
@@ -165,6 +186,19 @@ export interface LiveAudioHandlers {
   onScreenShareRequests?: (requests: ScreenShareRequest[], latest?: ScreenShareRequest) => void;
   onScreenShareForceStopped?: (info: { byHost: boolean; by?: string }) => void;
   onScreenFrame?: (info: { from: string; seq: number; dataUrl: string; label?: string }) => void;
+  onLocalCameraStream?: (stream: MediaStream | null) => void;
+  onPeerCameraStream?: (userId: string, stream: MediaStream | null) => void;
+  onCameraState?: (info: { userId: string; enabled: boolean; facing?: string; locked?: boolean }) => void;
+  onCameraLockState?: (info: { allLocked?: boolean; targetUserId?: string; locked: boolean; by?: string }) => void;
+  onCameraForceStopped?: (info: { byHost: boolean; by?: string }) => void;
+  onCameraInvite?: (info: CameraInviteInfo) => void;
+  onCameraInviteResult?: (info: {
+    inviteId: number;
+    targetUserId: string;
+    targetName: string;
+    decision: 'accepted' | 'declined';
+  }) => void;
+  onRecordingState?: (state: RoomRecordingState | null) => void;
 }
 
 export const ICE_SERVERS: RTCIceServer[] = [
@@ -371,47 +405,18 @@ export class LiveAudioSession {
   private remoteStreams = new Map<string, MediaStream>();
   private remoteMediaAudioStreams = new Map<string, MediaStream>();
   private remoteScreenStreams = new Map<string, MediaStream>();
-  // Expansion §3: camera slot SEPARATE from the presentation slot — a second
-  // video m-line per peer, routed remotely by the MediaStream id broadcast in
-  // camera_state (msid survives SDP; no transceiver-order assumptions).
-  private cameraStream: MediaStream | null = null;
-  private cameraFacing: 'user' | 'environment' = 'user';
+  private localCameraStream: MediaStream | null = null;
   private remoteCameraStreams = new Map<string, MediaStream>();
-  private peerCameraStreamIds = new Map<string, string>();
-  private cameraLockedByServer = false;
-  // §3 race fix: a remote video track can arrive BEFORE its camera_state
-  // (camera_on) broadcast — route it provisionally to the presentation slot,
-  // remember it, and MOVE it to the camera slot when the broadcast lands.
-  private screenRoutedByPeer = new Map<string, { streamId: string; vStream: MediaStream }>();
-  private cameraRoutedByPeer = new Map<string, { streamId: string; vStream: MediaStream }>();
-
-  private moveToCameraSlot(peerId: string, streamId: string): void {
-    const routed = this.screenRoutedByPeer.get(peerId);
-    if (!routed || routed.streamId !== streamId) return;
-    const vStream = routed.vStream;
-    this.screenRoutedByPeer.delete(peerId);
-    if (this.remoteScreenStreams.get(peerId) === vStream) {
-      this.remoteScreenStreams.delete(peerId);
-      this.handlers.onPeerScreenStream?.(peerId, null);
-    }
-    this.remoteCameraStreams.set(peerId, vStream);
-    this.cameraRoutedByPeer.set(peerId, { streamId, vStream });
-    this.handlers.onPeerCameraStream?.(peerId, vStream);
-  }
-
-  private moveToScreenSlot(peerId: string, streamId: string): void {
-    const routed = this.cameraRoutedByPeer.get(peerId);
-    if (!routed || routed.streamId !== streamId) return;
-    const vStream = routed.vStream;
-    this.cameraRoutedByPeer.delete(peerId);
-    if (this.remoteCameraStreams.get(peerId) === vStream) {
-      this.remoteCameraStreams.delete(peerId);
-      this.handlers.onPeerCameraStream?.(peerId, null);
-    }
-    this.remoteScreenStreams.set(peerId, vStream);
-    this.screenRoutedByPeer.set(peerId, { streamId, vStream });
-    this.handlers.onPeerScreenStream?.(peerId, vStream);
-  }
+  private peerCameraMeta = new Map<string, { streamId: string; trackId: string; mid?: string }>();
+  private peerCameraEnabled = new Set<string>();
+  private cameraEnabled = false;
+  private cameraLocked = false;
+  private cameraAllLocked = false;
+  private lockedCameraUserIds = new Set<string>();
+  private cameraFacing: 'user' | 'environment' | 'unknown' = 'user';
+  private preferredCameraDeviceId = '';
+  private cameraSwitchInFlight = false;
+  private roomRecordingState: RoomRecordingState | null = null;
   private participantsSnapshot: LivePeerInfo[] = [];
   private localStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -530,6 +535,58 @@ export class LiveAudioSession {
     return Boolean(this.screenStream);
   }
 
+  get isCameraEnabled(): boolean {
+    return this.cameraEnabled;
+  }
+
+  get isCameraLocked(): boolean {
+    return this.role !== 'host' && (this.cameraLocked || this.cameraAllLocked);
+  }
+
+  get isAllCamerasLocked(): boolean {
+    return this.cameraAllLocked;
+  }
+
+  get currentCameraFacing(): 'user' | 'environment' | 'unknown' {
+    return this.cameraFacing;
+  }
+
+  get selectedCameraId(): string {
+    return this.preferredCameraDeviceId;
+  }
+
+  get recordingState(): RoomRecordingState | null {
+    return this.roomRecordingState;
+  }
+
+  getLocalCameraStream(): MediaStream | null {
+    return this.localCameraStream;
+  }
+
+  getLocalVoiceStream(): MediaStream | null {
+    return this.localStream;
+  }
+
+  getLocalMediaAudioStream(): MediaStream | null {
+    return this.mediaAudioStream;
+  }
+
+  getRemoteCameraStream(userId: string): MediaStream | null {
+    return this.remoteCameraStreams.get(userId) || null;
+  }
+
+  getAllRemoteCameraStreams(): Array<[string, MediaStream]> {
+    return [...this.remoteCameraStreams.entries()];
+  }
+
+  getAllRemoteMediaAudioStreams(): Array<[string, MediaStream]> {
+    return [...this.remoteMediaAudioStreams.entries()];
+  }
+
+  getAllRemoteScreenStreams(): Array<[string, MediaStream]> {
+    return [...this.remoteScreenStreams.entries()];
+  }
+
   get myId(): string {
     return this.userId;
   }
@@ -582,6 +639,10 @@ export class LiveAudioSession {
 
   getAllRemoteStreams(): Array<[string, MediaStream]> {
     return [...this.remoteStreams.entries()];
+  }
+
+  async listVideoDevices(): Promise<VideoDevicesSnapshot> {
+    return await enumerateVideoDevices();
   }
 
   get connectionState(): LiveAudioConnectionState {
@@ -809,10 +870,22 @@ export class LiveAudioSession {
     if (this.closedByUser) return;
     const snap = await enumerateAudioDevices();
     this.handlers.onDevicesChanged?.(snap);
+    const vSnap = await enumerateVideoDevices();
+    this.handlers.onVideoDevicesChanged?.(vSnap);
     if (snap.detectedRoute !== this.currentRouteKind) {
       this.currentRouteKind = snap.detectedRoute;
       this.diagnostics.updateRouteKind(snap.detectedRoute);
       this.handlers.onRouteChanged?.(snap.detectedRoute);
+    }
+
+    if (this.cameraEnabled && this.localCameraStream) {
+      const camTrack = this.localCameraStream.getVideoTracks()[0];
+      const camEnded = !camTrack || camTrack.readyState === 'ended';
+      const camDevId = camTrack?.getSettings?.().deviceId || '';
+      const camStillPresent = !camDevId || vSnap.cameras.some((c) => c.deviceId === camDevId);
+      if (camEnded || !camStillPresent) {
+        this.disableCamera();
+      }
     }
 
     if (this.role === 'listener' || !this.micEnabled) return;
@@ -1144,26 +1217,185 @@ export class LiveAudioSession {
     this.wsSend({ type: 'mute_request', target });
   }
 
-  /** §4 Zoom parity: moderator FORCE-mutes a participant (server-enforced). */
-  hostMicForceMute(target: string): void {
-    this.wsSend({ type: 'mic_force_mute', target });
-  }
-
-  /** §4 Zoom parity: moderator ASKS a participant to unmute (consent-first). */
-  hostMicInvite(target: string): void {
-    this.wsSend({ type: 'mic_invite', target });
-  }
-
-  micInviteAnswer(result: 'accepted' | 'declined'): void {
-    this.wsSend({ type: 'mic_invite_result', result });
-  }
-
   hostRemove(target: string): void {
     this.wsSend({ type: 'remove', target });
   }
 
   hostEndRoom(): void {
     this.wsSend({ type: 'room_end' });
+  }
+
+  // ------------------------------------------------------------------
+  // Camera video publishing, switching & lifecycle (isolated from audio!)
+  // ------------------------------------------------------------------
+
+  private adaptiveCameraDimensions(): { width: number; height: number; frameRate: number } {
+    const lowEnd = isLikelyLowEndMobile();
+    const activeVideoCount =
+      this.remoteCameraStreams.size + (this.cameraEnabled ? 1 : 0) + (this.screenStream ? 1 : 0);
+    if (this.currentTier === 'critical' || (lowEnd && activeVideoCount >= 4)) {
+      return { width: 320, height: 180, frameRate: 12 };
+    }
+    if (this.currentTier === 'poor' || activeVideoCount >= 5) {
+      return { width: 480, height: 270, frameRate: 15 };
+    }
+    if (this.currentTier === 'fair' || lowEnd || activeVideoCount >= 3) {
+      return { width: 640, height: 360, frameRate: 20 };
+    }
+    return { width: 960, height: 540, frameRate: 24 };
+  }
+
+  async enableCamera(opts?: {
+    deviceId?: string;
+    facingMode?: 'user' | 'environment';
+  }): Promise<{ ok: boolean; reason?: CameraAcquireFailureReason | 'locked' }> {
+    if (this.isCameraLocked) {
+      this.cameraEnabled = false;
+      return { ok: false, reason: 'locked' };
+    }
+    try {
+      const dims = this.adaptiveCameraDimensions();
+      const targetDeviceId = opts?.deviceId ?? (opts?.facingMode ? '' : this.preferredCameraDeviceId);
+      const targetFacing =
+        opts?.facingMode ?? (this.cameraFacing !== 'unknown' ? this.cameraFacing : 'user');
+
+      const acquired = await acquireSafeCameraStream({
+        deviceId: targetDeviceId || undefined,
+        facingMode: targetDeviceId ? undefined : targetFacing,
+        width: dims.width,
+        height: dims.height,
+        frameRate: dims.frameRate,
+      });
+
+      // Re-check lock right after browser permission prompt in case host locked during prompt
+      if (this.isCameraLocked) {
+        acquired.stream.getTracks().forEach((t) => t.stop());
+        this.cameraEnabled = false;
+        return { ok: false, reason: 'locked' };
+      }
+
+      const prev = this.localCameraStream;
+      this.localCameraStream = acquired.stream;
+      this.cameraEnabled = true;
+      this.cameraFacing = acquired.facing !== 'unknown' ? acquired.facing : targetFacing;
+      if (acquired.deviceId) {
+        this.preferredCameraDeviceId = acquired.deviceId;
+      }
+      prev?.getTracks().forEach((t) => t.stop());
+
+      const vTrack = acquired.stream.getVideoTracks()[0];
+      if (vTrack) {
+        if ('contentHint' in vTrack) {
+          try {
+            vTrack.contentHint = 'motion';
+          } catch {
+            // ignore
+          }
+        }
+        vTrack.onended = () => {
+          if (this.localCameraStream === acquired.stream && this.cameraEnabled && !this.closedByUser) {
+            this.disableCamera();
+          }
+        };
+      }
+
+      this.handlers.onLocalCameraStream?.(acquired.stream);
+      this.handlers.onCameraState?.({
+        userId: this.userId,
+        enabled: true,
+        facing: this.cameraFacing,
+        locked: false,
+      });
+
+      if (vTrack) {
+        await this.publishCameraTrack(vTrack, acquired.stream);
+      }
+      this.wsSend({
+        type: 'camera_state',
+        enabled: true,
+        facing: this.cameraFacing,
+      });
+      this.broadcastCameraTrackMeta();
+      const snap = await enumerateVideoDevices();
+      this.handlers.onVideoDevicesChanged?.(snap);
+      return { ok: true };
+    } catch (err) {
+      this.cameraEnabled = false;
+      return { ok: false, reason: classifyCameraError(err) };
+    }
+  }
+
+  disableCamera(): void {
+    const hadCamera = Boolean(this.localCameraStream || this.cameraEnabled);
+    this.cameraEnabled = false;
+    if (this.localCameraStream) {
+      this.localCameraStream.getTracks().forEach((t) => t.stop());
+      this.localCameraStream = null;
+    }
+    this.handlers.onLocalCameraStream?.(null);
+    if (this.userId) {
+      this.handlers.onCameraState?.({
+        userId: this.userId,
+        enabled: false,
+        facing: this.cameraFacing,
+        locked: this.isCameraLocked,
+      });
+    }
+    void this.unpublishCameraTrack();
+    if (hadCamera) {
+      this.wsSend({ type: 'camera_state', enabled: false, facing: this.cameraFacing });
+      this.wsSend({ type: 'camera_track_meta', streamId: '', trackId: '', mid: '' });
+    }
+  }
+
+  async switchCamera(opts?: {
+    deviceId?: string;
+    facingMode?: 'user' | 'environment';
+  }): Promise<{ ok: boolean; reason?: CameraAcquireFailureReason | 'locked' }> {
+    if (this.cameraSwitchInFlight) return { ok: false, reason: 'unavailable' };
+    if (this.isCameraLocked) return { ok: false, reason: 'locked' };
+    this.cameraSwitchInFlight = true;
+    try {
+      const nextFacing =
+        opts?.facingMode ?? (this.cameraFacing === 'environment' ? 'user' : 'environment');
+      const useDevice = opts?.deviceId ?? '';
+      // On mobile browsers, stop current camera track first so the same physical ISP/hal
+      // allows opening the opposite lens. NEVER touch microphone (this.localStream)!
+      if (this.localCameraStream) {
+        this.localCameraStream.getTracks().forEach((t) => t.stop());
+        this.localCameraStream = null;
+      }
+      if (!useDevice) {
+        this.preferredCameraDeviceId = '';
+      }
+      return await this.enableCamera({
+        deviceId: useDevice || undefined,
+        facingMode: useDevice ? undefined : nextFacing,
+      });
+    } finally {
+      this.cameraSwitchInFlight = false;
+    }
+  }
+
+  private broadcastCameraTrackMeta(): void {
+    if (!this.localCameraStream || !this.cameraEnabled) return;
+    const track = this.localCameraStream.getVideoTracks()[0];
+    if (!track) return;
+    let mid = '';
+    for (const ctx of this.peers.values()) {
+      if (!ctx.cameraSender) continue;
+      const tr = ctx.pc.getTransceivers().find((t) => t.sender === ctx.cameraSender);
+      if (tr?.mid) {
+        mid = tr.mid;
+        break;
+      }
+    }
+    this.wsSend({
+      type: 'camera_track_meta',
+      streamId: this.localCameraStream.id,
+      trackId: track.id,
+      ...(mid ? { mid } : {}),
+    });
   }
 
   // ------------------------------------------------------------------
@@ -1182,160 +1414,12 @@ export class LiveAudioSession {
     this.wsSend({ type: 'screen_share_decide', targetUserId, decision });
   }
 
-  hostCameraInvite(targetUserId: string): void {
-    this.wsSend({ type: 'camera_invite', targetUserId });
-  }
-
-  cameraInviteAnswer(result: 'accepted' | 'declined'): void {
-    this.wsSend({ type: 'camera_invite_result', result });
-  }
-
-  hostCameraLock(targetUserId: string | null, locked: boolean, lockRoom = false): void {
-    this.wsSend({ type: 'camera_lock', targetUserId, locked, lockRoom });
-  }
-
-  recordingAction(action: 'start' | 'stop' | 'pause' | 'resume'): void {
-    this.wsSend({ type: 'recording_action', action });
-  }
-
-  recordingConsentAck(): void {
-    this.wsSend({ type: 'recording_consent_ack' });
-  }
-
   forceStopScreenShare(targetUserId?: string, lockRoom?: boolean): void {
     const payload: Record<string, unknown> = { type: 'screen_share_force_stop' };
     if (targetUserId) payload.targetUserId = targetUserId;
     if (typeof lockRoom === 'boolean') payload.lockRoom = lockRoom;
     this.wsSend(payload);
   }
-
-  // ------------------------------------------------------------------
-  // Camera (Expansion §3) — real publication/subscription; the audio
-  // pipeline is untouched. Server camera locks are enforced locally too.
-  // ------------------------------------------------------------------
-
-  get isCameraOn(): boolean {
-    return Boolean(this.cameraStream && this.cameraStream.getVideoTracks().some((t) => t.readyState === 'live'));
-  }
-
-  get currentCameraFacing(): 'user' | 'environment' {
-    return this.cameraFacing;
-  }
-
-  getRemoteCameraStream(userId: string): MediaStream | null {
-    return this.remoteCameraStreams.get(userId) || null;
-  }
-
-  getLocalCameraStream(): MediaStream | null {
-    return this.cameraStream;
-  }
-
-  /** Local microphone stream for the recorder mixdown (§6). */
-  localVoiceStream(): MediaStream | null {
-    return this.localStream && this.localStream.getAudioTracks().some((t) => t.readyState === 'live') ? this.localStream : null;
-  }
-
-  async startCameraStream(stream: MediaStream, facing: 'user' | 'environment'): Promise<boolean> {
-    const track = stream.getVideoTracks()[0];
-    if (!track) return false;
-    // A server-side camera lock must never be bypassed (§4/§11).
-    if (this.cameraLockedByServer) {
-      stream.getTracks().forEach((t) => t.stop());
-      this.handlers.onCameraBlocked?.('locked');
-      return false;
-    }
-    if ('contentHint' in track) {
-      try {
-        track.contentHint = 'motion';
-      } catch {
-        // ignore
-      }
-    }
-    // Adaptive quality: modest defaults protect the voice-first mesh (§10).
-    try {
-      await track.applyConstraints({
-        width: { ideal: 640, max: 1280 },
-        height: { ideal: 480, max: 720 },
-        frameRate: { ideal: 15, max: 24 },
-      });
-    } catch {
-      // device may not support constraints — publish at native settings
-    }
-    this.stopCameraStream();
-    this.cameraStream = stream;
-    this.cameraFacing = facing;
-    track.onended = () => {
-      if (this.cameraStream === stream) void this.stopCameraStream();
-    };
-    const streamId = stream.id;
-    this.wsSend({ type: 'camera_on', streamId, facing });
-    for (const [, ctx] of this.peers) {
-      try {
-        const sender = ctx.pc.addTrack(track, stream);
-        ctx.cameraSender = sender;
-        this.tuneVideoSenderQuality(sender);
-      } catch {
-        // renegotiation races resolve via perfect negotiation
-      }
-    }
-    return true;
-  }
-
-  async switchCameraStream(stream: MediaStream, facing: 'user' | 'environment'): Promise<boolean> {
-    const track = stream.getVideoTracks()[0];
-    if (!track || !this.cameraStream) return false;
-    if ('contentHint' in track) {
-      try {
-        track.contentHint = 'motion';
-      } catch {
-        // ignore
-      }
-    }
-    const oldStream = this.cameraStream;
-    oldStream.getTracks().forEach((t) => t.stop());
-    this.cameraStream = stream;
-    this.cameraFacing = facing;
-    track.onended = () => {
-      if (this.cameraStream === stream) void this.stopCameraStream();
-    };
-    // msid changes with the new stream — re-broadcast so receivers re-route.
-    this.wsSend({ type: 'camera_on', streamId: stream.id, facing });
-    for (const [, ctx] of this.peers) {
-      try {
-        if (ctx.cameraSender) {
-          await ctx.cameraSender.replaceTrack(track);
-        } else {
-          ctx.cameraSender = ctx.pc.addTrack(track, stream);
-          this.tuneVideoSenderQuality(ctx.cameraSender);
-        }
-      } catch {
-        // renegotiation races resolve via perfect negotiation
-      }
-    }
-    return true;
-  }
-
-  async stopCameraStream(): Promise<void> {
-    const had = this.cameraStream;
-    this.cameraStream = null;
-    if (!had) return;
-    had.getTracks().forEach((t) => t.stop());
-    this.wsSend({ type: 'camera_off' });
-    for (const [, ctx] of this.peers) {
-      try {
-        if (ctx.cameraSender) {
-          await ctx.cameraSender.replaceTrack(null);
-          ctx.cameraSender = null;
-        }
-      } catch {
-        // peer closing
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Presentation (existing)
-  // ------------------------------------------------------------------
 
   async startScreenStream(
     stream: MediaStream,
@@ -1738,7 +1822,10 @@ export class LiveAudioSession {
     this.remoteStreams.clear();
     this.remoteMediaAudioStreams.clear();
     this.remoteScreenStreams.clear();
+    this.remoteCameraStreams.clear();
     this.peerMediaMeta.clear();
+    this.peerCameraMeta.clear();
+    this.peerCameraEnabled.clear();
     this.trackStreamIdMap.clear();
     this.trackMidMap.clear();
     this.peerMediaElementPlaying.clear();
@@ -1759,15 +1846,17 @@ export class LiveAudioSession {
     }
     this.fallbackMediaOutputs.clear();
     this.teardownCaptureNodes();
+    if (this.localCameraStream) {
+      this.localCameraStream.getTracks().forEach((t) => t.stop());
+      this.localCameraStream = null;
+    }
+    this.cameraEnabled = false;
+    this.cameraLocked = false;
+    this.cameraAllLocked = false;
+    this.lockedCameraUserIds.clear();
+    this.roomRecordingState = null;
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.localStream = null;
-    this.cameraStream?.getTracks().forEach((t) => t.stop());
-    this.cameraStream = null;
-    this.remoteCameraStreams.clear();
-    this.peerCameraStreamIds.clear();
-    this.screenRoutedByPeer.clear();
-    this.cameraRoutedByPeer.clear();
-    this.cameraLockedByServer = false;
     this.micEnabled = false;
     this.screenShareApproved = false;
     this.mediaRelayNeeded = false;
@@ -2339,10 +2428,10 @@ export class LiveAudioSession {
   }
 
   private applySenderBitrateBudgets(tier: NetworkQualityTier): void {
-    // Priority 1 protection: keep Opus speech healthy (never below 24kbps), throttle video first!
+    // Priority 1 protection: keep Opus speech healthy (never below 24kbps), throttle video/camera first!
     const voiceBitrate =
       tier === 'critical' ? 24_000 : tier === 'poor' ? 32_000 : tier === 'fair' ? 40_000 : 48_000;
-    const videoBitrate =
+    const screenBitrate =
       tier === 'critical'
         ? 160_000
         : tier === 'poor'
@@ -2350,15 +2439,37 @@ export class LiveAudioSession {
           : tier === 'fair'
             ? 850_000
             : 1_650_000;
-    const videoFps =
+    const screenFps =
       tier === 'critical' ? 5 : tier === 'poor' ? 10 : tier === 'fair' ? 15 : 24;
+
+    const peerVideoCount = Math.max(1, this.peers.size);
+    const lowEnd = isLikelyLowEndMobile();
+    const baseCamBitrate =
+      tier === 'critical'
+        ? 110_000
+        : tier === 'poor'
+          ? 240_000
+          : tier === 'fair'
+            ? 480_000
+            : lowEnd
+              ? 650_000
+              : 950_000;
+    const scaledCamBitrate = Math.max(
+      95_000,
+      Math.round(baseCamBitrate / (peerVideoCount >= 5 ? 1.8 : peerVideoCount >= 3 ? 1.35 : 1))
+    );
+    const camFps =
+      tier === 'critical' ? 10 : tier === 'poor' ? 15 : tier === 'fair' || lowEnd ? 20 : 24;
 
     for (const ctx of this.peers.values()) {
       if (ctx.micSender) {
         this.tuneAudioSenderBitrate(ctx.micSender, voiceBitrate);
       }
       if (ctx.screenSender) {
-        this.tuneVideoSenderQuality(ctx.screenSender, videoBitrate, videoFps);
+        this.tuneVideoSenderQuality(ctx.screenSender, screenBitrate, screenFps, 'maintain-resolution');
+      }
+      if (ctx.cameraSender) {
+        this.tuneVideoSenderQuality(ctx.cameraSender, scaledCamBitrate, camFps, 'balanced');
       }
     }
   }
@@ -2651,6 +2762,23 @@ export class LiveAudioSession {
         const screenShare = (msg.screenShare || null) as ActiveScreenShare | null;
         const screenShareLocked = Boolean(msg.screenShareLocked);
         const screenRequests = (msg.screenRequests || []) as ScreenShareRequest[];
+        const cameraAllLocked = Boolean(msg.cameraAllLocked);
+        const lockedCameraUserIds = Array.isArray(msg.lockedCameraUserIds)
+          ? (msg.lockedCameraUserIds as string[])
+          : [];
+        const recording = (msg.recording || null) as RoomRecordingState | null;
+
+        this.cameraAllLocked = cameraAllLocked;
+        this.lockedCameraUserIds = new Set(lockedCameraUserIds);
+        this.cameraLocked = this.role !== 'host' && lockedCameraUserIds.includes(this.userId);
+        this.roomRecordingState = recording;
+
+        for (const p of participants) {
+          if (p.userId && p.cameraMeta) {
+            this.peerCameraMeta.set(p.userId, p.cameraMeta);
+          }
+        }
+
         this.setConnectionState('connected');
         this.diagnostics.record(
           'room_connected',
@@ -2667,6 +2795,9 @@ export class LiveAudioSession {
           screenShare,
           screenShareLocked,
           screenRequests,
+          cameraAllLocked,
+          lockedCameraUserIds,
+          recording,
         });
         this.activeSharerUserId = screenShare?.sharerUserId || '';
         if (screenShare?.sharerUserId && screenShare.mediaMeta) {
@@ -2676,6 +2807,9 @@ export class LiveAudioSession {
           share: screenShare,
           locked: screenShareLocked,
         });
+        if (recording) {
+          this.handlers.onRecordingState?.(recording);
+        }
         if (screenShare?.lastFrame) {
           this.handlers.onScreenFrame?.({
             from: screenShare.sharerUserId,
@@ -2742,16 +2876,6 @@ export class LiveAudioSession {
         break;
       }
       case 'media_track_meta': {
-        // Presentation meta — if this peer's CAMERA slot holds the matching
-        // stream, move it to the presentation slot (routing race, other side).
-        const metaSharer = String(msg.sharerUserId || '');
-        const metaStreamId = String(msg.streamId || '');
-        if (metaSharer && metaSharer !== this.userId && metaStreamId) {
-          this.moveToScreenSlot(metaSharer, metaStreamId);
-        }
-        break;
-      }
-      case '__media_track_meta_orig': {
         const sharerId = String(msg.sharerUserId || '');
         const streamId = String(msg.streamId || '');
         const trackId = String(msg.trackId || '');
@@ -2765,93 +2889,6 @@ export class LiveAudioSession {
           const peer = this.peers.get(sharerId);
           if (peer) this.syncReceiverStreams(sharerId, peer.pc);
         }
-        break;
-      }
-      case 'camera_state': {
-        // §3: route camera video by the broadcast MediaStream id.
-        const camUserId = String(msg.userId || '');
-        if (!camUserId || camUserId === this.userId) break;
-        if (msg.on === false || !msg.streamId) {
-          this.peerCameraStreamIds.delete(camUserId);
-          this.cameraRoutedByPeer.delete(camUserId);
-          if (this.remoteCameraStreams.delete(camUserId)) {
-            this.handlers.onPeerCameraStream?.(camUserId, null);
-          }
-          break;
-        }
-        this.peerCameraStreamIds.set(camUserId, String(msg.streamId));
-        // Race fix: the video track may have landed in the presentation slot
-        // before this broadcast — move it where it belongs.
-        this.moveToCameraSlot(camUserId, String(msg.streamId));
-        break;
-      }
-      case 'camera_permission': {
-        // Server refused the camera publication (locked room / locked user).
-        if (msg.approved === false) {
-          this.cameraLockedByServer = true;
-          const had = this.cameraStream;
-          void this.stopCameraStream();
-          this.handlers.onCameraBlocked?.(String(msg.reason || 'locked'));
-          if (had) this.handlers.onCameraLockState?.({ locked: true, lockRoom: false, targetUserId: this.userId, byName: '' });
-        }
-        break;
-      }
-      case 'camera_lock_state': {
-        const lockTarget = typeof msg.targetUserId === 'string' ? msg.targetUserId : null;
-        const lockOn = msg.locked !== false;
-        if (lockTarget === this.userId || msg.lockRoom === true) {
-          this.cameraLockedByServer = lockOn && msg.lockRoom === true ? true : lockOn && lockTarget === this.userId;
-          if (lockTarget === this.userId && lockOn) void this.stopCameraStream();
-        }
-        this.handlers.onCameraLockState?.({
-          locked: lockOn,
-          lockRoom: msg.lockRoom === true,
-          targetUserId: lockTarget,
-          byName: String(msg.byName || ''),
-        });
-        break;
-      }
-      case 'camera_invite_incoming': {
-        this.handlers.onCameraInvite?.({
-          by: String(msg.by || ''),
-          byName: String(msg.byName || ''),
-          roomName: String(msg.roomName || ''),
-        });
-        break;
-      }
-      case 'camera_invite_sent': {
-        this.handlers.onCameraInviteSent?.({ targetUserId: String(msg.targetUserId || '') });
-        break;
-      }
-      case 'camera_invite_result': {
-        this.handlers.onCameraInviteResult?.({
-          targetUserId: String(msg.targetUserId || ''),
-          targetName: msg.targetName ? String(msg.targetName) : undefined,
-          result: String(msg.result || ''),
-        });
-        break;
-      }
-      case 'room_media_state': {
-        // Join-time snapshot (§9 reconcile after refresh/rejoin).
-        const cameras = (msg.cameras || []) as Array<{ userId: string; streamId: string; facing: string }>;
-        for (const c of cameras) {
-          if (c.userId && c.userId !== this.userId && c.streamId) {
-            this.peerCameraStreamIds.set(c.userId, c.streamId);
-          }
-        }
-        for (const lockedUserId of (msg.cameraLockedUsers || []) as string[]) {
-          if (lockedUserId === this.userId) this.cameraLockedByServer = true;
-        }
-        this.handlers.onRoomMediaState?.(msg as unknown as Parameters<NonNullable<LiveAudioHandlers['onRoomMediaState']>>[0]);
-        break;
-      }
-      case 'recording_state': {
-        this.handlers.onRecordingState?.({
-          recording: (msg.recording || null) as Parameters<NonNullable<LiveAudioHandlers['onRecordingState']>>[0]['recording'],
-          startedBy: msg.startedBy ? String(msg.startedBy) : undefined,
-          stoppedBy: msg.stoppedBy ? String(msg.stoppedBy) : undefined,
-          reason: msg.reason ? String(msg.reason) : undefined,
-        });
         break;
       }
       case 'screen_share_state': {
@@ -2981,6 +3018,18 @@ export class LiveAudioSession {
       case 'presence': {
         const participants = (msg.participants || []) as LivePeerInfo[];
         this.participantsSnapshot = participants;
+        for (const p of participants) {
+          if (!p.userId) continue;
+          if (p.cameraMeta && p.cameraEnabled) {
+            this.peerCameraMeta.set(p.userId, p.cameraMeta);
+          } else if (p.cameraEnabled === false) {
+            this.peerCameraMeta.delete(p.userId);
+            if (this.remoteCameraStreams.has(p.userId)) {
+              this.remoteCameraStreams.delete(p.userId);
+              this.handlers.onPeerCameraStream?.(p.userId, null);
+            }
+          }
+        }
         this.handlers.onPresence?.(participants);
         void this.syncPeers(participants);
         this.recomputeLocalRelayFlag();
@@ -3023,32 +3072,6 @@ export class LiveAudioSession {
       }
       case 'mute_request': {
         this.handlers.onMuteRequest?.(String(msg.by || ''));
-        break;
-      }
-      case 'mic_force_muted': {
-        // §4 Zoom parity: the moderator muted this user directly — mic goes
-        // off NOW (not a request). Audio pipeline untouched otherwise.
-        this.disableMic();
-        this.handlers.onMicForceMuted?.(String(msg.byName || msg.by || ''));
-        break;
-      }
-      case 'mic_invite_incoming': {
-        this.handlers.onMicInvite?.({
-          by: String(msg.by || ''),
-          byName: String(msg.byName || ''),
-        });
-        break;
-      }
-      case 'mic_invite_sent': {
-        this.handlers.onMicInviteSent?.({ targetUserId: String(msg.targetUserId || '') });
-        break;
-      }
-      case 'mic_invite_result': {
-        this.handlers.onMicInviteResult?.({
-          targetUserId: String(msg.targetUserId || ''),
-          targetName: msg.targetName ? String(msg.targetName) : undefined,
-          result: String(msg.result || ''),
-        });
         break;
       }
       case 'removed': {
@@ -3116,6 +3139,117 @@ export class LiveAudioSession {
         });
         break;
       }
+      case 'camera_state': {
+        const uid = String(msg.userId || '');
+        const enabled = Boolean(msg.enabled);
+        const facing = msg.facing ? String(msg.facing) : undefined;
+        const locked = typeof msg.locked === 'boolean' ? msg.locked : undefined;
+        if (uid) {
+          if (!enabled) {
+            this.peerCameraEnabled.delete(uid);
+            this.peerCameraMeta.delete(uid);
+            if (this.remoteCameraStreams.has(uid)) {
+              this.remoteCameraStreams.delete(uid);
+              this.handlers.onPeerCameraStream?.(uid, null);
+            }
+          } else {
+            this.peerCameraEnabled.add(uid);
+            const cm = msg.cameraMeta as { streamId?: unknown; trackId?: unknown; mid?: unknown } | undefined;
+            if (cm && typeof cm === 'object') {
+              const streamId = String(cm.streamId || '');
+              const trackId = String(cm.trackId || '');
+              const mid = cm.mid ? String(cm.mid) : undefined;
+              if (streamId || trackId || mid) {
+                this.peerCameraMeta.set(uid, { streamId, trackId, ...(mid ? { mid } : {}) });
+              }
+            }
+            const peer = this.peers.get(uid);
+            if (peer) this.syncReceiverStreams(uid, peer.pc);
+          }
+          this.handlers.onCameraState?.({ userId: uid, enabled, facing, locked });
+        }
+        break;
+      }
+      case 'camera_track_meta': {
+        const uid = String(msg.userId || '');
+        const streamId = String(msg.streamId || '');
+        const trackId = String(msg.trackId || '');
+        const mid = msg.mid ? String(msg.mid) : undefined;
+        if (uid) {
+          if (streamId || trackId || mid) {
+            this.peerCameraMeta.set(uid, { streamId, trackId, ...(mid ? { mid } : {}) });
+          } else {
+            this.peerCameraMeta.delete(uid);
+          }
+          const peer = this.peers.get(uid);
+          if (peer) this.syncReceiverStreams(uid, peer.pc);
+        }
+        break;
+      }
+      case 'camera_invite': {
+        this.handlers.onCameraInvite?.({
+          inviteId: Number(msg.inviteId) || 0,
+          roomId: String(msg.roomId || this.roomId),
+          roomTitle: String(msg.roomTitle || ''),
+          byUserId: String(msg.byUserId || ''),
+          byName: String(msg.byName || ''),
+          cooldownSeconds: Number(msg.cooldownSeconds) || undefined,
+        });
+        break;
+      }
+      case 'camera_invite_result': {
+        const decision = String(msg.decision || '') === 'accepted' ? 'accepted' : 'declined';
+        this.handlers.onCameraInviteResult?.({
+          inviteId: Number(msg.inviteId) || 0,
+          targetUserId: String(msg.targetUserId || ''),
+          targetName: String(msg.targetName || ''),
+          decision,
+        });
+        break;
+      }
+      case 'camera_force_stopped': {
+        if (this.cameraEnabled || this.localCameraStream) {
+          this.disableCamera();
+        }
+        this.handlers.onCameraForceStopped?.({
+          byHost: msg.byHost !== false,
+          by: msg.by ? String(msg.by) : undefined,
+        });
+        break;
+      }
+      case 'camera_lock_state': {
+        const locked = Boolean(msg.locked);
+        const allLocked = typeof msg.allLocked === 'boolean' ? msg.allLocked : undefined;
+        const targetUserId = msg.targetUserId ? String(msg.targetUserId) : undefined;
+        if (typeof allLocked === 'boolean') {
+          this.cameraAllLocked = allLocked;
+        }
+        if (targetUserId) {
+          if (locked) this.lockedCameraUserIds.add(targetUserId);
+          else this.lockedCameraUserIds.delete(targetUserId);
+          if (targetUserId === this.userId && this.role !== 'host') {
+            this.cameraLocked = locked;
+          }
+        } else if (typeof allLocked === 'boolean' && this.role !== 'host') {
+          this.cameraLocked = allLocked || this.lockedCameraUserIds.has(this.userId);
+        }
+        if (this.isCameraLocked && (this.cameraEnabled || this.localCameraStream)) {
+          this.disableCamera();
+        }
+        this.handlers.onCameraLockState?.({
+          allLocked,
+          targetUserId,
+          locked,
+          by: msg.by ? String(msg.by) : undefined,
+        });
+        break;
+      }
+      case 'recording_state': {
+        const rec = (msg.recording || null) as RoomRecordingState | null;
+        this.roomRecordingState = rec;
+        this.handlers.onRecordingState?.(rec);
+        break;
+      }
       default:
         break;
     }
@@ -3174,15 +3308,15 @@ export class LiveAudioSession {
   private tuneVideoSenderQuality(
     sender: RTCRtpSender,
     maxBitrate = 1_650_000,
-    maxFramerate = 24
+    maxFramerate = 24,
+    degradationPreference: RTCDegradationPreference = 'maintain-resolution'
   ): void {
     try {
       const p = sender.getParameters();
       if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
       p.encodings[0].maxBitrate = maxBitrate;
       p.encodings[0].maxFramerate = maxFramerate;
-      // Slides/PDF/Whiteboard text stay crisp even when frame rate adapts down
-      p.degradationPreference = 'maintain-resolution';
+      p.degradationPreference = degradationPreference;
       void sender.setParameters(p).catch(() => undefined);
     } catch {
       // ignore unsupported
@@ -3209,7 +3343,7 @@ export class LiveAudioSession {
       micSender: null,
       mediaAudioSender: null,
       screenSender: null,
-    cameraSender: null,
+      cameraSender: null,
     };
     this.peers.set(otherUserId, ctx);
 
@@ -3241,16 +3375,17 @@ export class LiveAudioSession {
       if (vTrack) {
         const sender = pc.addTrack(vTrack, this.screenStream);
         ctx.screenSender = sender;
-        this.tuneVideoSenderQuality(sender);
+        this.tuneVideoSenderQuality(sender, 1_650_000, 24, 'maintain-resolution');
       }
     }
-    // Attach the active CAMERA track (§3) — own slot, own m-line.
-    if (this.cameraStream) {
-      const cTrack = this.cameraStream.getVideoTracks()[0];
-      if (cTrack) {
-        const sender = pc.addTrack(cTrack, this.cameraStream);
+
+    // Attach active local camera video track if enabled & not locked (distinct transceiver from screen!)
+    if (this.cameraEnabled && !this.isCameraLocked && this.localCameraStream) {
+      const camTrack = this.localCameraStream.getVideoTracks()[0];
+      if (camTrack && camTrack.readyState === 'live') {
+        const sender = pc.addTrack(camTrack, this.localCameraStream);
         ctx.cameraSender = sender;
-        this.tuneVideoSenderQuality(sender);
+        this.tuneVideoSenderQuality(sender, 800_000, 24, 'balanced');
       }
     }
 
@@ -3265,43 +3400,21 @@ export class LiveAudioSession {
       }
       this.configureLowLatencyReceiver(event.receiver, track.kind);
       if (track.kind === 'video') {
-        const vStream = new MediaStream([track]);
-        // Route by the broadcast MediaStream id (§3): camera vs presentation.
-        if (incomingStreamId && this.peerCameraStreamIds.get(otherUserId) === incomingStreamId) {
-          this.remoteCameraStreams.set(otherUserId, vStream);
-          if (incomingStreamId) {
-            this.cameraRoutedByPeer.set(otherUserId, { streamId: incomingStreamId, vStream });
-          }
-          this.handlers.onPeerCameraStream?.(otherUserId, vStream);
-          track.onended = () => {
-            if (this.remoteCameraStreams.get(otherUserId) === vStream) {
-              this.remoteCameraStreams.delete(otherUserId);
-              this.cameraRoutedByPeer.delete(otherUserId);
-              this.handlers.onPeerCameraStream?.(otherUserId, null);
-            }
-          };
-          track.onunmute = () => {
-            this.handlers.onPeerCameraStream?.(otherUserId, vStream);
-          };
-          return;
-        }
-        this.remoteScreenStreams.set(otherUserId, vStream);
-        if (incomingStreamId) {
-          this.screenRoutedByPeer.set(otherUserId, { streamId: incomingStreamId, vStream });
-        }
-        this.handlers.onPeerScreenStream?.(otherUserId, vStream);
+        this.syncReceiverStreams(otherUserId, pc);
         track.onended = () => {
-          if (this.remoteScreenStreams.get(otherUserId) === vStream) {
+          const camS = this.remoteCameraStreams.get(otherUserId);
+          if (camS && camS.getVideoTracks().some((t) => t.id === track.id)) {
+            this.remoteCameraStreams.delete(otherUserId);
+            this.handlers.onPeerCameraStream?.(otherUserId, null);
+          }
+          const scrS = this.remoteScreenStreams.get(otherUserId);
+          if (scrS && scrS.getVideoTracks().some((t) => t.id === track.id)) {
             this.remoteScreenStreams.delete(otherUserId);
-            this.screenRoutedByPeer.delete(otherUserId);
             this.handlers.onPeerScreenStream?.(otherUserId, null);
           }
         };
-        track.onmute = () => {
-          // keep fallback frames visible when muted/stopped
-        };
         track.onunmute = () => {
-          this.handlers.onPeerScreenStream?.(otherUserId, vStream);
+          this.syncReceiverStreams(otherUserId, pc);
         };
         return;
       }
@@ -3465,20 +3578,73 @@ export class LiveAudioSession {
       }
     }
 
-    if (otherUserId === this.activeSharerUserId) {
-      const videoReceivers = pc
-        .getReceivers()
-        .filter((r) => r.track && r.track.kind === 'video' && r.track.readyState === 'live');
-      if (videoReceivers.length > 0) {
-        const vTrack = videoReceivers[0].track;
-        const existingV = this.remoteScreenStreams.get(otherUserId);
-        if (!existingV || !existingV.getVideoTracks().some((t) => t.id === vTrack.id)) {
-          const vStream = new MediaStream([vTrack]);
-          this.remoteScreenStreams.set(otherUserId, vStream);
-          this.handlers.onPeerScreenStream?.(otherUserId, vStream);
-        } else {
-          this.handlers.onPeerScreenStream?.(otherUserId, existingV);
-        }
+    // Distinct camera vs screen video stream classification (zero aliasing!)
+    const videoReceivers = pc
+      .getReceivers()
+      .filter((r) => r.track && r.track.kind === 'video' && r.track.readyState === 'live');
+    const camMeta = this.peerCameraMeta.get(otherUserId) || peerInfo?.cameraMeta || null;
+    const isSharer = otherUserId === this.activeSharerUserId;
+    const peerCamOn = Boolean(peerInfo?.cameraEnabled || camMeta || this.peerCameraEnabled.has(otherUserId));
+
+    let cameraReceiver: RTCRtpReceiver | null = null;
+    let screenReceiver: RTCRtpReceiver | null = null;
+
+    for (const r of videoReceivers) {
+      const vTrack = r.track;
+      const stId = this.trackStreamIdMap.get(vTrack.id) || '';
+      const mid =
+        this.trackMidMap.get(vTrack.id) || transceivers.find((t) => t.receiver === r)?.mid || '';
+      const matchesCamMeta = Boolean(
+        camMeta &&
+          ((camMeta.mid && mid && mid === camMeta.mid) ||
+            (camMeta.streamId && stId === camMeta.streamId) ||
+            (camMeta.trackId && vTrack.id === camMeta.trackId))
+      );
+      if (matchesCamMeta && !cameraReceiver) {
+        cameraReceiver = r;
+      } else if (isSharer && !screenReceiver) {
+        screenReceiver = r;
+      } else if (peerCamOn && !cameraReceiver) {
+        cameraReceiver = r;
+      } else if (isSharer && !screenReceiver) {
+        screenReceiver = r;
+      } else if (!cameraReceiver) {
+        cameraReceiver = r;
+      }
+    }
+
+    if (cameraReceiver && screenReceiver && cameraReceiver.track.id === screenReceiver.track.id) {
+      if (isSharer && !camMeta) {
+        cameraReceiver = null;
+      } else {
+        screenReceiver = null;
+      }
+    }
+
+    if (cameraReceiver && peerCamOn) {
+      const cTrack = cameraReceiver.track;
+      const existingCam = this.remoteCameraStreams.get(otherUserId);
+      if (!existingCam || !existingCam.getVideoTracks().some((t) => t.id === cTrack.id)) {
+        const camStream = new MediaStream([cTrack]);
+        this.remoteCameraStreams.set(otherUserId, camStream);
+        this.handlers.onPeerCameraStream?.(otherUserId, camStream);
+      } else {
+        this.handlers.onPeerCameraStream?.(otherUserId, existingCam);
+      }
+    } else if (!peerCamOn && this.remoteCameraStreams.has(otherUserId)) {
+      this.remoteCameraStreams.delete(otherUserId);
+      this.handlers.onPeerCameraStream?.(otherUserId, null);
+    }
+
+    if (screenReceiver && isSharer) {
+      const vTrack = screenReceiver.track;
+      const existingV = this.remoteScreenStreams.get(otherUserId);
+      if (!existingV || !existingV.getVideoTracks().some((t) => t.id === vTrack.id)) {
+        const vStream = new MediaStream([vTrack]);
+        this.remoteScreenStreams.set(otherUserId, vStream);
+        this.handlers.onPeerScreenStream?.(otherUserId, vStream);
+      } else {
+        this.handlers.onPeerScreenStream?.(otherUserId, existingV);
       }
     }
   }
@@ -3486,7 +3652,8 @@ export class LiveAudioSession {
   private requestNegotiation(otherUserId: string, ctx: PeerCtx): void {
     const canPublishAny =
       this.role !== 'listener' ||
-      Boolean((this.screenStream || this.mediaAudioTrack) && this.screenShareApproved);
+      Boolean((this.screenStream || this.mediaAudioTrack) && this.screenShareApproved) ||
+      Boolean(this.localCameraStream && this.cameraEnabled && !this.isCameraLocked);
     if (!canPublishAny) return;
     if (ctx.makingOffer || ctx.pc.signalingState !== 'stable') {
       ctx.needsNegotiation = true;
@@ -3505,6 +3672,9 @@ export class LiveAudioSession {
     }
     if (this.mediaAudioTrack) {
       this.broadcastMediaTrackMeta();
+    }
+    if (this.cameraEnabled && this.localCameraStream) {
+      this.broadcastCameraTrackMeta();
     }
     return pc.localDescription?.sdp || tuned || desc.sdp || '';
   }
@@ -3553,16 +3723,15 @@ export class LiveAudioSession {
     this.remoteMediaAudioStreams.delete(userId);
     this.remoteScreenStreams.delete(userId);
     this.remoteCameraStreams.delete(userId);
-    this.peerCameraStreamIds.delete(userId);
-    this.screenRoutedByPeer.delete(userId);
-    this.cameraRoutedByPeer.delete(userId);
     this.peerMediaMeta.delete(userId);
+    this.peerCameraMeta.delete(userId);
     this.peerMediaElementPlaying.delete(userId);
     this.pcmNextTime.delete(userId);
     this.mediaPcmNextTime.delete(userId);
     this.attachFallbackMediaOutput(userId, null);
     this.handlers.onPeerMediaAudio?.(userId, null);
     this.handlers.onPeerScreenStream?.(userId, null);
+    this.handlers.onPeerCameraStream?.(userId, null);
     this.handlers.onPeerGone?.(userId);
     this.reportRtcPeers();
   }
@@ -3621,14 +3790,38 @@ export class LiveAudioSession {
           const vTrack = this.screenStream.getVideoTracks()[0];
           const vTr =
             (ctx.screenSender ? pc.getTransceivers().find((t) => t.sender === ctx.screenSender) : undefined) ||
-            pc.getTransceivers().find((t) => t.sender.track?.kind === 'video') ||
-            pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video');
+            pc
+              .getTransceivers()
+              .find(
+                (t) =>
+                  t.sender !== ctx.cameraSender &&
+                  (t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video')
+              );
           if (vTr && vTrack) {
             ctx.screenSender = vTr.sender;
             if (vTr.direction !== 'sendrecv' && vTr.direction !== 'sendonly') {
               vTr.direction = 'sendonly';
             }
             await vTr.sender.replaceTrack(vTrack).catch(() => undefined);
+          }
+        }
+        if (this.cameraEnabled && !this.isCameraLocked && this.localCameraStream) {
+          const cTrack = this.localCameraStream.getVideoTracks()[0];
+          const cTr =
+            (ctx.cameraSender ? pc.getTransceivers().find((t) => t.sender === ctx.cameraSender) : undefined) ||
+            pc
+              .getTransceivers()
+              .find(
+                (t) =>
+                  t.sender !== ctx.screenSender &&
+                  (t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video')
+              );
+          if (cTr && cTrack) {
+            ctx.cameraSender = cTr.sender;
+            if (cTr.direction !== 'sendrecv' && cTr.direction !== 'sendonly') {
+              cTr.direction = 'sendonly';
+            }
+            await cTr.sender.replaceTrack(cTrack).catch(() => undefined);
           }
         }
         const answer = await pc.createAnswer();
@@ -3654,6 +3847,9 @@ export class LiveAudioSession {
         });
         if (this.mediaAudioTrack) {
           this.broadcastMediaTrackMeta();
+        }
+        if (this.cameraEnabled && this.localCameraStream) {
+          this.broadcastCameraTrackMeta();
         }
         this.syncReceiverStreams(from, pc);
         const queued = this.pendingCandidates.get(from) || [];
@@ -3719,24 +3915,80 @@ export class LiveAudioSession {
         const pc = ctx.pc;
         const tr =
           (ctx.screenSender ? pc.getTransceivers().find((t) => t.sender === ctx.screenSender) : undefined) ||
-          pc.getTransceivers().find((t) => t.sender.track?.kind === 'video') ||
-          pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video');
+          pc
+            .getTransceivers()
+            .find(
+              (t) =>
+                t.sender !== ctx.cameraSender &&
+                (t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video') &&
+                t.direction !== 'recvonly'
+            );
         if (tr) {
           ctx.screenSender = tr.sender;
           if (tr.direction !== 'sendrecv' && tr.direction !== 'sendonly') {
             tr.direction = 'sendonly';
           }
           await tr.sender.replaceTrack(track);
-          this.tuneVideoSenderQuality(tr.sender);
+          this.tuneVideoSenderQuality(tr.sender, 1_650_000, 24, 'maintain-resolution');
           this.requestNegotiation(otherUserId, ctx);
         } else {
           const sender = pc.addTrack(track, stream);
           ctx.screenSender = sender;
-          this.tuneVideoSenderQuality(sender);
+          this.tuneVideoSenderQuality(sender, 1_650_000, 24, 'maintain-resolution');
           this.requestNegotiation(otherUserId, ctx);
         }
       } catch {
         ctx.needsNegotiation = true;
+      }
+    }
+  }
+
+  private async publishCameraTrack(track: MediaStreamTrack, stream: MediaStream): Promise<void> {
+    if (this.isCameraLocked) return;
+    for (const [otherUserId, ctx] of this.peers) {
+      try {
+        const pc = ctx.pc;
+        const tr = ctx.cameraSender
+          ? pc.getTransceivers().find((t) => t.sender === ctx.cameraSender)
+          : undefined;
+        if (tr) {
+          ctx.cameraSender = tr.sender;
+          if (tr.direction !== 'sendrecv' && tr.direction !== 'sendonly') {
+            tr.direction = 'sendonly';
+          }
+          await tr.sender.replaceTrack(track);
+          this.tuneVideoSenderQuality(tr.sender, 800_000, 24, 'balanced');
+          this.requestNegotiation(otherUserId, ctx);
+        } else {
+          const sender = pc.addTrack(track, stream);
+          ctx.cameraSender = sender;
+          this.tuneVideoSenderQuality(sender, 800_000, 24, 'balanced');
+          this.requestNegotiation(otherUserId, ctx);
+        }
+      } catch {
+        ctx.needsNegotiation = true;
+      }
+    }
+    this.applySenderBitrateBudgets(this.currentTier);
+  }
+
+  private async unpublishCameraTrack(): Promise<void> {
+    for (const [otherUserId, ctx] of this.peers) {
+      try {
+        if (!ctx.cameraSender) continue;
+        let changed = false;
+        const tr = ctx.pc.getTransceivers().find((t) => t.sender === ctx.cameraSender);
+        if (ctx.cameraSender.track) {
+          await ctx.cameraSender.replaceTrack(null).catch(() => undefined);
+          changed = true;
+        }
+        if (tr && tr.direction !== 'recvonly' && tr.direction !== 'inactive') {
+          tr.direction = 'recvonly';
+          changed = true;
+        }
+        if (changed) this.requestNegotiation(otherUserId, ctx);
+      } catch {
+        // ignore closed peers
       }
     }
   }
@@ -3787,7 +4039,9 @@ export class LiveAudioSession {
       try {
         let changed = false;
         for (const t of ctx.pc.getTransceivers()) {
-          if (t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video') {
+          // Strict isolation: NEVER touch cameraSender when unpublishing screen!
+          if (t.sender === ctx.cameraSender) continue;
+          if (ctx.screenSender ? t.sender === ctx.screenSender : t.sender.track?.kind === 'video') {
             if (t.direction !== 'recvonly' && t.direction !== 'inactive') {
               t.direction = 'recvonly';
               changed = true;

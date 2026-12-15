@@ -44,7 +44,9 @@ import { RadioKaraokeSection } from './components/radio/RadioKaraokeSection';
 import { RoleplaySection } from './components/roleplay/RoleplaySection';
 import { SocialSection } from './components/social/SocialSection';
 import { LiveCommunitySection } from './components/community/LiveCommunitySection';
+import { RoomInviteGateModal } from './components/community/RoomInviteGateModal';
 import { LiveRoomProvider } from './services/liveRoomContext';
+import { captureInviteFromCurrentUrl, clearPendingInviteToken } from './services/roomInviteHelper';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -329,14 +331,18 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [libraryMode, setLibraryMode] = useState<'hub' | 'full'>('full');
   const [journeyTab, setJourneyTab] = useState<'overview' | 'cefr' | 'reports'>('overview');
   const [communityRoomId, setCommunityRoomId] = useState<string | undefined>(undefined);
-  // Expansion §7: #/invite/<token> deep link — unauthenticated visitors land
-  // on login; after auth the invite resolves and routes into the room.
-  const [pendingInviteToken, setPendingInviteToken] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    const m = /^#\/invite\/([A-Za-z0-9_-]{20,80})$/.exec(window.location.hash || '');
-    return m ? m[1] : '';
-  });
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => captureInviteFromCurrentUrl(true));
+  const [inviteGateToken, setInviteGateToken] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const syncInvite = () => {
+      const tok = captureInviteFromCurrentUrl(true);
+      if (tok) setPendingInviteToken(tok);
+    };
+    window.addEventListener('popstate', syncInvite);
+    return () => window.removeEventListener('popstate', syncInvite);
+  }, []);
 
   useEffect(() => {
     if (!initializing && !session) {
@@ -344,46 +350,6 @@ const DeutschFlowWorkspace: React.FC = () => {
       setAccountOpen(false);
     }
   }, [initializing, session]);
-
-  // Expansion §7: resolve the pending room invitation once authenticated.
-  useEffect(() => {
-    if (initializing || !session || !pendingInviteToken) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { resolveRoomInvite } = await import('./services/liveCommunityApi');
-        const res = await resolveRoomInvite(pendingInviteToken);
-        if (cancelled || !res.invite?.roomId) return;
-        setCommunityRoomId(res.invite.roomId);
-        // Let the login flow finish its own navigation first, then land on
-        // the community with the invited room selected (§7). Navigated twice
-        // (700ms + 2500ms) so a late post-login navigation can't win.
-        const goCommunity = () => {
-          if (!cancelled) navigateTo('community', { communityRoomId: res.invite.roomId });
-        };
-        window.setTimeout(goCommunity, 700);
-        window.setTimeout(goCommunity, 2500);
-        // clean the hash so a refresh doesn't re-trigger the invite flow
-        if (window.location.hash.startsWith('#/invite/')) {
-          history.replaceState(null, '', window.location.pathname + window.location.search + '#community');
-        }
-      } catch (err) {
-        // revoked/expired/full/friends-only — surface an accurate message.
-        // 401 (not signed in yet) KEEPS the token: the effect re-runs right
-        // after login and resolves it then (§7 login → return-to-room flow).
-        const status = err instanceof Error && err.message ? err.message : '';
-        if (!status.includes('401')) {
-          const message = status || 'رابط الدعوة غير صالح.';
-          window.setTimeout(() => window.alert(message), 400);
-          if (!cancelled) setPendingInviteToken('');
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initializing, session, pendingInviteToken]);
 
   // Active modals
   const [readingArticle, setReadingArticle] = useState<NewsArticle | null>(null);
@@ -435,11 +401,18 @@ const DeutschFlowWorkspace: React.FC = () => {
   // Called exclusively by the auth panel after the server has verified the
   // credential (password / fingerprint / Google). The owner requirement: a
   // signed-in learner ALWAYS lands on the main interface (الواجهة الرئيسية)
-  // with the primary icons — a stale URL hash must never divert them.
+  // with the primary icons — except when resuming a verified room invite deep-link.
   const handleContinueFromLanding = useCallback(() => {
     setShowLanding(false);
+    const pending = pendingInviteToken || captureInviteFromCurrentUrl(true);
+    if (pending) {
+      setInviteGateToken(pending);
+      setPendingInviteToken(null);
+      navigateTo('community');
+      return;
+    }
     navigateTo('home');
-  }, [navigateTo]);
+  }, [navigateTo, pendingInviteToken]);
 
   const ui = UI_TEXT[lang];
   const isRtl = lang === 'ar';
@@ -1214,6 +1187,33 @@ const DeutschFlowWorkspace: React.FC = () => {
 
       {/* Legal documents viewer (terms / privacy / user declarations) */}
       {legalDoc && <LegalDocs initial={legalDoc} onClose={() => setLegalDoc(null)} />}
+
+      {/* Authenticated Room Invite Link Gate Modal (§7) */}
+      {inviteGateToken && (
+        <RoomInviteGateModal
+          token={inviteGateToken}
+          lang={lang}
+          onEnterRoom={(roomId) => {
+            clearPendingInviteToken();
+            setInviteGateToken(null);
+            navigateTo('community', { communityRoomId: roomId });
+          }}
+          onBrowseRooms={() => {
+            clearPendingInviteToken();
+            setInviteGateToken(null);
+            navigateTo('community');
+          }}
+          onBrowseFriends={() => {
+            clearPendingInviteToken();
+            setInviteGateToken(null);
+            navigateTo('community');
+          }}
+          onClose={() => {
+            clearPendingInviteToken();
+            setInviteGateToken(null);
+          }}
+        />
+      )}
     </div>
   );
 };

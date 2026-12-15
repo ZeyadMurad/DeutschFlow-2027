@@ -23,6 +23,10 @@ interface Client {
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
   micMuted: boolean;
+  cameraEnabled: boolean;
+  cameraLocked: boolean;
+  cameraFacing: 'user' | 'environment';
+  cameraMeta: { streamId: string; trackId: string; mid?: string } | null;
   screenShareApproved: boolean;
   joinedAt: number;
   rtcConnectedPeers: Set<string>;
@@ -36,6 +40,19 @@ interface Client {
   avatarV: number;
   lastSeen: number;
   chatTimes: number[];
+}
+
+export interface RoomRecordingState {
+  recordingId: string;
+  title: string;
+  hostUserId: string;
+  hostName: string;
+  status: 'consent_pending' | 'recording' | 'paused' | 'processing' | 'ready' | 'failed';
+  consentPolicy: 'exclude_declined' | 'require_all';
+  startedAt: number | null;
+  pausedAt: number | null;
+  accumulatedMs: number;
+  consents: Record<string, 'pending' | 'accepted' | 'declined'>;
 }
 
 export interface RoomScreenShareState {
@@ -73,45 +90,9 @@ const roomChatHistory = new Map<string, RoomChatEntry[]>();
 const roomScreenShares = new Map<string, RoomScreenShareState>();
 const roomScreenRequests = new Map<string, Map<string, ScreenShareRequestItem>>();
 const roomScreenLocked = new Map<string, boolean>();
-
-// ---------------------------------------------------------------------------
-// Camera + recording state (Expansion §3/§4/§6) — mirrors the screen-share
-// pattern: room-scoped maps, host/moderator enforcement, honest snapshots.
-// ---------------------------------------------------------------------------
-export interface RoomCameraEntry { streamId: string; facing: 'user' | 'environment'; since: number; }
-const roomCameraStates = new Map<string, Map<string, RoomCameraEntry>>();
-const roomCameraLockedUsers = new Map<string, Set<string>>();
-const roomCameraLocked = new Map<string, boolean>();
-const cameraInviteCooldown = new Map<string, number>(); // `${roomId}:${target}` → ts
-const micInviteCooldown = new Map<string, number>(); // `${roomId}:${target}` → ts
-export interface RoomRecordingState { active: boolean; paused: boolean; startedBy: string; startedByName: string; startedAt: number; }
-const roomRecordingStates = new Map<string, RoomRecordingState>();
-const CAMERA_INVITE_COOLDOWN_MS = 30_000;
-
-function cameraSnapshotPayload(roomId: string): Record<string, unknown> {
-  const map = roomCameraStates.get(roomId);
-  const rec = roomRecordingStates.get(roomId);
-  return {
-    type: 'room_media_state',
-    cameras: map ? [...map.entries()].map(([userId, e]) => ({ userId, streamId: e.streamId, facing: e.facing })) : [],
-    cameraLockedUsers: [...(roomCameraLockedUsers.get(roomId) || [])],
-    cameraLocked: Boolean(roomCameraLocked.get(roomId)),
-    recording: rec ? { active: rec.active, paused: rec.paused, startedBy: rec.startedBy, startedByName: rec.startedByName, startedAt: rec.startedAt } : null,
-  };
-}
-
-function clearUserCamera(roomId: string, userId: string, broadcast = true): void {
-  const map = roomCameraStates.get(roomId);
-  if (map?.delete(userId)) {
-    if (broadcast) {
-      broadcastRoom(roomId, { type: 'camera_state', userId, on: false, streamId: null, facing: null });
-    }
-  }
-}
-
-function isModeratorOf(client: Client): boolean {
-  return client.role === 'host' || client.isModerator;
-}
+const roomCameraAllLocked = new Map<string, boolean>();
+const roomCameraUserLocks = new Map<string, Set<string>>();
+const roomRecordings = new Map<string, RoomRecordingState>();
 const MAX_CHAT_HISTORY = 60;
 const P2P_RELAY_GRACE_MS = 2600;
 
@@ -127,14 +108,19 @@ function safeText(raw: unknown, max: number): string {
     .slice(0, max);
 }
 
-function mediaSectionPublishes(sdp: unknown, kind: 'audio' | 'video'): boolean {
-  if (typeof sdp !== 'string') return false;
+export function countSdpSendSections(sdp: unknown, kind: 'audio' | 'video'): number {
+  if (typeof sdp !== 'string') return 0;
+  let count = 0;
   const sections = sdp.split(/(?=^m=)/m);
   for (const sec of sections) {
     if (!sec.startsWith(`m=${kind} `)) continue;
-    if (/^a=(sendrecv|sendonly)\b/im.test(sec)) return true;
+    if (/^a=(sendrecv|sendonly)\b/im.test(sec)) count += 1;
   }
-  return false;
+  return count;
+}
+
+function mediaSectionPublishes(sdp: unknown, kind: 'audio' | 'video'): boolean {
+  return countSdpSendSections(sdp, kind) > 0;
 }
 
 /** Reject SDP offers/answers attempting to send audio when the peer is a listener. */
@@ -142,9 +128,15 @@ export function sdpPublishesAudio(sdp: unknown): boolean {
   return mediaSectionPublishes(sdp, 'audio');
 }
 
-/** Reject SDP offers/answers attempting to send video/screen without host authorization. */
+/** Reject SDP offers/answers attempting to send video/screen without authorization. */
 export function sdpPublishesVideo(sdp: unknown): boolean {
   return mediaSectionPublishes(sdp, 'video');
+}
+
+function isUserCameraLocked(roomId: string, userId: string, role?: 'host' | 'speaker' | 'listener'): boolean {
+  if (role === 'host') return false;
+  if (roomCameraAllLocked.get(roomId)) return true;
+  return Boolean(roomCameraUserLocks.get(roomId)?.has(userId));
 }
 
 function publicSharePayload(roomId: string, includeFrame = false): Record<string, unknown> | null {
@@ -193,21 +185,33 @@ function participantsPayload(roomId: string): Array<{
   role: 'host' | 'speaker' | 'listener';
   isModerator: boolean;
   micMuted: boolean;
+  cameraEnabled: boolean;
+  cameraLocked: boolean;
+  cameraFacing: 'user' | 'environment';
+  cameraMeta: { streamId: string; trackId: string; mid?: string } | null;
   avatarV: number;
   live: true;
 }> {
   const bucket = rooms.get(roomId);
   if (!bucket) return [];
-  return [...bucket.values()].map((c) => ({
-    userId: c.userId,
-    name: c.displayName,
-    username: c.username,
-    role: c.role,
-    isModerator: c.role === 'host' ? true : c.isModerator,
-    micMuted: c.role === 'listener' ? true : c.micMuted,
-    avatarV: c.avatarV,
-    live: true,
-  }));
+  return [...bucket.values()].map((c) => {
+    const camLocked = isUserCameraLocked(roomId, c.userId, c.role);
+    c.cameraLocked = camLocked;
+    return {
+      userId: c.userId,
+      name: c.displayName,
+      username: c.username,
+      role: c.role,
+      isModerator: c.role === 'host' ? true : c.isModerator,
+      micMuted: c.role === 'listener' ? true : c.micMuted,
+      cameraEnabled: camLocked ? false : c.cameraEnabled,
+      cameraLocked: camLocked,
+      cameraFacing: c.cameraFacing,
+      cameraMeta: camLocked || !c.cameraEnabled ? null : c.cameraMeta,
+      avatarV: c.avatarV,
+      live: true,
+    };
+  });
 }
 
 function recomputeRelayDemand(roomId: string): void {
@@ -264,15 +268,6 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       locked: Boolean(roomScreenLocked.get(client.roomId)),
     });
   }
-  if (roomCameraStates.get(client.roomId)?.has(client.userId)) {
-    clearUserCamera(client.roomId, client.userId);
-  }
-  if (isModeratorOf(client) && roomRecordingStates.get(client.roomId)?.active) {
-    // The moderator who authorized the recording left — recording stops
-    // honestly rather than running uncontrolled (§6).
-    roomRecordingStates.delete(client.roomId);
-    broadcastRoom(client.roomId, { type: 'recording_state', recording: null, reason: 'moderator_left' });
-  }
   if (bucket) {
     bucket.delete(client.userId);
     if (bucket.size === 0) {
@@ -281,16 +276,9 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       roomScreenShares.delete(client.roomId);
       roomScreenRequests.delete(client.roomId);
       roomScreenLocked.delete(client.roomId);
-      roomCameraStates.delete(client.roomId);
-      roomCameraLockedUsers.delete(client.roomId);
-      roomCameraLocked.delete(client.roomId);
-      roomRecordingStates.delete(client.roomId);
-      for (const k of [...cameraInviteCooldown.keys(), ...micInviteCooldown.keys()]) {
-        if (k.startsWith(`${client.roomId}:`)) {
-          cameraInviteCooldown.delete(k);
-          micInviteCooldown.delete(k);
-        }
-      }
+      roomCameraAllLocked.delete(client.roomId);
+      roomCameraUserLocks.delete(client.roomId);
+      roomRecordings.delete(client.roomId);
     }
   }
   if (byUser.get(client.userId) === client) byUser.delete(client.userId);
@@ -362,10 +350,9 @@ async function endRoom(roomId: string, reason: string): Promise<void> {
   roomScreenShares.delete(roomId);
   roomScreenRequests.delete(roomId);
   roomScreenLocked.delete(roomId);
-  roomCameraStates.delete(roomId);
-  roomCameraLockedUsers.delete(roomId);
-  roomCameraLocked.delete(roomId);
-  roomRecordingStates.delete(roomId);
+  roomCameraAllLocked.delete(roomId);
+  roomCameraUserLocks.delete(roomId);
+  roomRecordings.delete(roomId);
 }
 
 // ---------------------------------------------------------------------------
@@ -566,6 +553,122 @@ export function refreshUserProfileInRooms(
   broadcastPresence(client.roomId);
 }
 
+/** Sync server-verified camera lock (room-wide '__all__' or specific user) to signaling hub. */
+export function syncRoomCameraLock(
+  roomId: string,
+  targetId: string,
+  locked: boolean,
+  byName = ''
+): void {
+  if (targetId === '__all__') {
+    roomCameraAllLocked.set(roomId, locked);
+    const bucket = rooms.get(roomId);
+    if (bucket) {
+      for (const peer of bucket.values()) {
+        if (peer.role === 'host') continue;
+        const effectiveLocked = isUserCameraLocked(roomId, peer.userId, peer.role);
+        peer.cameraLocked = effectiveLocked;
+        if (effectiveLocked && peer.cameraEnabled) {
+          peer.cameraEnabled = false;
+          peer.cameraMeta = null;
+          sendTo(peer, { type: 'camera_force_stopped', by: byName, locked: true });
+          broadcastRoom(roomId, {
+            type: 'camera_state',
+            userId: peer.userId,
+            enabled: false,
+            facing: peer.cameraFacing,
+            locked: true,
+          });
+        }
+      }
+    }
+  } else {
+    let set = roomCameraUserLocks.get(roomId);
+    if (!set) {
+      set = new Set<string>();
+      roomCameraUserLocks.set(roomId, set);
+    }
+    if (locked) set.add(targetId);
+    else set.delete(targetId);
+    const targetClient = rooms.get(roomId)?.get(targetId);
+    if (targetClient && targetClient.role !== 'host') {
+      const effectiveLocked = isUserCameraLocked(roomId, targetId, targetClient.role);
+      targetClient.cameraLocked = effectiveLocked;
+      if (effectiveLocked && targetClient.cameraEnabled) {
+        targetClient.cameraEnabled = false;
+        targetClient.cameraMeta = null;
+        sendTo(targetClient, { type: 'camera_force_stopped', by: byName, locked: true });
+        broadcastRoom(roomId, {
+          type: 'camera_state',
+          userId: targetId,
+          enabled: false,
+          facing: targetClient.cameraFacing,
+          locked: true,
+        });
+      }
+    }
+  }
+  broadcastRoom(roomId, {
+    type: 'camera_lock_state',
+    targetId,
+    locked,
+    allLocked: Boolean(roomCameraAllLocked.get(roomId)),
+    lockedUserIds: [...(roomCameraUserLocks.get(roomId) || [])],
+    by: byName,
+  });
+  broadcastPresence(roomId);
+}
+
+/** Server-authorized stop of a participant's active camera publication (distinct from lock). */
+export function forceStopUserCamera(roomId: string, targetUserId: string, byName = ''): void {
+  const client = rooms.get(roomId)?.get(targetUserId);
+  if (client) {
+    client.cameraEnabled = false;
+    client.cameraMeta = null;
+    sendTo(client, { type: 'camera_force_stopped', by: byName, locked: isUserCameraLocked(roomId, targetUserId, client.role) });
+  }
+  broadcastRoom(roomId, {
+    type: 'camera_state',
+    userId: targetUserId,
+    enabled: false,
+    facing: client?.cameraFacing || 'user',
+    locked: isUserCameraLocked(roomId, targetUserId, client?.role),
+  });
+  broadcastPresence(roomId);
+}
+
+export function getRoomRecordingSnapshot(roomId: string): RoomRecordingState | null {
+  return roomRecordings.get(roomId) || null;
+}
+
+export function setRoomRecordingState(roomId: string, state: RoomRecordingState | null): void {
+  if (!state) {
+    roomRecordings.delete(roomId);
+    broadcastRoom(roomId, { type: 'recording_state', recording: null });
+    return;
+  }
+  roomRecordings.set(roomId, state);
+  broadcastRoom(roomId, { type: 'recording_state', recording: state });
+}
+
+export function updateRoomRecordingConsent(
+  roomId: string,
+  recordingId: string,
+  userId: string,
+  decision: 'accepted' | 'declined'
+): void {
+  const cur = roomRecordings.get(roomId);
+  if (!cur || cur.recordingId !== recordingId) return;
+  cur.consents[userId] = decision;
+  broadcastRoom(roomId, {
+    type: 'recording_consent_update',
+    recordingId,
+    userId,
+    decision,
+    recording: cur,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // attach
 // ---------------------------------------------------------------------------
@@ -597,6 +700,10 @@ export function attachLiveSignaling(server: http.Server): void {
               role: 'listener',
               isModerator: false,
               micMuted: true,
+              cameraEnabled: false,
+              cameraLocked: false,
+              cameraFacing: 'user',
+              cameraMeta: null,
               screenShareApproved: false,
               joinedAt: 0,
               rtcConnectedPeers: new Set(),
@@ -623,24 +730,30 @@ export function attachLiveSignaling(server: http.Server): void {
         }
         void (async () => {
           try {
-            const room = await query<{ id: string; status: string; owner_id: string }>(
-              `SELECT id, status, owner_id FROM live_rooms WHERE id = $1`,
-              [payload.roomId]
-            );
-            if (!room.rows[0] || room.rows[0].status !== 'live') {
-              ws.send(JSON.stringify({ type: 'error', message: 'الغرفة لم تعد نشطة.', code: 'ROOM_ENDED' }));
-              ws.close(1008, 'room-not-live');
-              return;
-            }
-            const prof = await query<{ display_name: string | null; username: string; updated_at: string | null }>(
-              `SELECT display_name, username, updated_at FROM user_profiles WHERE user_id = $1`,
-              [payload.userId]
-            );
-            const displayName = prof.rows[0]?.display_name || prof.rows[0]?.username || 'مستخدم';
-            const username = prof.rows[0]?.username || '';
-            const avatarV = Date.parse(String(prof.rows[0]?.updated_at || '')) || 0;
+            let displayName = safeText(msg.name, 48) || 'مستخدم';
+            let username = '';
+            let avatarV = 0;
 
-            // Sync authoritative role + moderator status from DB when participant row exists
+            if (isDatabaseConfigured()) {
+              const room = await query<{ id: string; status: string; owner_id: string }>(
+                `SELECT id, status, owner_id FROM live_rooms WHERE id = $1`,
+                [payload.roomId]
+              );
+              if (!room.rows[0] || room.rows[0].status !== 'live') {
+                ws.send(JSON.stringify({ type: 'error', message: 'الغرفة لم تعد نشطة.', code: 'ROOM_ENDED' }));
+                ws.close(1008, 'room-not-live');
+                return;
+              }
+              const prof = await query<{ display_name: string | null; username: string; updated_at: string | null }>(
+                `SELECT display_name, username, updated_at FROM user_profiles WHERE user_id = $1`,
+                [payload.userId]
+              );
+              displayName = prof.rows[0]?.display_name || prof.rows[0]?.username || displayName;
+              username = prof.rows[0]?.username || '';
+              avatarV = Date.parse(String(prof.rows[0]?.updated_at || '')) || 0;
+            }
+
+            // Sync authoritative role + moderator status + camera locks from DB
             let role = payload.role;
             let isModerator = role === 'host' ? true : Boolean(payload.isModerator);
             const partRow = await tryQuery<{ role: string; is_moderator: boolean; left_at: string | null }>(
@@ -655,6 +768,26 @@ export function attachLiveSignaling(server: http.Server): void {
               isModerator = role === 'host' ? true : Boolean(partRow.rows[0].is_moderator);
             }
 
+            // Hydrate camera locks for the room from DB if present
+            const dbLocks = await tryQuery<{ target_id: string; locked: boolean }>(
+              `SELECT target_id, locked FROM live_camera_locks WHERE room_id = $1 AND locked = true`,
+              [payload.roomId]
+            );
+            if (dbLocks?.rows) {
+              for (const row of dbLocks.rows) {
+                if (row.target_id === '__all__') {
+                  roomCameraAllLocked.set(payload.roomId, true);
+                } else {
+                  let set = roomCameraUserLocks.get(payload.roomId);
+                  if (!set) {
+                    set = new Set<string>();
+                    roomCameraUserLocks.set(payload.roomId, set);
+                  }
+                  set.add(row.target_id);
+                }
+              }
+            }
+
             // One live room per user: replace any previous session honestly.
             const previous = byUser.get(payload.userId);
             if (previous) {
@@ -667,6 +800,7 @@ export function attachLiveSignaling(server: http.Server): void {
               }
               broadcastPresence(previous.roomId);
             }
+            const initialCamLocked = isUserCameraLocked(payload.roomId, payload.userId, role);
             client = {
               ws,
               roomId: payload.roomId,
@@ -674,6 +808,10 @@ export function attachLiveSignaling(server: http.Server): void {
               role,
               isModerator,
               micMuted: true,
+              cameraEnabled: false,
+              cameraLocked: initialCamLocked,
+              cameraFacing: 'user',
+              cameraMeta: null,
               screenShareApproved: role === 'host',
               joinedAt: Date.now(),
               rtcConnectedPeers: new Set(),
@@ -697,6 +835,12 @@ export function attachLiveSignaling(server: http.Server): void {
               [client.roomId, client.userId]
             );
             const queue = client.role === 'host' || client.isModerator ? await fetchQueueItems(client.roomId) : [];
+            const activeRec = roomRecordings.get(client.roomId) || null;
+            let addedConsent = false;
+            if (activeRec && !activeRec.consents[client.userId]) {
+              activeRec.consents[client.userId] = 'pending';
+              addedConsent = true;
+            }
             sendTo(client, {
               type: 'joined',
               roomId: client.roomId,
@@ -704,6 +848,7 @@ export function attachLiveSignaling(server: http.Server): void {
                 userId: client.userId,
                 role: client.role,
                 isModerator: client.isModerator,
+                cameraLocked: initialCamLocked,
                 screenShareApproved: client.role === 'host' || client.screenShareApproved,
               },
               participants: participantsPayload(client.roomId),
@@ -712,8 +857,13 @@ export function attachLiveSignaling(server: http.Server): void {
               screenShare: publicSharePayload(client.roomId, true),
               screenShareLocked: Boolean(roomScreenLocked.get(client.roomId)),
               screenRequests: client.role === 'host' ? screenRequestsList(client.roomId) : [],
+              cameraAllLocked: Boolean(roomCameraAllLocked.get(client.roomId)),
+              lockedCameraUserIds: [...(roomCameraUserLocks.get(client.roomId) || [])],
+              recording: activeRec,
             });
-            sendTo(client, cameraSnapshotPayload(client.roomId));
+            if (activeRec && addedConsent) {
+              broadcastRoom(client.roomId, { type: 'recording_state', recording: activeRec }, client.userId);
+            }
             broadcastPresence(client.roomId);
           } catch {
             ws.send(JSON.stringify({ type: 'error', message: 'تعذر إكمال الانضمام.' }));
@@ -743,7 +893,7 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'signal': {
-          // WebRTC SDP/ICE relay — same-room only, capped payload, role-enforced audio & video publish
+          // WebRTC SDP/ICE relay — same-room only, capped payload, role & lock-enforced audio & video publish
           const to = String(msg.to || '');
           const bucket = rooms.get(client.roomId);
           const target = bucket?.get(to);
@@ -755,7 +905,9 @@ export function attachLiveSignaling(server: http.Server): void {
             if (d.kind === 'offer' || d.kind === 'answer') {
               const curShare = roomScreenShares.get(client.roomId);
               const isActiveApprovedSharer = Boolean(
-                client.screenShareApproved && curShare && curShare.sharerUserId === client.userId
+                (client.role === 'host' || (client.screenShareApproved && !roomScreenLocked.get(client.roomId))) &&
+                  curShare &&
+                  curShare.sharerUserId === client.userId
               );
               if (client.role === 'listener' && !isActiveApprovedSharer && sdpPublishesAudio(d.sdp)) {
                 sendTo(client, {
@@ -765,17 +917,113 @@ export function attachLiveSignaling(server: http.Server): void {
                 });
                 break;
               }
-              if (client.role !== 'host' && !client.screenShareApproved && sdpPublishesVideo(d.sdp)) {
-                sendTo(client, {
-                  type: 'error',
-                  code: 'SCREEN_SHARE_UNAUTHORIZED',
-                  message: 'مشاركة الشاشة تتطلب موافقة المضيف أولاً.',
-                });
-                break;
+              const videoSendCount = countSdpSendSections(d.sdp, 'video');
+              if (videoSendCount > 0) {
+                const camLocked = isUserCameraLocked(client.roomId, client.userId, client.role);
+                const canScreen = client.role === 'host' || (client.screenShareApproved && !roomScreenLocked.get(client.roomId));
+                const canCamera = client.role !== 'listener' && !camLocked && client.cameraEnabled;
+                const maxAllowedVideo = (canScreen ? 1 : 0) + (canCamera ? 1 : 0);
+                if (camLocked && !canScreen) {
+                  sendTo(client, {
+                    type: 'error',
+                    code: 'CAMERA_LOCKED',
+                    message: 'الكاميرا مقفلة حالياً من قِبل المضيف أو المشرف.',
+                  });
+                  break;
+                }
+                if (videoSendCount > Math.max(maxAllowedVideo, client.role === 'host' ? 2 : 0)) {
+                  sendTo(client, {
+                    type: 'error',
+                    code: 'VIDEO_PUBLISH_UNAUTHORIZED',
+                    message: 'غير مصرح ببث مسار فيديو إضافي حالياً.',
+                  });
+                  break;
+                }
               }
             }
           }
           sendTo(target, { type: 'signal', from: client.userId, data });
+          break;
+        }
+        case 'camera_state': {
+          const wantEnabled = msg.enabled === true;
+          if (wantEnabled && client.role === 'listener') {
+            client.cameraEnabled = false;
+            client.cameraMeta = null;
+            sendTo(client, {
+              type: 'error',
+              code: 'LISTENER_NO_PUBLISH',
+              message: 'المستمعون لا يمكنهم تشغيل الكاميرا قبل الترقية للمتحدثين.',
+            });
+            broadcastRoom(client.roomId, {
+              type: 'camera_state',
+              userId: client.userId,
+              enabled: false,
+              facing: client.cameraFacing,
+              locked: client.cameraLocked,
+              cameraMeta: null,
+            });
+            break;
+          }
+          const locked = isUserCameraLocked(client.roomId, client.userId, client.role);
+          if (wantEnabled && locked) {
+            client.cameraEnabled = false;
+            client.cameraLocked = true;
+            client.cameraMeta = null;
+            sendTo(client, {
+              type: 'camera_force_stopped',
+              by: '',
+              locked: true,
+            });
+            sendTo(client, {
+              type: 'error',
+              code: 'CAMERA_LOCKED',
+              message: 'الكاميرا مقفلة حالياً من قِبل المضيف أو المشرف.',
+            });
+            broadcastPresence(client.roomId);
+            break;
+          }
+          client.cameraEnabled = wantEnabled;
+          client.cameraLocked = locked;
+          client.cameraFacing = msg.facing === 'environment' ? 'environment' : 'user';
+          if (wantEnabled) {
+            const streamId = safeText(msg.streamId, 120);
+            const trackId = safeText(msg.trackId, 120);
+            const mid = safeText(msg.mid, 40);
+            if (streamId || trackId || mid) {
+              client.cameraMeta = { streamId, trackId, ...(mid ? { mid } : {}) };
+            }
+          } else {
+            client.cameraMeta = null;
+          }
+          broadcastRoom(client.roomId, {
+            type: 'camera_state',
+            userId: client.userId,
+            enabled: client.cameraEnabled,
+            facing: client.cameraFacing,
+            locked: client.cameraLocked,
+            cameraMeta: client.cameraMeta,
+          });
+          broadcastPresence(client.roomId);
+          break;
+        }
+        case 'camera_track_meta': {
+          if (client.role === 'listener' || isUserCameraLocked(client.roomId, client.userId, client.role)) break;
+          const streamId = safeText(msg.streamId, 120);
+          const trackId = safeText(msg.trackId, 120);
+          const mid = safeText(msg.mid, 40);
+          client.cameraMeta = streamId || trackId || mid ? { streamId, trackId, ...(mid ? { mid } : {}) } : null;
+          broadcastRoom(
+            client.roomId,
+            {
+              type: 'camera_track_meta',
+              userId: client.userId,
+              streamId,
+              trackId,
+              ...(mid ? { mid } : {}),
+            },
+            client.userId
+          );
           break;
         }
         case 'rtc_peers': {
@@ -871,215 +1119,6 @@ export function attachLiveSignaling(server: http.Server): void {
             },
             client.userId
           );
-          break;
-        }
-        case 'mic_force_mute': {
-          // §4 Zoom parity: moderator mutes a participant NOW — server sets
-          // the authoritative state and the target's client turns its mic off.
-          if (!isModeratorOf(client)) {
-            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه كتم المشاركين.' });
-            break;
-          }
-          const fmTarget = String(msg.target || '');
-          if (!fmTarget || fmTarget === client.userId) break;
-          const fmClient = rooms.get(client.roomId)?.get(fmTarget);
-          if (!fmClient || (fmClient.role === 'host' && client.role !== 'host')) break;
-          fmClient.micMuted = true;
-          sendTo(fmClient, { type: 'mic_force_muted', by: client.userId, byName: client.displayName });
-          broadcastPresence(client.roomId);
-          break;
-        }
-        case 'mic_invite': {
-          // §4 Zoom parity: moderator ASKS a participant to unmute — the
-          // participant decides (accept opens their mic directly, decline is
-          // calm), with the same 30s anti-spam cooldown as camera invites.
-          if (!isModeratorOf(client)) {
-            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه طلب فتح الميكروفون.' });
-            break;
-          }
-          const miTarget = String(msg.target || '');
-          if (!miTarget || miTarget === client.userId) break;
-          const miKey = `${client.roomId}:${miTarget}`;
-          const miLast = micInviteCooldown.get(miKey) || 0;
-          if (Date.now() - miLast < CAMERA_INVITE_COOLDOWN_MS) {
-            sendTo(client, { type: 'mic_invite_result', targetUserId: miTarget, result: 'cooldown', cooldownMs: CAMERA_INVITE_COOLDOWN_MS });
-            break;
-          }
-          micInviteCooldown.set(miKey, Date.now());
-          const miClient = rooms.get(client.roomId)?.get(miTarget);
-          if (!miClient) {
-            sendTo(client, { type: 'mic_invite_result', targetUserId: miTarget, result: 'gone' });
-            break;
-          }
-          sendTo(miClient, { type: 'mic_invite_incoming', by: client.userId, byName: client.displayName });
-          sendTo(client, { type: 'mic_invite_sent', targetUserId: miTarget });
-          break;
-        }
-        case 'mic_invite_result': {
-          const miResult = msg.result === 'accepted' ? 'accepted' : msg.result === 'declined' ? 'declined' : '';
-          if (!miResult) break;
-          notifyHostsOnly(client.roomId, {
-            type: 'mic_invite_result',
-            targetUserId: client.userId,
-            targetName: client.displayName,
-            result: miResult,
-          });
-          break;
-        }
-        case 'camera_on': {
-          // §3: camera publication state. Locked users cannot publish.
-          if (roomCameraLocked.get(client.roomId) || roomCameraLockedUsers.get(client.roomId)?.has(client.userId)) {
-            sendTo(client, { type: 'camera_permission', approved: false, reason: 'locked' });
-            clearUserCamera(client.roomId, client.userId);
-            break;
-          }
-          const streamId = safeText(msg.streamId, 120);
-          if (!streamId) break;
-          const facing = msg.facing === 'environment' ? 'environment' : 'user';
-          let camMap = roomCameraStates.get(client.roomId);
-          if (!camMap) {
-            camMap = new Map();
-            roomCameraStates.set(client.roomId, camMap);
-          }
-          camMap.set(client.userId, { streamId, facing, since: Date.now() });
-          broadcastRoom(client.roomId, { type: 'camera_state', userId: client.userId, on: true, streamId, facing });
-          break;
-        }
-        case 'camera_off': {
-          clearUserCamera(client.roomId, client.userId);
-          break;
-        }
-        case 'camera_lock': {
-          // §4: host/moderator only, server-enforced (§11 no role spoofing).
-          if (!isModeratorOf(client)) {
-            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه قفل الكاميرا.' });
-            break;
-          }
-          const lockTarget = String(msg.targetUserId || '');
-          const lockOn = msg.locked !== false;
-          const lockRoom = msg.lockRoom === true;
-          if (lockRoom) {
-            if (lockOn) {
-              roomCameraLocked.set(client.roomId, true);
-              for (const uid of [...(roomCameraStates.get(client.roomId)?.keys() || [])]) clearUserCamera(client.roomId, uid);
-            } else {
-              roomCameraLocked.delete(client.roomId);
-            }
-          } else {
-            if (!lockTarget) break;
-            let lockedSet = roomCameraLockedUsers.get(client.roomId);
-            if (!lockedSet) {
-              lockedSet = new Set();
-              roomCameraLockedUsers.set(client.roomId, lockedSet);
-            }
-            if (lockOn) {
-              lockedSet.add(lockTarget);
-              clearUserCamera(client.roomId, lockTarget);
-            } else {
-              lockedSet.delete(lockTarget);
-              if (lockedSet.size === 0) roomCameraLockedUsers.delete(client.roomId);
-            }
-          }
-          broadcastRoom(client.roomId, {
-            type: 'camera_lock_state',
-            targetUserId: lockTarget || null,
-            locked: lockOn,
-            lockRoom,
-            by: client.userId,
-            byName: client.displayName,
-          });
-          break;
-        }
-        case 'camera_invite': {
-          // §4: host invites a participant to turn the camera on. No camera
-          // permission request or activation happens before explicit accept.
-          if (!isModeratorOf(client)) {
-            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه دعوة الكاميرا.' });
-            break;
-          }
-          const invTarget = String(msg.targetUserId || '');
-          if (!invTarget || invTarget === client.userId) break;
-          const cdKey = `${client.roomId}:${invTarget}`;
-          const lastInvite = cameraInviteCooldown.get(cdKey) || 0;
-          if (Date.now() - lastInvite < CAMERA_INVITE_COOLDOWN_MS) {
-            sendTo(client, { type: 'camera_invite_result', targetUserId: invTarget, result: 'cooldown', cooldownMs: CAMERA_INVITE_COOLDOWN_MS });
-            break;
-          }
-          cameraInviteCooldown.set(cdKey, Date.now());
-          const invClient = rooms.get(client.roomId)?.get(invTarget);
-          if (!invClient) {
-            sendTo(client, { type: 'camera_invite_result', targetUserId: invTarget, result: 'gone' });
-            break;
-          }
-          sendTo(invClient, {
-            type: 'camera_invite_incoming',
-            by: client.userId,
-            byName: client.displayName,
-            roomName: client.roomId,
-          });
-          sendTo(client, { type: 'camera_invite_sent', targetUserId: invTarget });
-          break;
-        }
-        case 'camera_invite_result': {
-          // §4: the invited participant answers; declined stays calm (no
-          // repeated prompts) and the 30s cooldown limits spam.
-          const invResult = msg.result === 'accepted' ? 'accepted' : msg.result === 'declined' ? 'declined' : '';
-          if (!invResult) break;
-          notifyHostsOnly(client.roomId, {
-            type: 'camera_invite_result',
-            targetUserId: client.userId,
-            targetName: client.displayName,
-            result: invResult,
-          });
-          break;
-        }
-        case 'recording_action': {
-          // §6: only the host/moderator controls recording; the state is
-          // broadcast so every participant and late joiner sees the truth.
-          if (!isModeratorOf(client)) {
-            sendTo(client, { type: 'error', code: 'HOST_ONLY', message: 'المضيف فقط يمكنه التحكم بالتسجيل.' });
-            break;
-          }
-          const recAction = String(msg.action || '');
-          if (recAction === 'start') {
-            roomRecordingStates.set(client.roomId, {
-              active: true,
-              paused: false,
-              startedBy: client.userId,
-              startedByName: client.displayName,
-              startedAt: Date.now(),
-            });
-            broadcastRoom(client.roomId, {
-              type: 'recording_state',
-              recording: roomRecordingStates.get(client.roomId),
-              startedBy: client.userId,
-            });
-          } else if (recAction === 'pause' || recAction === 'resume') {
-            const rec = roomRecordingStates.get(client.roomId);
-            if (rec && rec.startedBy === client.userId) {
-              rec.paused = recAction === 'pause';
-              broadcastRoom(client.roomId, { type: 'recording_state', recording: rec });
-            }
-          } else if (recAction === 'stop') {
-            const rec = roomRecordingStates.get(client.roomId);
-            roomRecordingStates.delete(client.roomId);
-            broadcastRoom(client.roomId, {
-              type: 'recording_state',
-              recording: null,
-              stoppedBy: client.userId,
-              hadRecording: Boolean(rec),
-            });
-          }
-          break;
-        }
-        case 'recording_consent_ack': {
-          // §6 privacy: participants acknowledge the recording notice; the
-          // host sees who acknowledged (no silent participation).
-          notifyHostsOnly(client.roomId, {
-            type: 'recording_consent',
-            userId: client.userId,
-            name: client.displayName,
-          });
           break;
         }
         case 'screen_share_request': {

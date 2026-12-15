@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Moon, Sparkles, Sun } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Link2, Moon, Sparkles, Sun } from 'lucide-react';
 import {
   HOME_SECTION_ORDER,
   MAIN_SECTIONS,
@@ -7,6 +7,7 @@ import {
   getSectionTitle,
 } from '../../i18n/translations';
 import type { PublicAppConfig } from '../../services/api';
+import { captureInviteFromCurrentUrl } from '../../services/roomInviteHelper';
 import type { AppSectionId, UILanguage, UITheme } from '../../types/media';
 import { renderSectionSvgIcon } from '../icons/SectionIcons';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
@@ -56,6 +57,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onContinue,
   appConfig,
 }) => {
+  const pendingInviteToken = useMemo(() => captureInviteFromCurrentUrl(false), []);
   const hiddenSet = new Set(appConfig?.hiddenModuleIds || []);
   const previewSections = PREVIEW_SECTION_IDS
     .map((id) => MAIN_SECTIONS.find((s) => s.id === id))
@@ -208,7 +210,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {/* Embedded sign-in card (login ↔ register ↔ fingerprint) —
                   the ONLY way into the workspace. No plain "continue" button
                   exists on purpose. */}
-              <div className="max-w-xl mx-auto lg:mx-0 pt-2">
+              <div className="max-w-xl mx-auto lg:mx-0 pt-2 space-y-3">
+                {pendingInviteToken && (
+                  <div className="flex items-center gap-2.5 rounded-2xl border border-[#3EF2DF]/45 bg-[#064E42]/80 px-4 py-3 text-start text-xs font-semibold text-[#E8F8F5] shadow-md">
+                    <Link2 className="h-4 w-4 shrink-0 text-[#3EF2DF]" />
+                    <span>
+                      {lang === 'ar'
+                        ? 'دعوة للانضمام إلى غرفة مباشرة في DeutschFlow — سجّل الدخول أو أنشئ حسابك للمتابعة إلى الغرفة.'
+                        : lang === 'de'
+                          ? 'Einladung zu einem Live-Raum — melde dich an oder registriere dich, um fortzufahren.'
+                          : 'You opened a DeutschFlow Live Room invitation — sign in or register below to continue into the room.'}
+                    </span>
+                  </div>
+                )}
                 <AuthPanel lang={lang} onAuthenticated={() => onContinue()} />
               </div>
             </div>

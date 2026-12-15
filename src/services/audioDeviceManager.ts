@@ -340,3 +340,278 @@ export async function startAudioSelfTest(opts: {
 
   return { stop, playTestTone };
 }
+
+// ---------------------------------------------------------------------------
+// Video camera enumeration, safe acquisition & screen-capture capabilities
+// ---------------------------------------------------------------------------
+
+export interface VideoDeviceInfoItem {
+  deviceId: string;
+  label: string;
+  facing: 'user' | 'environment' | 'unknown';
+}
+
+export interface VideoDevicesSnapshot {
+  cameras: VideoDeviceInfoItem[];
+  hasFrontAndRear: boolean;
+}
+
+export type CameraAcquireFailureReason =
+  | 'permission'
+  | 'no-device'
+  | 'in-use'
+  | 'unsupported'
+  | 'unavailable';
+
+export interface ScreenCaptureCapabilities {
+  isSecureContext: boolean;
+  hasGetDisplayMedia: boolean;
+  isMobileOrTablet: boolean;
+  isAndroid: boolean;
+  isIOS: boolean;
+  isInIframe: boolean;
+  displayCaptureAllowedByPolicy: boolean;
+  supportsSystemAudioCapture: boolean;
+  supported: boolean;
+  reasonCode:
+    | 'supported'
+    | 'insecure-context'
+    | 'iframe-blocked'
+    | 'android-unsupported'
+    | 'ios-unsupported'
+    | 'browser-unsupported';
+}
+
+function classifyCameraFacing(label: string): 'user' | 'environment' | 'unknown' {
+  const s = (label || '').toLowerCase();
+  if (!s) return 'unknown';
+  if (/\b(front|user|selfie|facetime|integrated|webcam)\b/i.test(s)) return 'user';
+  if (/\b(back|rear|environment|world|external|main camera)\b/i.test(s)) return 'environment';
+  return 'unknown';
+}
+
+export async function enumerateVideoDevices(): Promise<VideoDevicesSnapshot> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return { cameras: [], hasFrontAndRear: false };
+  }
+  try {
+    const raw = await navigator.mediaDevices.enumerateDevices();
+    const cameras: VideoDeviceInfoItem[] = [];
+    for (const d of raw) {
+      if (d.kind === 'videoinput') {
+        cameras.push({
+          deviceId: d.deviceId,
+          label: d.label || `Camera ${cameras.length + 1}`,
+          facing: classifyCameraFacing(d.label),
+        });
+      }
+    }
+    const hasFront = cameras.some((c) => c.facing === 'user');
+    const hasRear = cameras.some((c) => c.facing === 'environment');
+    return {
+      cameras,
+      hasFrontAndRear: (hasFront && hasRear) || cameras.length >= 2,
+    };
+  } catch {
+    return { cameras: [], hasFrontAndRear: false };
+  }
+}
+
+export function isLikelyLowEndMobile(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 4;
+  const mem =
+    typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === 'number'
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory!
+      : 4;
+  return isMobile && (cores <= 4 || mem <= 3);
+}
+
+export function buildSafeCameraConstraints(opts: {
+  deviceId?: string;
+  facingMode?: 'user' | 'environment';
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  relaxed?: boolean;
+}): MediaTrackConstraints {
+  const lowEnd = isLikelyLowEndMobile();
+  const idealWidth = opts.width ?? (lowEnd ? 640 : 960);
+  const idealHeight = opts.height ?? (lowEnd ? 360 : 540);
+  const idealFps = opts.frameRate ?? (lowEnd ? 18 : 24);
+
+  if (opts.relaxed) {
+    const base: MediaTrackConstraints = {
+      width: { ideal: 640 },
+      height: { ideal: 360 },
+      frameRate: { ideal: 18, max: 24 },
+    };
+    if (opts.deviceId) base.deviceId = { ideal: opts.deviceId };
+    else if (opts.facingMode) base.facingMode = { ideal: opts.facingMode };
+    return base;
+  }
+
+  const c: MediaTrackConstraints = {
+    width: { ideal: idealWidth, max: lowEnd ? 960 : 1280 },
+    height: { ideal: idealHeight, max: lowEnd ? 540 : 720 },
+    frameRate: { ideal: idealFps, max: 30 },
+  };
+  if (opts.deviceId) {
+    c.deviceId = { exact: opts.deviceId };
+  } else if (opts.facingMode) {
+    c.facingMode = { ideal: opts.facingMode };
+  } else {
+    c.facingMode = { ideal: 'user' };
+  }
+  return c;
+}
+
+export function classifyCameraError(err: unknown): CameraAcquireFailureReason {
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+    return 'permission';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'no-device';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    return 'in-use';
+  }
+  if (name === 'TypeError' || name === 'NotSupportedError') {
+    return 'unsupported';
+  }
+  return 'unavailable';
+}
+
+/**
+ * Acquire camera video track ONLY (video: ..., audio: false) so the active microphone
+ * stream and WebRTC voice sender are never disrupted, recreated, or muted.
+ */
+export async function acquireSafeCameraStream(opts: {
+  deviceId?: string;
+  facingMode?: 'user' | 'environment';
+  width?: number;
+  height?: number;
+  frameRate?: number;
+} = {}): Promise<{ stream: MediaStream; label: string; deviceId: string; facing: 'user' | 'environment' | 'unknown' }> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+    (typeof window !== 'undefined' && !window.isSecureContext)
+  ) {
+    throw new DOMException('Camera API requires a secure HTTPS context.', 'NotSupportedError');
+  }
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: buildSafeCameraConstraints({ ...opts, relaxed: false }),
+    });
+  } catch (err) {
+    const name = err instanceof DOMException ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotFoundError' || name === 'NotReadableError') {
+      throw err;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: buildSafeCameraConstraints({ ...opts, relaxed: true }),
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+    }
+  }
+
+  const track = stream.getVideoTracks()[0];
+  const settings = track?.getSettings?.() || {};
+  const label = track?.label || '';
+  const facing: 'user' | 'environment' | 'unknown' =
+    settings.facingMode === 'user' || settings.facingMode === 'environment'
+      ? settings.facingMode
+      : opts.facingMode || classifyCameraFacing(label);
+  return {
+    stream,
+    label,
+    deviceId: settings.deviceId || opts.deviceId || '',
+    facing,
+  };
+}
+
+export function detectScreenCaptureCapabilities(): ScreenCaptureCapabilities {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return {
+      isSecureContext: false,
+      hasGetDisplayMedia: false,
+      isMobileOrTablet: false,
+      isAndroid: false,
+      isIOS: false,
+      isInIframe: false,
+      displayCaptureAllowedByPolicy: false,
+      supportsSystemAudioCapture: false,
+      supported: false,
+      reasonCode: 'browser-unsupported',
+    };
+  }
+  const ua = navigator.userAgent || '';
+  const isAndroid = /Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isMobileOrTablet = isAndroid || isIOS || /Mobile|Tablet/i.test(ua);
+  const isSecureContext = Boolean(window.isSecureContext);
+  const hasGetDisplayMedia = Boolean(
+    navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
+  );
+  let isInIframe = false;
+  try {
+    isInIframe = window.self !== window.top;
+  } catch {
+    isInIframe = true;
+  }
+
+  let displayCaptureAllowedByPolicy = true;
+  try {
+    const permPolicy = (
+      document as Document & {
+        permissionsPolicy?: { allowsFeature?: (f: string) => boolean };
+        featurePolicy?: { allowsFeature?: (f: string) => boolean };
+      }
+    ).permissionsPolicy ||
+      (document as Document & { featurePolicy?: { allowsFeature?: (f: string) => boolean } }).featurePolicy;
+    if (permPolicy && typeof permPolicy.allowsFeature === 'function') {
+      displayCaptureAllowedByPolicy = permPolicy.allowsFeature('display-capture');
+    }
+  } catch {
+    // default true if policy API unavailable
+  }
+
+  const supported =
+    isSecureContext && hasGetDisplayMedia && displayCaptureAllowedByPolicy;
+  const reasonCode: ScreenCaptureCapabilities['reasonCode'] = supported
+    ? 'supported'
+    : !isSecureContext
+      ? 'insecure-context'
+      : !displayCaptureAllowedByPolicy
+        ? 'iframe-blocked'
+        : isAndroid
+          ? 'android-unsupported'
+          : isIOS
+            ? 'ios-unsupported'
+            : 'browser-unsupported';
+
+  return {
+    isSecureContext,
+    hasGetDisplayMedia,
+    isMobileOrTablet,
+    isAndroid,
+    isIOS,
+    isInIframe,
+    displayCaptureAllowedByPolicy,
+    supportsSystemAudioCapture: supported && !isMobileOrTablet,
+    supported,
+    reasonCode,
+  };
+}
+

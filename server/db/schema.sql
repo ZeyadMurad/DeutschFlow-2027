@@ -593,3 +593,103 @@ CREATE TABLE IF NOT EXISTS live_stage_invitations (
 );
 CREATE INDEX IF NOT EXISTS idx_live_stage_invites_target ON live_stage_invitations(room_id, target_user_id, status);
 ALTER TABLE live_stage_invitations ENABLE ROW LEVEL SECURITY;
+
+-- ---------------------------------------------------------------------------
+-- Live Community Professional Expansion (§9):
+--   1. live_camera_invitations (host/mod invites participant to enable camera)
+--   2. live_camera_locks (server-enforced room-wide & per-participant camera locks)
+--   3. live_moderation_events (audit trail for role, mute, screen, camera, recording actions)
+--   4. live_room_links (unguessable shareable invitation tokens with expiry/revocation/max-uses)
+--   5. live_recordings & live_recording_consents (consent-enforced private recordings)
+--
+-- Rollback SQL (safe manual rollback if needed — preserves pre-existing tables):
+--   DROP TABLE IF EXISTS live_recording_consents, live_recordings,
+--     live_room_links, live_moderation_events, live_camera_locks, live_camera_invitations;
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS live_camera_invitations (
+  id             bigserial PRIMARY KEY,
+  room_id        text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  target_user_id uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  invited_by     uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  status         text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','declined','cancelled','expired')),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  responded_at   timestamptz
+);
+CREATE INDEX IF NOT EXISTS idx_live_cam_invites_target ON live_camera_invitations(room_id, target_user_id, status, created_at DESC);
+ALTER TABLE live_camera_invitations ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_camera_locks (
+  room_id    text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  target_id  text NOT NULL, -- '__all__' for room-wide lock or user_id uuid string
+  locked_by  uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  locked     boolean NOT NULL DEFAULT true,
+  reason     text NOT NULL DEFAULT '',
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (room_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_live_cam_locks_room ON live_camera_locks(room_id, locked);
+ALTER TABLE live_camera_locks ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_moderation_events (
+  id         bigserial PRIMARY KEY,
+  room_id    text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  actor_id   uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  target_id  text NOT NULL DEFAULT '',
+  action     text NOT NULL,
+  details    jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_live_mod_events_room ON live_moderation_events(room_id, created_at DESC);
+ALTER TABLE live_moderation_events ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_room_links (
+  id             text PRIMARY KEY,
+  room_id        text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  token_hash     text NOT NULL UNIQUE,
+  token_prefix   text NOT NULL DEFAULT '',
+  created_by     uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  access_policy  text NOT NULL DEFAULT 'room_default' CHECK (access_policy IN ('room_default','friends','invite_only')),
+  max_uses       integer CHECK (max_uses IS NULL OR max_uses > 0),
+  use_count      integer NOT NULL DEFAULT 0 CHECK (use_count >= 0),
+  expires_at     timestamptz,
+  revoked_at     timestamptz,
+  last_used_at   timestamptz,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_live_room_links_room ON live_room_links(room_id, revoked_at, expires_at);
+ALTER TABLE live_room_links ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_recordings (
+  id               text PRIMARY KEY,
+  room_id          text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
+  host_id          uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  title            text NOT NULL,
+  status           text NOT NULL DEFAULT 'consent_pending' CHECK (status IN ('consent_pending','recording','paused','processing','ready','failed','expired','deleted')),
+  storage_driver   text NOT NULL DEFAULT 'local' CHECK (storage_driver IN ('local','s3')),
+  storage_key      text NOT NULL DEFAULT '',
+  mime_type        text NOT NULL DEFAULT 'video/webm',
+  duration_seconds integer NOT NULL DEFAULT 0,
+  file_size_bytes  bigint NOT NULL DEFAULT 0,
+  consent_policy   text NOT NULL DEFAULT 'exclude_declined' CHECK (consent_policy IN ('exclude_declined','require_all')),
+  error_reason     text NOT NULL DEFAULT '',
+  started_at       timestamptz,
+  ended_at         timestamptz,
+  expires_at       timestamptz,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_live_recordings_room ON live_recordings(room_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_live_recordings_host ON live_recordings(host_id, created_at DESC);
+ALTER TABLE live_recordings ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS live_recording_consents (
+  recording_id text NOT NULL REFERENCES live_recordings(id) ON DELETE CASCADE,
+  user_id      uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
+  decision     text NOT NULL DEFAULT 'pending' CHECK (decision IN ('pending','accepted','declined')),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (recording_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_live_rec_consents_user ON live_recording_consents(recording_id, decision);
+ALTER TABLE live_recording_consents ENABLE ROW LEVEL SECURITY;
+

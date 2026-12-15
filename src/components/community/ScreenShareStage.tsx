@@ -58,6 +58,10 @@ import {
 } from 'lucide-react';
 import type { ActiveScreenShare } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
+import {
+  detectScreenCaptureCapabilities,
+  type ScreenCaptureCapabilities,
+} from '../../services/audioDeviceManager';
 import type { UILanguage } from '../../types/media';
 import { createPcmWorkletCapture, type PcmCaptureHandle } from '../../services/audioWorkletCapture';
 import type {
@@ -80,7 +84,16 @@ const T_SHARE = {
     shareSubtitle: 'اختر مشاركة شاشتك أو سبورة تفاعلية أو عرض PowerPoint أو PDF أو صور وفيديو',
     nativeTitle: 'مشاركة شاشة الجهاز / التبويب',
     nativeSub: 'بث حي مع صوت التبويب لنافذة المتصفح أو الشاشة كاملة',
+    nativeAudioToggle: 'تضمين صوت التبويب / النظام (معزول عن الميكروفون)',
     nativeUnsupported: 'متصفح هذا الجهاز لا يدعم بث شاشة النظام مباشرة — استخدم السبورة أو العروض بالأسفل.',
+    nativeAndroidHint:
+      'متصفح أندرويد لا يتيح واجهة getDisplayMedia لبث شاشة النظام عبر الويب (يتطلب تطبيق أندرويد أصلي عبر MediaProjection). استخدم السبورة التفاعلية أو PowerPoint / PDF / الفيديو بالأسفل.',
+    nativeIosHint:
+      'متصفح iOS/iPadOS لا يدعم بث شاشة النظام من صفحات الويب؛ استخدم السبورة التفاعلية أو العروض بالأسفل.',
+    nativeIframeHint:
+      'تم تقييد مشاركة الشاشة داخل الإطار الحالي (display-capture policy) — افتح الرابط في نافذة مستقلة أو استخدم العروض.',
+    nativeHttpsHint: 'مشاركة الشاشة تتطلب اتصالاً آمناً (HTTPS).',
+    presAudioBadge: 'صوت العرض نشط',
     nativeDenied: 'تم إلغاء اختيار الشاشة أو رفض الإذن.',
     boardTitle: 'سبورة الشرح الذكية (كتابة، ملصقات، فيديو)',
     boardSub: 'قلم سلس، نصوص طبيعية، إضافة صور وفيديو وتحريكها وتصغيرها كملصقات',
@@ -160,7 +173,16 @@ const T_SHARE = {
     shareSubtitle: 'Present your screen, studio whiteboard, PowerPoint (.pptx), PDF, images, or video',
     nativeTitle: 'Share Device Screen / Tab',
     nativeSub: 'Live capture of a browser tab, app window, or entire screen with audio',
+    nativeAudioToggle: 'Share tab/system audio (kept separate from mic)',
     nativeUnsupported: 'This browser does not support native display capture — use Whiteboard, PPTX, PDF, Images, or Video below.',
+    nativeAndroidHint:
+      'Android web browsers do not expose OS-level screen capture (getDisplayMedia); full device broadcasting on Android requires a native app using Android MediaProjection. Use Whiteboard, PPTX/PDF, or Video below.',
+    nativeIosHint:
+      'iOS/iPadOS web browsers do not allow OS screen capture from web pages. Use Whiteboard, PPTX/PDF, or Video below.',
+    nativeIframeHint:
+      'Display capture is blocked by the current frame policy — open DeutschFlow directly in its own tab or use Whiteboard/Slides.',
+    nativeHttpsHint: 'Display capture requires a secure HTTPS context.',
+    presAudioBadge: 'Presentation audio live',
     nativeDenied: 'Screen selection was cancelled or permission was denied.',
     boardTitle: 'Interactive Studio Whiteboard (Ink, Stickers, Video)',
     boardSub: 'Apple-Pencil-smooth ink, free-moving text, pinnable resizable image & video stickers',
@@ -240,7 +262,16 @@ const T_SHARE = {
     shareSubtitle: 'Bildschirm, interaktive Tafel, PowerPoint (.pptx), PDF, Bilder oder Video teilen',
     nativeTitle: 'Bildschirm / Tab teilen',
     nativeSub: 'Live-Übertragung eines Browser-Tabs oder Fensters inkl. Audio',
+    nativeAudioToggle: 'Tab-/System-Audio mitübertragen (vom Mikrofon getrennt)',
     nativeUnsupported: 'Dieser Browser unterstützt keine native Bildschirmaufnahme — nutze Tafel, PPTX, PDF, Bilder oder Video unten.',
+    nativeAndroidHint:
+      'Android-Browser bieten im Web kein getDisplayMedia für System-Bildschirmaufnahmen (für vollständige Mobil-Übertragung wäre eine native Android-App mit MediaProjection nötig). Nutze unten Whiteboard, PPTX/PDF oder Video.',
+    nativeIosHint:
+      'iOS-/iPadOS-Browser blockieren System-Bildschirmaufnahmen auf Webseiten. Nutze unten Whiteboard, PPTX/PDF oder Video.',
+    nativeIframeHint:
+      'Bildschirmfreigabe ist durch eine Frame-Richtlinie blockiert — öffne DeutschFlow in einem eigenen Tab.',
+    nativeHttpsHint: 'Bildschirmfreigabe erfordert HTTPS.',
+    presAudioBadge: 'Präsentations-Audio aktiv',
     nativeDenied: 'Bildschirmauswahl abgebrochen oder Berechtigung verweigert.',
     boardTitle: 'Studio-Whiteboard (Stift, Sticker, Video)',
     boardSub: 'Flüssige Handschrift, beweglicher Text & frei skalierbare Bild-/Video-Sticker',
@@ -2654,6 +2685,7 @@ export const ScreenShareStage: React.FC<{
   localStream: MediaStream | null;
   frame: ScreenFrameState | null;
   presenter: ReturnType<typeof useLessonPresenter>;
+  hasPresentationAudio?: boolean;
   onStopMine: () => void;
   onHostForceStop: () => void;
   onHostToggleLock: () => void;
@@ -2668,6 +2700,7 @@ export const ScreenShareStage: React.FC<{
   localStream,
   frame,
   presenter,
+  hasPresentationAudio = false,
   onStopMine,
   onHostForceStop,
   onHostToggleLock,
@@ -3071,6 +3104,12 @@ export const ScreenShareStage: React.FC<{
           {slideLabel ? (
             <span className="hidden sm:inline-block max-w-[170px] truncate rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/75">
               {slideLabel}
+            </span>
+          ) : null}
+          {hasPresentationAudio ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/35 px-2 py-0.5 text-[10px] font-bold text-[#3EF2DF]">
+              <Volume2 className="h-3 w-3" />
+              <span className="hidden sm:inline">{t.presAudioBadge}</span>
             </span>
           ) : null}
         </div>
@@ -4150,17 +4189,21 @@ export const ScreenSharePickerModal: React.FC<{
   open: boolean;
   onClose: () => void;
   nativeSupported: boolean;
-  startNativeShare: () => Promise<{ ok: boolean; reason?: string }>;
+  captureCaps?: ScreenCaptureCapabilities;
+  startNativeShare: (opts?: { withAudio?: boolean }) => Promise<{ ok: boolean; reason?: string }>;
   presenter: ReturnType<typeof useLessonPresenter>;
   initialBoardMode?: boolean;
-}> = ({ lang, open, onClose, nativeSupported, startNativeShare, presenter, initialBoardMode = false }) => {
+}> = ({ lang, open, onClose, nativeSupported, captureCaps, startNativeShare, presenter, initialBoardMode = false }) => {
   const t = T_SHARE[lang];
+  const caps = captureCaps || detectScreenCaptureCapabilities();
+  const isNativeSupported = captureCaps ? caps.supported : nativeSupported;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const [boardOpen, setBoardOpen] = useState(initialBoardMode);
   const [heading, setHeading] = useState('');
   const [body, setBody] = useState('');
   const [theme, setTheme] = useState<BoardTheme>('dark');
+  const [includeAudio, setIncludeAudio] = useState(true);
   const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
@@ -4176,13 +4219,28 @@ export const ScreenSharePickerModal: React.FC<{
 
   if (!open) return null;
 
+  const unsupportedReasonText =
+    caps.reasonCode === 'android-unsupported'
+      ? t.nativeAndroidHint
+      : caps.reasonCode === 'ios-unsupported'
+        ? t.nativeIosHint
+        : caps.reasonCode === 'iframe-blocked'
+          ? t.nativeIframeHint
+          : caps.reasonCode === 'insecure-context'
+            ? t.nativeHttpsHint
+            : t.nativeUnsupported;
+
   const handleNative = async () => {
+    if (!isNativeSupported) {
+      setErrMsg(unsupportedReasonText);
+      return;
+    }
     setErrMsg('');
-    const res = await startNativeShare();
+    const res = await startNativeShare({ withAudio: includeAudio && caps.supportsSystemAudioCapture });
     if (res.ok) {
       onClose();
     } else if (res.reason === 'unsupported') {
-      setErrMsg(t.nativeUnsupported);
+      setErrMsg(unsupportedReasonText);
     } else {
       setErrMsg(t.nativeDenied);
     }
@@ -4276,6 +4334,12 @@ export const ScreenSharePickerModal: React.FC<{
 
         {!boardOpen ? (
           <div className="space-y-2.5">
+            {!isNativeSupported ? (
+              <div className="rounded-2xl border border-amber-400/40 bg-amber-950/60 px-3.5 py-2.5 text-[11px] leading-relaxed font-semibold text-amber-200">
+                {unsupportedReasonText}
+              </div>
+            ) : null}
+
             {/* Option 1: Broadcast Interactive Studio Whiteboard */}
             <div className="rounded-2xl border border-[#E5B94F]/45 bg-[#E5B94F]/10 p-3 space-y-2">
               <div className="flex items-center gap-3">
@@ -4343,26 +4407,48 @@ export const ScreenSharePickerModal: React.FC<{
               </span>
             </button>
 
-            {/* Option 4: Native Display Share */}
-            <button
-              type="button"
-              onClick={() => void handleNative()}
-              className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-start transition ${
-                nativeSupported
-                  ? 'border-white/20 bg-white/5 hover:bg-white/12'
-                  : 'border-white/10 bg-white/5 opacity-70'
-              }`}
-            >
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 text-white/85">
-                <MonitorUp className="h-5 w-5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
-                <span className="block text-[11px] text-white/65">
-                  {nativeSupported ? t.nativeSub : t.nativeUnsupported}
+            {/* Option 4: Native Display Share (only enabled when runtime actually supports getDisplayMedia) */}
+            {isNativeSupported ? (
+              <div className="rounded-2xl border border-white/20 bg-white/5 p-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => void handleNative()}
+                  className="flex w-full items-center gap-3 text-start transition hover:opacity-90"
+                >
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#3EF2DF]/15 text-[#3EF2DF]">
+                    <MonitorUp className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
+                    <span className="block text-[11px] text-white/65">{t.nativeSub}</span>
+                  </span>
+                </button>
+                {caps.supportsSystemAudioCapture ? (
+                  <label className="flex items-center gap-2 pt-1 border-t border-white/10 text-[11px] text-white/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeAudio}
+                      onChange={(e) => setIncludeAudio(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#3EF2DF] rounded"
+                    />
+                    <span>{t.nativeAudioToggle}</span>
+                  </label>
+                ) : null}
+              </div>
+            ) : (
+              <div
+                aria-disabled="true"
+                className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/5 p-3 text-start opacity-60 cursor-not-allowed"
+              >
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 text-white/75">
+                  <MonitorUp className="h-5 w-5" />
                 </span>
-              </span>
-            </button>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
+                  <span className="block text-[11px] text-white/65">{t.nativeUnsupported}</span>
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
