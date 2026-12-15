@@ -192,6 +192,13 @@ async function ensureLiveTables(): Promise<boolean> {
     )`);
     await query(`CREATE INDEX IF NOT EXISTS idx_app_notif_user ON app_notifications(user_id, created_at DESC)`);
     await query(`ALTER TABLE app_notifications ENABLE ROW LEVEL SECURITY`);
+    await query(`DO $$
+    BEGIN
+      ALTER TABLE app_notifications DROP CONSTRAINT IF EXISTS app_notifications_kind_check;
+      ALTER TABLE app_notifications ADD CONSTRAINT app_notifications_kind_check
+        CHECK (kind IN ('live-invite','live-invite-result','live-class','live-reminder','live-room'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS reminder_30_sent boolean NOT NULL DEFAULT false`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS cover_data text`);
     await query(`ALTER TABLE live_rooms ADD COLUMN IF NOT EXISTS duration_minutes integer NOT NULL DEFAULT 60`);
@@ -271,7 +278,7 @@ async function ensureLiveTables(): Promise<boolean> {
       id               text PRIMARY KEY,
       room_id          text NOT NULL REFERENCES live_rooms(id) ON DELETE CASCADE,
       host_id          uuid NOT NULL REFERENCES user_profiles(user_id) ON DELETE CASCADE,
-      title            text NOT NULL,
+      title            text NOT NULL DEFAULT '',
       status           text NOT NULL DEFAULT 'consent_pending' CHECK (status IN ('consent_pending','recording','paused','processing','ready','failed','expired','deleted')),
       storage_driver   text NOT NULL DEFAULT 'local' CHECK (storage_driver IN ('local','s3')),
       storage_key      text NOT NULL DEFAULT '',
@@ -286,6 +293,62 @@ async function ensureLiveTables(): Promise<boolean> {
       created_at       timestamptz NOT NULL DEFAULT now(),
       updated_at       timestamptz NOT NULL DEFAULT now()
     )`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS host_id uuid REFERENCES user_profiles(user_id) ON DELETE CASCADE`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS title text NOT NULL DEFAULT ''`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS storage_driver text NOT NULL DEFAULT 'local'`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS storage_key text NOT NULL DEFAULT ''`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS mime_type text NOT NULL DEFAULT 'video/webm'`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS file_size_bytes bigint NOT NULL DEFAULT 0`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS consent_policy text NOT NULL DEFAULT 'exclude_declined'`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS error_reason text NOT NULL DEFAULT ''`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS started_at timestamptz`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS ended_at timestamptz`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS expires_at timestamptz`);
+    await query(`ALTER TABLE live_recordings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()`);
+    await query(`DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'live_recordings' AND column_name = 'recorded_by'
+      ) THEN
+        EXECUTE 'ALTER TABLE live_recordings ALTER COLUMN recorded_by DROP NOT NULL';
+        EXECUTE 'UPDATE live_recordings SET host_id = recorded_by WHERE host_id IS NULL AND recorded_by IS NOT NULL';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'live_recordings' AND column_name = 'room_title'
+      ) THEN
+        EXECUTE 'UPDATE live_recordings SET title = room_title WHERE (title IS NULL OR title = '''') AND room_title IS NOT NULL';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'live_recordings' AND column_name = 'size_bytes'
+      ) THEN
+        EXECUTE 'UPDATE live_recordings SET file_size_bytes = size_bytes WHERE file_size_bytes = 0 AND size_bytes > 0';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'live_recordings' AND column_name = 'mime'
+      ) THEN
+        EXECUTE 'UPDATE live_recordings SET mime_type = mime WHERE mime_type = ''video/webm'' AND mime IS NOT NULL AND mime <> ''''';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'live_recordings' AND column_name = 'data'
+      ) THEN
+        EXECUTE 'ALTER TABLE live_recordings ALTER COLUMN data DROP NOT NULL';
+      END IF;
+      ALTER TABLE live_recordings DROP CONSTRAINT IF EXISTS live_recordings_status_check;
+      ALTER TABLE live_recordings ADD CONSTRAINT live_recordings_status_check
+        CHECK (status IN ('consent_pending','recording','paused','processing','ready','failed','expired','deleted'));
+      ALTER TABLE live_recordings DROP CONSTRAINT IF EXISTS live_recordings_storage_driver_check;
+      ALTER TABLE live_recordings ADD CONSTRAINT live_recordings_storage_driver_check
+        CHECK (storage_driver IN ('local','s3'));
+      ALTER TABLE live_recordings DROP CONSTRAINT IF EXISTS live_recordings_consent_policy_check;
+      ALTER TABLE live_recordings ADD CONSTRAINT live_recordings_consent_policy_check
+        CHECK (consent_policy IN ('exclude_declined','require_all'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$`);
     await query(`CREATE INDEX IF NOT EXISTS idx_live_recordings_room ON live_recordings(room_id, created_at DESC)`);
     await query(`CREATE INDEX IF NOT EXISTS idx_live_recordings_host ON live_recordings(host_id, created_at DESC)`);
     await query(`ALTER TABLE live_recordings ENABLE ROW LEVEL SECURITY`);
