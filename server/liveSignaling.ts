@@ -38,6 +38,7 @@ interface Client {
   displayName: string;
   username: string;
   avatarV: number;
+  personaId?: string;
   lastSeen: number;
   chatTimes: number[];
 }
@@ -190,6 +191,7 @@ function participantsPayload(roomId: string): Array<{
   cameraFacing: 'user' | 'environment';
   cameraMeta: { streamId: string; trackId: string; mid?: string } | null;
   avatarV: number;
+  personaId?: string;
   live: true;
 }> {
   const bucket = rooms.get(roomId);
@@ -209,6 +211,7 @@ function participantsPayload(roomId: string): Array<{
       cameraFacing: c.cameraFacing,
       cameraMeta: camLocked || !c.cameraEnabled ? null : c.cameraMeta,
       avatarV: c.avatarV,
+      ...(c.personaId ? { personaId: c.personaId } : {}),
       live: true,
     };
   });
@@ -823,6 +826,7 @@ export function attachLiveSignaling(server: http.Server): void {
               displayName,
               username,
               avatarV,
+              ...(safeText(msg.personaId, 32) ? { personaId: safeText(msg.personaId, 32) } : {}),
               lastSeen: Date.now(),
               chatTimes: [],
             };
@@ -1433,6 +1437,14 @@ export function attachLiveSignaling(server: http.Server): void {
         case 'room_end': {
           if (client.role !== 'host') break;
           void endRoom(client.roomId, 'host_ended');
+          break;
+        }
+        case 'set_persona': {
+          const pid = safeText(msg.personaId, 32);
+          if (pid && client.personaId !== pid) {
+            client.personaId = pid;
+            broadcastPresence(client.roomId);
+          }
           break;
         }
         default:

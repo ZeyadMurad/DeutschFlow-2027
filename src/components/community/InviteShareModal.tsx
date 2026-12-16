@@ -35,6 +35,7 @@ interface InviteShareModalProps {
   friends: PartnerCandidate[];
   friendsLoading: boolean;
   canManageLinks: boolean;
+  initialTab?: 'link' | 'friends';
 }
 
 const T = {
@@ -165,9 +166,10 @@ export const InviteShareModal: React.FC<InviteShareModalProps> = ({
   friends,
   friendsLoading,
   canManageLinks,
+  initialTab,
 }) => {
   const t = T[lang];
-  const [tab, setTab] = useState<'link' | 'friends'>(canManageLinks ? 'link' : 'friends');
+  const [tab, setTab] = useState<'link' | 'friends'>(initialTab || (canManageLinks ? 'link' : 'friends'));
   const [expiresHours, setExpiresHours] = useState<number>(24);
   const [maxUses, setMaxUses] = useState<number | null>(null);
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
@@ -195,14 +197,16 @@ export const InviteShareModal: React.FC<InviteShareModalProps> = ({
   }, [canManageLinks, roomId]);
 
   useEffect(() => {
-    if (open && canManageLinks) {
-      void loadLinks();
-    }
-    if (!open) {
+    if (open) {
+      if (initialTab) setTab(initialTab);
+      if (canManageLinks) {
+        void loadLinks();
+      }
+    } else {
       setLinkError('');
       setCopyOk('none');
     }
-  }, [open, canManageLinks, loadLinks]);
+  }, [open, initialTab, canManageLinks, loadLinks]);
 
   const handleGenerate = async (regenerate = false) => {
     setCreating(true);

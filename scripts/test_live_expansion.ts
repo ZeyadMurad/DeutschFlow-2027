@@ -29,7 +29,9 @@ import {
   detectScreenCaptureCapabilities,
 } from '../src/services/audioDeviceManager.js';
 import { extractInviteTokenFromLocation, isValidInviteToken } from '../src/services/roomInviteHelper.js';
-import { tuneOpusSdp } from '../src/services/liveAudioClient.js';
+import { tuneOpusSdp, type LivePeerInfo } from '../src/services/liveAudioClient.js';
+import { sortSpeakersWithPriority } from '../src/components/community/AuditoriumStageRails.js';
+import { assignAuditoriumSeats } from '../src/components/community/AuditoriumSeatingArena.js';
 
 let passed = 0;
 let failed = 0;
@@ -282,6 +284,16 @@ async function run(): Promise<void> {
       const recEvt = lst.msgs.find((m) => m.type === 'recording_state');
       assert.ok(recEvt, 'Participant did not receive recording_state broadcast');
 
+      // Audience persona change via WS syncs in real time across participants without altering role
+      lst.ws.send(JSON.stringify({ type: 'set_persona', personaId: 'aisha' }));
+      await new Promise((r) => setTimeout(r, 60));
+      const personaPresence = host.msgs.filter((m) => m.type === 'presence').pop() as
+        | { participants?: Array<{ userId: string; role: string; personaId?: string }> }
+        | undefined;
+      const syncedLst = personaPresence?.participants?.find((p) => p.userId === 'lst-1');
+      assert.strictEqual(syncedLst?.personaId, 'aisha');
+      assert.strictEqual(syncedLst?.role, 'listener');
+
       // Rest invite & recording stream endpoints reject unauthenticated / tampered access
       const unauthInviteRes = await fetch(`http://127.0.0.1:${addr.port}/api/live/invite/AbCdEfGh123456`);
       assert.strictEqual(unauthInviteRes.status, 401);
@@ -319,6 +331,49 @@ async function run(): Promise<void> {
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  await test('Auditorium speaker priority enforces Host -> Moderator -> Active Speaker ordering', () => {
+    const peers: LivePeerInfo[] = [
+      { userId: 'spk-idle', name: 'Idle Speaker', role: 'speaker', live: true },
+      { userId: 'spk-active', name: 'Active Speaker', role: 'speaker', live: true },
+      { userId: 'mod-1', name: 'Moderator', role: 'speaker', isModerator: true, live: true },
+      { userId: 'host-1', name: 'Host', role: 'host', isModerator: true, live: true },
+    ];
+    const ordered = sortSpeakersWithPriority(
+      peers,
+      'other-user',
+      false,
+      false,
+      { 'spk-idle': true, 'spk-active': false, 'mod-1': true, 'host-1': true },
+      {}
+    );
+    assert.deepStrictEqual(
+      ordered.map((p) => p.userId),
+      ['host-1', 'mod-1', 'spk-active', 'spk-idle']
+    );
+  });
+
+  await test('Auditorium seating derives capacity and preserves seat across listener <-> speaker transitions', () => {
+    const seatMap = new Map<string, number>();
+    const l1: LivePeerInfo = { userId: 'l1', name: 'Ahmed', role: 'listener', personaId: 'ahmed', live: true };
+    const l2: LivePeerInfo = { userId: 'l2', name: 'Aisha', role: 'listener', personaId: 'aisha', live: true };
+    const l3: LivePeerInfo = { userId: 'l3', name: 'David', role: 'listener', personaId: 'david', live: true };
+
+    const initialSlots = assignAuditoriumSeats([l1, l2, l3], 14, seatMap);
+    assert.strictEqual(initialSlots.length, 14);
+    const l2SeatInitial = initialSlots.findIndex((p) => p?.userId === 'l2');
+    assert.ok(l2SeatInitial >= 0);
+
+    // Promote l2 to speaker (removed from listeners list) and seat a new listener l4
+    const l4: LivePeerInfo = { userId: 'l4', name: 'Sara', role: 'listener', personaId: 'sara', live: true };
+    const whileSpeaking = assignAuditoriumSeats([l1, l3, l4], 14, seatMap);
+    assert.strictEqual(whileSpeaking[l2SeatInitial], null, 'Promoted speaker seat stays reserved');
+
+    // Demote l2 back to listener -> must return to exact original seat with persona preserved
+    const afterDemote = assignAuditoriumSeats([l1, l3, l4, l2], 14, seatMap);
+    assert.strictEqual(afterDemote[l2SeatInitial]?.userId, 'l2');
+    assert.strictEqual(afterDemote[l2SeatInitial]?.personaId, 'aisha');
   });
 
   console.log(`\n=== LIVE EXPANSION VERIFICATION: ${passed}/${passed + failed} passed ===`);

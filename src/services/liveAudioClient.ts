@@ -60,6 +60,7 @@ export interface LivePeerInfo {
   cameraFacing?: 'user' | 'environment' | 'unknown';
   cameraMeta?: { streamId: string; trackId: string; mid?: string } | null;
   avatarV?: number;
+  personaId?: string;
   live: boolean;
 }
 
@@ -443,6 +444,7 @@ export class LiveAudioSession {
   private iceRefreshTimer: number | null = null;
   private reconnectAttempts = 0;
   private closedByUser = false;
+  private localPersonaId = '';
 
   // Dynamic server ICE/TURN configuration
   private iceServers: RTCIceServer[] = ICE_SERVERS;
@@ -623,6 +625,15 @@ export class LiveAudioSession {
     metrics?: Record<string, number | string | boolean>
   ): void {
     this.diagnostics.record(type, category, severity, detail, metrics);
+  }
+
+  setAudiencePersona(personaId: string): void {
+    const pid = String(personaId || '').trim().slice(0, 32);
+    if (!pid) return;
+    this.localPersonaId = pid;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.wsSend({ type: 'set_persona', personaId: pid });
+    }
   }
 
   getRemoteStream(userId: string): MediaStream | null {
@@ -930,7 +941,11 @@ export class LiveAudioSession {
       return;
     }
     this.ws.onopen = () => {
-      this.wsSend({ type: 'join', token: this.currentJoinToken });
+      this.wsSend({
+        type: 'join',
+        token: this.currentJoinToken,
+        ...(this.localPersonaId ? { personaId: this.localPersonaId } : {}),
+      });
     };
     this.ws.onmessage = (event) => {
       this.handleMessage(event.data);

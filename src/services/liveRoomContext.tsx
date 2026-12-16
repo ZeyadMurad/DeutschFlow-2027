@@ -249,6 +249,7 @@ interface LiveRoomContextValue {
     severity: AudioDiagnosticSeverity,
     detail: string
   ) => void;
+  setAudiencePersona: (personaId: string) => void;
 }
 
 const Ctx = createContext<LiveRoomContextValue | null>(null);
@@ -1764,6 +1765,10 @@ export const LiveRoomProvider: React.FC<{
     setRecordingState((prev) => (prev ? { ...prev, status: 'processing' } : null));
   }, []);
 
+  const setAudiencePersona = useCallback((personaId: string) => {
+    sessionRef.current?.setAudiencePersona(personaId);
+  }, []);
+
   const toggleMic = useCallback(async () => {
     const s = sessionRef.current;
     if (!s || myRoleRef.current === 'listener') return;
@@ -2243,6 +2248,7 @@ export const LiveRoomProvider: React.FC<{
       stageInviteSentToast,
       stageInviteResultToast,
       roomViewOpen,
+      setAudiencePersona,
       joinRoom,
       setRoomViewOpen,
       leaveRoom,
@@ -2398,6 +2404,7 @@ export const LiveRoomProvider: React.FC<{
       setOutputDevice,
       getDiagnosticReport,
       recordDiagnostic,
+      setAudiencePersona,
     ]
   );
 

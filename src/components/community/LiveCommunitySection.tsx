@@ -298,17 +298,17 @@ export const LiveCommunitySection: React.FC<{
 
   const roomsPreview = useMemo(() => rooms, [rooms]);
 
-  // Immersive Audio Stage view when in a room
+  // Immersive Virtual Auditorium view when in a room
   if (ctx.active && ctx.roomViewOpen) {
     return (
-      <div className="space-y-3">
+      <div className="w-full">
         <RoomScreen lang={lang} />
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5">
       {tab === 'landing' ? (
         <>
           {/* ======== HERO SECTION + 4 FEATURE TILES (IMG_738f3cbe) ======== */}

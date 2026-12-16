@@ -130,18 +130,19 @@ export const ParticipantVideoGrid: React.FC<ParticipantVideoGridProps> = ({
           ? 'grid grid-cols-2 gap-3 max-w-3xl mx-auto'
           : 'grid grid-cols-2 sm:grid-cols-3 gap-2.5';
 
-  // Sort for speaker focus mode: active speaker / host / camera-on peers first
+  // Sort for speaker focus mode: Host/Moderator first, then active speaker, then camera-on peers
   const orderedPeers = [...peers].sort((a, b) => {
+    if (a.role === 'host' && b.role !== 'host') return -1;
+    if (b.role === 'host' && a.role !== 'host') return 1;
+    if (Boolean(a.isModerator) !== Boolean(b.isModerator)) return a.isModerator ? -1 : 1;
     if (layoutMode === 'speaker') {
-      const aSpeak = a.userId === myUserId ? mySpeaking : micMutedPeers[a.userId] === false;
-      const bSpeak = b.userId === myUserId ? mySpeaking : micMutedPeers[b.userId] === false;
+      const aSpeak = a.userId === myUserId ? (myMicOn && mySpeaking) : micMutedPeers[a.userId] === false;
+      const bSpeak = b.userId === myUserId ? (myMicOn && mySpeaking) : micMutedPeers[b.userId] === false;
       if (aSpeak !== bSpeak) return aSpeak ? -1 : 1;
     }
     const aCam = a.userId === myUserId ? Boolean(localCameraStream) : Boolean(remoteCameraStreams[a.userId]);
     const bCam = b.userId === myUserId ? Boolean(localCameraStream) : Boolean(remoteCameraStreams[b.userId]);
     if (aCam !== bCam) return aCam ? -1 : 1;
-    if (a.role === 'host' && b.role !== 'host') return -1;
-    if (b.role === 'host' && a.role !== 'host') return 1;
     return 0;
   });
 

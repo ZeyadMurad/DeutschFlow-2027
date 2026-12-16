@@ -1,13 +1,10 @@
-// DeutschFlow Live Community — THE LIVE AUDIO STAGE & ROOM EXPERIENCE
-// (§5, §6, §7, §13 + IMG_2cb39fb6, IMG_9695a272, IMG_ccf51fbd.jpg, IMG_e65c5fd2).
-//
-// - Mobile: dark immersive stage matching IMG_2cb39fb6 & IMG_9695a272, inline chat
-//   preview + quick input, floating dark bottom bar, full-sheet Room Vocabulary (IMG_e65c5fd2).
-// - Desktop (lg+): 2-column split matching IMG_ccf51fbd.jpg — central speaker/listener
-//   stage + floating control bar on the left, persistent Chat / Vocabulary / Queue
-//   sidebar on the right.
-// - Strict Security: listeners NEVER see active microphone publishing controls;
-//   mic only unlocks after backend role promotion & refreshed join token.
+// DeutschFlow Live Community — Virtual Auditorium Room Experience
+// Faithful visual reproduction of the approved Virtual Auditorium design
+// preserving 100% of existing working infrastructure:
+// - WebRTC audio engine, speaker/listener roles, moderation, camera streams,
+//   host camera moderation, desktop/fallback screen sharing, consent-based
+//   recording, shareable room links, room vocabulary, chat, and the exact
+//   floating radial whiteboard toolbar inside ScreenShareStage.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,16 +16,21 @@ import {
   ChevronDown,
   Crown,
   Film,
+  GraduationCap,
   Hand,
   LayoutGrid,
+  Link2,
   Loader2,
   Lock,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Monitor,
   MonitorUp,
   MoreHorizontal,
+  PenTool,
   PhoneOff,
   Plus,
   Radio,
@@ -37,6 +39,7 @@ import {
   Settings2,
   Shield,
   ShieldAlert,
+  Signal,
   Sparkles,
   Square,
   SwitchCamera,
@@ -65,6 +68,18 @@ import {
   RecordingConsentModal,
   RecordingsLibraryModal,
 } from './RecordingControlsAndModal';
+import {
+  AuditoriumPersonaPickerModal,
+  getDefaultPersonaForUser,
+  loadSavedPersona,
+  savePersona,
+} from './AuditoriumPersonas';
+import { AuditoriumSeatingArena } from './AuditoriumSeatingArena';
+import {
+  AuditoriumLeftSpeakerRail,
+  AuditoriumRightRail,
+  sortSpeakersWithPriority,
+} from './AuditoriumStageRails';
 import type { UILanguage } from '../../types/media';
 
 const T = {
@@ -77,7 +92,7 @@ const T = {
     speaker: 'متحدث',
     mod: 'مشرف',
     you: 'أنت',
-    micOn: 'الميكروفون مفتوح',
+    micOn: 'الميكروفون',
     micOff: 'مكتوم',
     muted: 'مكتوم',
     reqTitle: 'طلب التحدث على المسرح',
@@ -97,10 +112,10 @@ const T = {
     chatPlaceholder: 'اكتب رسالة…',
     emptyChat: 'لا رسائل بعد — ابدأ التحية بالألمانية.',
     invite: 'دعوة',
-    vocab: 'مفردات الغرفة',
+    vocab: 'المفردات',
     saveAllDict: 'احفظ الكلمات في قاموسك الذكي',
     savedAllDone: 'حُفظت الكلمات في قاموسك الذكي ✓',
-    leave: 'مغادرة',
+    leave: 'مغادرة الغرفة',
     queueTitle: 'طلبات الكلام',
     queueEmpty: 'لا طلبات كلام حالياً.',
     approve: 'قبول',
@@ -133,7 +148,7 @@ const T = {
     groupChat: 'حوار جماعي',
     noFriends: 'لا أصدقاء بعد — أضف أصدقاء من تبويب أصدقائي.',
     invited: 'أُرسلت الدعوة ✓',
-    connecting: 'جاري الاتصال بغرفة الصوت…',
+    connecting: 'جاري الاتصال بقاعة المحاضرات…',
     peerFail: 'تعذر الصوت مع أحد المشاركين بسبب قيود الشبكة.',
     muteReq: 'طلب المشرف كتم ميكروفونك',
     settingsTitle: 'إعدادات الغرفة',
@@ -200,9 +215,14 @@ const T = {
     layoutGrid: 'شبكة',
     layoutSpeaker: 'المتحدث',
     layoutPresentation: 'العرض',
-    recBadge: 'تسجيل',
+    recBadge: 'REC',
     recControls: 'تسجيل الاجتماع',
     recLibrary: 'سجل التسجيلات',
+    roomLinkBtn: 'رابط الغرفة',
+    roomLinkHint: 'نسخ ومشاركة رابط الغرفة',
+    choosePersona: 'شخصية مقعد الجمهور',
+    startWhiteboard: 'فتح السبورة التفاعلية',
+    fullscreen: 'ملء الشاشة',
   },
   en: {
     lobby: 'Lobby',
@@ -213,8 +233,8 @@ const T = {
     speaker: 'Speaker',
     mod: 'Mod',
     you: 'you',
-    micOn: 'Mic on',
-    micOff: 'Mute',
+    micOn: 'Mic (on)',
+    micOff: 'Mic (muted)',
     muted: 'Muted',
     reqTitle: 'Request to Speak',
     reqIntro: 'Short introduction (optional)',
@@ -233,10 +253,10 @@ const T = {
     chatPlaceholder: 'Type a message...',
     emptyChat: 'No messages yet — say Hallo!',
     invite: 'Invite',
-    vocab: 'Room Vocabulary',
+    vocab: 'Vocabulary',
     saveAllDict: 'Save words to your Smart Dictionary',
     savedAllDone: 'Saved to your Smart Dictionary ✓',
-    leave: 'Leave',
+    leave: 'Leave Room',
     queueTitle: 'Requests',
     queueEmpty: 'No pending speaking requests.',
     approve: 'Accept',
@@ -269,7 +289,7 @@ const T = {
     groupChat: 'Group Conversation',
     noFriends: 'No friends yet — add friends from the My Friends tab.',
     invited: 'Sent ✓',
-    connecting: 'Connecting to live room…',
+    connecting: 'Connecting to virtual auditorium…',
     peerFail: 'Audio connection limited with a participant.',
     muteReq: 'A moderator asked you to mute your microphone',
     settingsTitle: 'Room Settings',
@@ -316,7 +336,7 @@ const T = {
     hostExitEnd: 'End Room for Everyone',
     hostExitEndSub: 'Closes the session immediately for all participants.',
     stayInRoom: 'Stay in Room',
-    camOn: 'Cam on',
+    camOn: 'Camera (on)',
     camOff: 'Camera',
     camOpening: 'Opening…',
     camLocked: 'Locked',
@@ -339,6 +359,11 @@ const T = {
     recBadge: 'REC',
     recControls: 'Meeting Recording',
     recLibrary: 'Recordings Library',
+    roomLinkBtn: 'Room Link',
+    roomLinkHint: 'Copy & share room link',
+    choosePersona: 'Audience Seat Persona',
+    startWhiteboard: 'Open Whiteboard',
+    fullscreen: 'Fullscreen',
   },
   de: {
     lobby: 'Lobby',
@@ -349,8 +374,8 @@ const T = {
     speaker: 'Sprecher',
     mod: 'Mod',
     you: 'du',
-    micOn: 'Mikro an',
-    micOff: 'Stumm',
+    micOn: 'Mikrofon (aktiv)',
+    micOff: 'Mikrofon (stumm)',
     muted: 'Stumm',
     reqTitle: 'Sprechen anfragen',
     reqIntro: 'Kurze Vorstellung (optional)',
@@ -369,10 +394,10 @@ const T = {
     chatPlaceholder: 'Nachricht schreiben…',
     emptyChat: 'Noch keine Nachrichten — sag Hallo!',
     invite: 'Einladen',
-    vocab: 'Raum-Vokabeln',
+    vocab: 'Vokabular',
     saveAllDict: 'Wörter im Smart Dictionary speichern',
     savedAllDone: 'Im Smart Dictionary gespeichert ✓',
-    leave: 'Verlassen',
+    leave: 'Raum verlassen',
     queueTitle: 'Anfragen',
     queueEmpty: 'Keine offenen Sprechanfragen.',
     approve: 'Annehmen',
@@ -405,7 +430,7 @@ const T = {
     groupChat: 'Gruppengespräch',
     noFriends: 'Noch keine Freunde — füge Freunde über „Meine Freunde“ hinzu.',
     invited: 'Gesendet ✓',
-    connecting: 'Verbinde mit dem Audioraum…',
+    connecting: 'Verbinde mit dem Auditorium…',
     peerFail: 'Audioverbindung mit einem Teilnehmer eingeschränkt.',
     muteReq: 'Der Moderator bittet dich, stumm zu schalten',
     settingsTitle: 'Raumeinstellungen',
@@ -452,7 +477,7 @@ const T = {
     hostExitEnd: 'Raum für alle beenden',
     hostExitEndSub: 'Beendet die Sitzung sofort für alle Teilnehmer.',
     stayInRoom: 'Im Raum bleiben',
-    camOn: 'Kamera an',
+    camOn: 'Kamera (aktiv)',
     camOff: 'Kamera',
     camOpening: 'Öffnet…',
     camLocked: 'Gesperrt',
@@ -472,9 +497,14 @@ const T = {
     layoutGrid: 'Raster',
     layoutSpeaker: 'Sprecher',
     layoutPresentation: 'Bühne',
-    recBadge: 'AUFN',
+    recBadge: 'REC',
     recControls: 'Sitzungsaufnahme',
     recLibrary: 'Aufnahmen',
+    roomLinkBtn: 'Raum-Link',
+    roomLinkHint: 'Raum-Link kopieren und teilen',
+    choosePersona: 'Publikums-Persona',
+    startWhiteboard: 'Whiteboard öffnen',
+    fullscreen: 'Vollbild',
   },
 } as const;
 
@@ -539,13 +569,10 @@ function GoldStudioMicSvg({ className = 'h-16 w-16' }: { className?: string }) {
           <stop offset="100%" stopColor="#3B2303" />
         </linearGradient>
       </defs>
-      {/* Pedestal glow shadow */}
       <ellipse cx="60" cy="134" rx="34" ry="8" fill="#5A3905" opacity="0.7" />
       <ellipse cx="60" cy="130" rx="31" ry="7.5" fill="url(#dfGoldBody)" stroke="#FFF3B2" strokeWidth="1" />
       <ellipse cx="60" cy="127.5" rx="22" ry="4.5" fill="#FFF2B0" opacity="0.55" />
-      {/* Center stand post */}
       <rect x="55" y="108" width="10" height="20" rx="3" fill="url(#dfGoldBody)" />
-      {/* U-bracket cradle */}
       <path
         d="M31 66v12c0 16.5 13 29 29 29s29-12.5 29-29V66"
         stroke="url(#dfGoldRim)"
@@ -554,11 +581,8 @@ function GoldStudioMicSvg({ className = 'h-16 w-16' }: { className?: string }) {
       />
       <circle cx="31" cy="70" r="4.5" fill="url(#dfGoldBody)" />
       <circle cx="89" cy="70" r="4.5" fill="url(#dfGoldBody)" />
-      {/* Capsule body */}
       <rect x="40" y="18" width="40" height="76" rx="20" fill="url(#dfGoldBody)" stroke="#FFF4B8" strokeWidth="1.2" />
-      {/* Top shine */}
       <ellipse cx="53" cy="29" rx="6" ry="3.5" fill="#FFFCE6" opacity="0.7" transform="rotate(-18 53 29)" />
-      {/* Grille slats */}
       {[34, 42, 50, 58, 66].map((y) => (
         <g key={y}>
           <rect x="44" y={y} width="13" height="3.6" rx="1.8" fill="url(#dfGoldSlit)" />
@@ -578,13 +602,15 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [reqSheet, setReqSheet] = useState(false);
   const [reqIntro, setReqIntro] = useState('');
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(false);
   const [desktopTab, setDesktopTab] = useState<'chat' | 'vocab' | 'queue'>('chat');
   const [vocabModalOpen, setVocabModalOpen] = useState(false);
   const [queueModalOpen, setQueueModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [showAllListeners, setShowAllListeners] = useState(false);
+  const [inviteTab, setInviteTab] = useState<'link' | 'friends'>('link');
   const [selectedPeer, setSelectedPeer] = useState<LivePeerInfo | null>(null);
+  const [linkTooltipVisible, setLinkTooltipVisible] = useState(true);
 
   const [chatDraft, setChatDraft] = useState('');
   const [vocabFilter, setVocabFilter] = useState<'all' | 'new' | 'saved'>('all');
@@ -601,6 +627,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [recordingsLibOpen, setRecordingsLibOpen] = useState(false);
   const [camInviteBusy, setCamInviteBusy] = useState(false);
+  const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
+  const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [settingsDraft, setSettingsDraft] = useState({
     title: '',
@@ -634,9 +663,39 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   });
 
   const [speakingPulse, setSpeakingPulse] = useState(false);
+  const auditoriumRootRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
   const wasSharingRef = useRef(false);
+  const personaPromptedRef = useRef<string>('');
+
+  // Load saved audience persona & sync over light WS presence
+  useEffect(() => {
+    if (!ctx.myUserId) return;
+    const saved = loadSavedPersona(ctx.myUserId);
+    const resolved = saved || getDefaultPersonaForUser(ctx.myUserId);
+    setMyPersonaId(resolved);
+    ctx.setAudiencePersona(resolved);
+
+    if (ctx.myRole === 'listener' && !saved && room?.id && personaPromptedRef.current !== room.id) {
+      personaPromptedRef.current = room.id;
+      const timer = window.setTimeout(() => setPersonaPickerOpen(true), 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [ctx.myUserId, ctx.myRole, room?.id, ctx.setAudiencePersona]);
+
+  // Dismiss helper tooltip next to Room Link gently after a few seconds
+  useEffect(() => {
+    const id = window.setTimeout(() => setLinkTooltipVisible(false), 7500);
+    return () => window.clearTimeout(id);
+  }, [room?.id]);
+
+  // Keep fullscreen state synced with browser exit (Esc key)
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
 
   useEffect(() => {
     const sharingMine = Boolean(ctx.activeScreenShare && ctx.activeScreenShare.sharerUserId === ctx.myUserId);
@@ -669,13 +728,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     desktopChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [ctx.chat, mobileChatOpen, desktopTab]);
+  }, [ctx.chat, mobileChatOpen, desktopTab, desktopSidebarOpen]);
 
   useEffect(() => {
-    if (mobileChatOpen || desktopTab === 'chat') {
+    if (mobileChatOpen || (desktopSidebarOpen && desktopTab === 'chat')) {
       ctx.clearUnreadChat();
     }
-  }, [mobileChatOpen, desktopTab, ctx]);
+  }, [mobileChatOpen, desktopSidebarOpen, desktopTab, ctx]);
 
   useEffect(() => {
     if (room && settingsOpen) {
@@ -691,14 +750,21 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     }
   }, [room, settingsOpen]);
 
+  // Priority-sorted speakers: Host -> Mod -> active speaker -> others
   const speakers = useMemo(
     () =>
-      ctx.participants
-        .filter((p) => p.role === 'host' || p.role === 'speaker')
-        .sort((a, b) => (a.role === 'host' ? -1 : b.role === 'host' ? 1 : 0)),
-    [ctx.participants]
+      sortSpeakersWithPriority(
+        ctx.participants.filter((p) => p.role === 'host' || p.role === 'speaker'),
+        ctx.myUserId,
+        ctx.micState === 'on',
+        speakingPulse,
+        ctx.micMutedPeers,
+        ctx.cameraEnabledPeers
+      ),
+    [ctx.participants, ctx.myUserId, ctx.micState, speakingPulse, ctx.micMutedPeers, ctx.cameraEnabledPeers]
   );
-  // Symmetric hero layout for up to 3 stage speakers matching IMG_95e88d9d (Host centered!)
+
+  // Symmetric hero layout for up to 3 stage speakers when audio-only (Host centered!)
   const stageRowSpeakers = useMemo(() => {
     const top3 = speakers.slice(0, 3);
     const hostP = top3.find((s) => s.role === 'host');
@@ -718,8 +784,10 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const micOpen = (userId: string) =>
     userId === ctx.myUserId ? ctx.micState === 'on' : ctx.micMutedPeers[userId] === false;
 
-  const openInvite = async () => {
+  const openInvite = async (tab: 'link' | 'friends' = 'friends') => {
+    setInviteTab(tab);
     setInviteOpen(true);
+    setLinkTooltipVisible(false);
     setFriendsLoading(true);
     try {
       const res = await fetchPartnerCandidates({ onlyFriends: true });
@@ -729,6 +797,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     } finally {
       setFriendsLoading(false);
     }
+  };
+
+  const handleSelectPersona = (personaId: string) => {
+    setMyPersonaId(personaId);
+    if (ctx.myUserId) savePersona(ctx.myUserId, personaId);
+    ctx.setAudiencePersona(personaId);
   };
 
   const submitVocab = async () => {
@@ -780,6 +854,119 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     vocabFilter === 'all' ? true : vocabFilter === 'saved' ? Boolean(ctx.dictSaved[v.id]) : !ctx.dictSaved[v.id]
   );
 
+  const nativeShareSupported = ctx.screenCaptureCaps.supported;
+
+  const isMyScreenShare = Boolean(
+    ctx.activeScreenShare && ctx.activeScreenShare.sharerUserId === ctx.myUserId
+  );
+
+  const anyVideoActive =
+    Boolean(ctx.localCameraStream) ||
+    Object.keys(ctx.remoteCameraStreams).length > 0 ||
+    Object.values(ctx.cameraEnabledPeers).some(Boolean);
+
+  const hasShare = Boolean(ctx.activeScreenShare);
+  const effectiveLayoutMode: StageLayoutMode =
+    hasShare && layoutMode !== 'speaker' && layoutMode !== 'grid' ? 'presentation' : layoutMode;
+
+  // Automatically emphasize presentation when a screen share / whiteboard starts
+  const autoSwitchedShareRef = useRef(false);
+  useEffect(() => {
+    if (hasShare && !autoSwitchedShareRef.current) {
+      autoSwitchedShareRef.current = true;
+      setLayoutMode('presentation');
+    } else if (!hasShare && autoSwitchedShareRef.current) {
+      autoSwitchedShareRef.current = false;
+      setLayoutMode('speaker');
+    }
+  }, [hasShare]);
+
+  const canFlipCamera =
+    ctx.videoDevices.hasFrontAndRear || ctx.videoDevices.cameras.length > 1 || ctx.cameraState === 'on';
+
+  const handleShareButtonClick = () => {
+    if (isMyScreenShare) {
+      presenter.stopPresenting();
+      return;
+    }
+    if (isHost || ctx.screenShareApproved) {
+      setShareBoardEditMode(false);
+      setSharePickerOpen(true);
+      return;
+    }
+    if (ctx.screenShareLocked) return;
+    if (ctx.screenRequestState === 'pending') {
+      ctx.cancelScreenShareRequest();
+      return;
+    }
+    ctx.requestScreenShare();
+  };
+
+  const handleOpenWhiteboardQuick = () => {
+    if (isMyScreenShare && presenter.source?.kind === 'board') {
+      setShareBoardEditMode(true);
+      setSharePickerOpen(true);
+      return;
+    }
+    if (isHost || ctx.screenShareApproved) {
+      if (!ctx.activeScreenShare || isMyScreenShare) {
+        void presenter.openLessonBoard({ heading: '', body: '', theme: 'dark' });
+      } else {
+        setShareBoardEditMode(true);
+        setSharePickerOpen(true);
+      }
+      return;
+    }
+    if (ctx.screenShareLocked) return;
+    if (ctx.screenRequestState === 'pending') {
+      ctx.cancelScreenShareRequest();
+      return;
+    }
+    ctx.requestScreenShare();
+  };
+
+  const handleResyncAudio = async () => {
+    setAudioResyncBusy(true);
+    setAudioResyncDone(false);
+    await ctx.resyncAudio();
+    setAudioResyncBusy(false);
+    setAudioResyncDone(true);
+    window.setTimeout(() => setAudioResyncDone(false), 3000);
+  };
+
+  const handleLeavePress = () => {
+    if (isHost) {
+      setHostExitModalOpen(true);
+    } else {
+      void ctx.leaveRoom();
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && auditoriumRootRef.current?.requestFullscreen) {
+        await auditoriumRootRef.current.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      } else {
+        setIsFullscreen((v) => !v);
+      }
+    } catch {
+      setIsFullscreen((v) => !v);
+    }
+  };
+
+  const toggleDesktopPanel = (tab: 'chat' | 'vocab' | 'queue') => {
+    if (desktopSidebarOpen && desktopTab === tab) {
+      setDesktopSidebarOpen(false);
+    } else {
+      setDesktopTab(tab);
+      setDesktopSidebarOpen(true);
+    }
+  };
+
   const renderSpeakerAvatarCard = (p: LivePeerInfo) => {
     const isHostP = p.role === 'host';
     const open = micOpen(p.userId);
@@ -790,11 +977,10 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         type="button"
         onClick={() => setSelectedPeer(p)}
         className={`group relative flex flex-col items-center text-center transition duration-200 hover:scale-[1.03] ${
-          isHostP ? 'w-[108px] sm:w-[120px] -translate-y-2 z-10' : 'w-[88px] sm:w-[98px]'
+          isHostP ? 'w-[108px] sm:w-[122px] -translate-y-2 z-10' : 'w-[88px] sm:w-[100px]'
         }`}
       >
         <div className="relative">
-          {/* Active voice pulse aura */}
           <span
             className={`absolute -inset-2 rounded-full transition-opacity duration-200 ${
               meSpeaking || (open && p.userId !== ctx.myUserId)
@@ -803,7 +989,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             }`}
           />
 
-          {/* Metallic gold (Host) vs icy cyan (Speaker) frame */}
           <div
             className={`relative rounded-full p-[3px] ${
               isHostP
@@ -815,7 +1000,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xl font-extrabold text-[#F3CF68]" />
             </div>
 
-            {/* Dark circular mic status badge (IMG_95e88d9d) */}
             <span
               className={`absolute -bottom-0.5 -end-0.5 grid h-6 w-6 place-items-center rounded-full border-2 border-[#041B18] shadow-md ${
                 open ? 'bg-[#072B2E] text-[#3EF2DF]' : 'bg-[#081F29] text-white/75'
@@ -847,309 +1031,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     );
   };
 
-  const nativeShareSupported = ctx.screenCaptureCaps.supported;
-
-  const isMyScreenShare = Boolean(
-    ctx.activeScreenShare && ctx.activeScreenShare.sharerUserId === ctx.myUserId
-  );
-
-  const anyVideoActive =
-    Boolean(ctx.localCameraStream) ||
-    Object.keys(ctx.remoteCameraStreams).length > 0 ||
-    Object.values(ctx.cameraEnabledPeers).some(Boolean);
-
-  const effectiveLayoutMode: StageLayoutMode =
-    ctx.activeScreenShare && layoutMode !== 'speaker' ? 'presentation' : layoutMode;
-
-  const canFlipCamera = ctx.videoDevices.hasFrontAndRear || ctx.videoDevices.cameras.length > 1 || ctx.cameraState === 'on';
-
-  const handleShareButtonClick = () => {
-    if (isMyScreenShare) {
-      presenter.stopPresenting();
-      return;
-    }
-    if (isHost || ctx.screenShareApproved) {
-      setShareBoardEditMode(false);
-      setSharePickerOpen(true);
-      return;
-    }
-    if (ctx.screenShareLocked) return;
-    if (ctx.screenRequestState === 'pending') {
-      ctx.cancelScreenShareRequest();
-      return;
-    }
-    ctx.requestScreenShare();
-  };
-
-  const handleResyncAudio = async () => {
-    setAudioResyncBusy(true);
-    setAudioResyncDone(false);
-    await ctx.resyncAudio();
-    setAudioResyncBusy(false);
-    setAudioResyncDone(true);
-    window.setTimeout(() => setAudioResyncDone(false), 3000);
-  };
-
-  const handleLeavePress = () => {
-    if (isHost) {
-      setHostExitModalOpen(true);
-    } else {
-      void ctx.leaveRoom();
-    }
-  };
-
-  // Reusable Stage + Listeners block
-  const renderStage = () => {
-    const hasShare = Boolean(ctx.activeScreenShare);
-    const showVideoTiles = anyVideoActive || effectiveLayoutMode === 'grid' || hasShare;
-    return (
-    <div className="relative flex-1 flex flex-col">
-      {/* Compact Layout Mode Switcher (Speaker | Grid | Presentation) */}
-      <div className="relative z-10 mx-auto mt-1 flex items-center gap-1 rounded-full border border-white/12 bg-black/25 p-0.5 text-[10px] font-bold">
-        {([
-          ['speaker', t.layoutSpeaker, Monitor],
-          ['grid', t.layoutGrid, LayoutGrid],
-          ...(hasShare ? [['presentation', t.layoutPresentation, MonitorUp] as const] : []),
-        ] as const).map(([mode, label, IconComp]) => (
-          <button
-            key={mode}
-            type="button"
-            onClick={() => setLayoutMode(mode)}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition ${
-              effectiveLayoutMode === mode
-                ? 'bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] text-[#041B18]'
-                : 'text-white/75 hover:text-white'
-            }`}
-          >
-            <IconComp className="h-3 w-3" />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Zoom-style Live Screen / Presentation Viewport */}
-      {ctx.activeScreenShare ? (
-        <ScreenShareStage
-          lang={lang}
-          activeShare={ctx.activeScreenShare}
-          isMine={isMyScreenShare}
-          isHost={isHost}
-          locked={ctx.screenShareLocked}
-          hasPresentationAudio={ctx.hasPresentationAudio}
-          remoteStream={ctx.remoteScreenStream}
-          localStream={ctx.localScreenStream}
-          frame={ctx.screenFrame}
-          presenter={presenter}
-          onStopMine={() => presenter.stopPresenting()}
-          onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}
-          onHostToggleLock={() => ctx.hostForceStopScreenShare(undefined, !ctx.screenShareLocked)}
-          onOpenBoardEditor={() => {
-            setShareBoardEditMode(true);
-            setSharePickerOpen(true);
-          }}
-        />
-      ) : null}
-
-      {showVideoTiles ? (
-        <ParticipantVideoGrid
-          lang={lang}
-          peers={speakers}
-          myUserId={ctx.myUserId}
-          localCameraStream={ctx.localCameraStream}
-          remoteCameraStreams={ctx.remoteCameraStreams}
-          cameraEnabledPeers={ctx.cameraEnabledPeers}
-          lockedCameraUserIds={ctx.lockedCameraUserIds}
-          cameraAllLocked={ctx.cameraAllLocked}
-          micMutedPeers={ctx.micMutedPeers}
-          myMicOn={ctx.micState === 'on'}
-          mySpeaking={speakingPulse}
-          layoutMode={effectiveLayoutMode}
-          hasActiveScreenShare={hasShare}
-          canFlipCamera={canFlipCamera}
-          onFlipCamera={() => void ctx.switchCameraFacing()}
-          onSelectPeer={(p) => setSelectedPeer(p)}
-        />
-      ) : (
-        /* Theatrical stage spotlights + 3D golden circular podium (preserved when audio-only spotlight active) */
-        <div className="relative mx-auto w-full max-w-lg px-3 overflow-hidden pt-1 pb-5">
-          <div className="pointer-events-none absolute inset-0" aria-hidden="true">
-            <div className="absolute left-[8%] -top-4 h-48 w-16 -rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
-            <div className="absolute left-[29%] top-2 h-40 w-12 -rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
-            <div className="absolute right-[29%] top-2 h-40 w-12 rotate-[10deg] bg-gradient-to-b from-[#9AE6FF]/16 to-transparent blur-[2px]" />
-            <div className="absolute right-[8%] -top-4 h-48 w-16 rotate-[18deg] bg-gradient-to-b from-[#9AE6FF]/18 via-[#3EF2DF]/6 to-transparent blur-[2px]" />
-            <div className="absolute left-1/2 -top-2 h-52 w-44 -translate-x-1/2 bg-gradient-to-b from-[#F3CF68]/20 via-[#E5B94F]/8 to-transparent blur-md" />
-            <div className="absolute -bottom-3 left-1/2 h-16 w-[88%] max-w-[340px] -translate-x-1/2 rounded-[50%] bg-[radial-gradient(ellipse_at_center,rgba(243,207,104,0.34),rgba(229,185,79,0.09)_58%,transparent_75%)]" />
-            <div className="absolute bottom-1 left-1/2 h-9 w-[86%] max-w-[320px] -translate-x-1/2 rounded-[50%] border border-[#F3CF68]/55 shadow-[0_0_24px_rgba(243,207,104,0.35)]" />
-            <div className="absolute bottom-2.5 left-1/2 h-7 w-[64%] max-w-[230px] -translate-x-1/2 rounded-[50%] border-2 border-[#FCE188]/75 bg-gradient-to-b from-[#F3CF68]/25 to-[#8A5A0A]/25 shadow-[0_0_20px_rgba(243,207,104,0.5)]" />
-            <div className="absolute bottom-4 left-1/2 h-3.5 w-[58%] max-w-[210px] -translate-x-1/2 rounded-[50%] bg-[#FFF2B0]/25 blur-[1px]" />
-          </div>
-
-          {/* Speakers Stage Arrangement */}
-          <div className="relative flex flex-wrap items-end justify-center gap-3 pt-4 pb-6">
-            {stageRowSpeakers.map(renderSpeakerAvatarCard)}
-            {speakers.length === 0 ? (
-              <p className="py-10 text-xs font-semibold text-white/50">{t.stage} — …</p>
-            ) : null}
-          </div>
-          {extraStageSpeakers.length > 0 ? (
-            <div className="relative -mt-2 mb-3 flex flex-wrap items-center justify-center gap-3">
-              {extraStageSpeakers.map(renderSpeakerAvatarCard)}
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {/* Audience Listeners section (IMG_95e88d9d) */}
-      <div className="mx-3 rounded-2xl bg-[#051B27]/85 border border-white/10 px-4 py-3 backdrop-blur-md">
-        <div className="mb-2.5 flex items-center justify-between">
-          <p className="text-xs font-extrabold text-white/95">
-            {t.listeners} ({listeners.length})
-          </p>
-          {listeners.length > 5 ? (
-            <button
-              type="button"
-              onClick={() => setShowAllListeners((v) => !v)}
-              className="text-[11px] font-bold text-[#F3CF68] hover:underline"
-            >
-              {showAllListeners ? '−' : `+${listeners.length - 5}`}
-            </button>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {(showAllListeners ? listeners : listeners.slice(0, 5)).map((p) => (
-            <button
-              key={p.userId}
-              type="button"
-              onClick={() => setSelectedPeer(p)}
-              title={p.name}
-              className="group relative flex flex-col items-center gap-1"
-            >
-              <span className="relative h-11 w-11 overflow-hidden rounded-full border-[1.5px] border-white/30 bg-[#064E42] shadow transition group-hover:border-[#E5B94F]">
-                <RoomAvatar src={avatarFor(p)} name={p.name} fallbackClass="text-xs font-bold text-[#F3CF68]" />
-              </span>
-              <span className="max-w-[52px] truncate text-[10px] font-medium text-white/75">
-                {p.name}
-              </span>
-            </button>
-          ))}
-          {!showAllListeners && listeners.length > 5 ? (
-            <button
-              type="button"
-              onClick={() => setShowAllListeners(true)}
-              className="mb-4 grid h-11 w-11 place-items-center rounded-full border-[1.5px] border-[#E5B94F]/75 bg-[#06222E] text-xs font-extrabold text-white hover:bg-[#E5B94F]/20"
-            >
-              +{listeners.length - 5}
-            </button>
-          ) : null}
-          {listeners.length === 0 ? (
-            <span className="text-xs font-medium text-white/45">—</span>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Signature Golden Request to Speak Stage (IMG_95e88d9d) OR Active Speaker Step-Down */}
-      {!isStage ? (
-        <div className="relative px-4 pt-5 pb-3 text-center">
-          {room.allowRequests === false ? (
-            <p className="py-3 text-xs font-semibold text-white/60">{t.reqDisabled}</p>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setReqSheet(true)}
-              className="group mx-auto flex flex-col items-center"
-            >
-              <div className="relative flex items-center gap-5">
-                {/* Left turquoise equalizer waves */}
-                <span className="flex items-center gap-1.5 h-10" aria-hidden="true">
-                  <span className="w-1.5 h-3.5 rounded-full bg-gradient-to-b from-[#3EF2DF]/45 to-[#064E42]" />
-                  <span className="w-1.5 h-7 rounded-full bg-gradient-to-b from-[#3EF2DF]/80 to-[#064E42]" />
-                  <span className="w-1.5 h-4 rounded-full bg-gradient-to-b from-[#3EF2DF]/60 to-[#064E42]" />
-                  <span className="w-1.5 h-10 rounded-full bg-gradient-to-b from-[#5FF8E8] to-[#0B6656]" />
-                  <span className="w-1.5 h-6 rounded-full bg-gradient-to-b from-[#3EF2DF]/75 to-[#064E42]" />
-                </span>
-
-                {/* Glowing Golden Microphone Orb */}
-                <span className="relative grid h-[88px] w-[88px] place-items-center rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.42),rgba(229,185,79,0.08)_72%)] ring-2 ring-[#FCE188]/85 shadow-[0_0_38px_rgba(243,207,104,0.45)] transition-transform duration-200 group-hover:scale-105 group-active:scale-95">
-                  <span className="pointer-events-none absolute -inset-3 rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.22),transparent_68%)]" />
-                  <GoldStudioMicSvg className="relative h-16 w-16 drop-shadow-[0_0_12px_rgba(243,207,104,0.65)]" />
-                </span>
-
-                {/* Right turquoise equalizer waves */}
-                <span className="flex items-center gap-1.5 h-10" aria-hidden="true">
-                  <span className="w-1.5 h-6 rounded-full bg-gradient-to-b from-[#3EF2DF]/75 to-[#064E42]" />
-                  <span className="w-1.5 h-10 rounded-full bg-gradient-to-b from-[#5FF8E8] to-[#0B6656]" />
-                  <span className="w-1.5 h-4 rounded-full bg-gradient-to-b from-[#3EF2DF]/60 to-[#064E42]" />
-                  <span className="w-1.5 h-7 rounded-full bg-gradient-to-b from-[#3EF2DF]/80 to-[#064E42]" />
-                  <span className="w-1.5 h-3.5 rounded-full bg-gradient-to-b from-[#3EF2DF]/45 to-[#064E42]" />
-                </span>
-              </div>
-
-              <span className="mt-3 text-[15px] font-extrabold text-white">{t.tapToSpeak}</span>
-              <span className="text-xs font-bold text-[#F3CF68]">{t.joinStage}</span>
-              <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-white/45">
-                <Volume2 className="h-3 w-3" /> {t.micClosedHint}
-              </span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="px-4 pt-3.5 pb-2 flex flex-wrap items-center justify-center gap-2 text-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#064E42] border border-[#3EF2DF]/35 px-3.5 py-1.5 text-xs font-bold text-[#3EF2DF]">
-            <Sparkles className="h-3.5 w-3.5" /> {t.stage} · {speakers.length}
-          </span>
-          {ctx.myRole === 'speaker' ? (
-            <button
-              type="button"
-              disabled={stepDownBusy}
-              onClick={() => {
-                setStepDownBusy(true);
-                void ctx.stepDownToListener().finally(() => setStepDownBusy(false));
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/12 px-3.5 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/22 disabled:opacity-50"
-            >
-              {stepDownBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
-              <span>{t.stepDown}</span>
-            </button>
-          ) : null}
-        </div>
-      )}
-
-      {/* Microphone permission error banner with Retry path for authorized speakers */}
-      {isStage && ctx.micState === 'error' && ctx.micError ? (
-        <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/50 bg-amber-950/85 px-3.5 py-2.5 text-xs font-semibold text-amber-200">
-          <span className="min-w-0">{ctx.micError}</span>
-          <button
-            type="button"
-            onClick={() => void ctx.toggleMic()}
-            className="shrink-0 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
-          >
-            {t.retryMic}
-          </button>
-        </div>
-      ) : null}
-
-      {/* Camera error banner with Retry path */}
-      {isStage && ctx.cameraState === 'error' && ctx.cameraError ? (
-        <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/50 bg-amber-950/85 px-3.5 py-2.5 text-xs font-semibold text-amber-200">
-          <span className="min-w-0">{ctx.cameraError}</span>
-          <button
-            type="button"
-            onClick={() => void ctx.toggleCamera()}
-            className="shrink-0 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
-          >
-            {t.retryCam}
-          </button>
-        </div>
-      ) : null}
-    </div>
-    );
-  };
-
-  // Reusable Vocabulary Modal / Drawer (IMG_e65c5fd2)
+  // Reusable Vocabulary Cards (IMG_e65c5fd2)
   const renderVocabCards = (compact = false) => (
     <div className="space-y-3">
-      {/* All / New / Saved filter pills */}
       <div className="flex gap-1.5">
         {([
           ['all', t.all],
@@ -1171,7 +1055,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         ))}
       </div>
 
-      {/* Add word toggle for Host / Speakers */}
       {isStage ? (
         showAddVocab ? (
           <div className="rounded-2xl bg-white dark:bg-[#062924] p-3 text-[#071C2B] dark:text-white space-y-2">
@@ -1236,7 +1119,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         )
       ) : null}
 
-      {/* Word Cards matching IMG_e65c5fd2 */}
       <div className={`${compact ? 'max-h-72' : 'max-h-[52vh]'} space-y-2.5 overflow-y-auto pe-1`}>
         {visibleVocab.map((v) => {
           const isSaved = Boolean(ctx.dictSaved[v.id]);
@@ -1306,7 +1188,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         ) : null}
       </div>
 
-      {/* Prominent Smart Dictionary bulk CTA (IMG_e65c5fd2 bottom bar) */}
       {ctx.vocab.length > 0 ? (
         <button
           type="button"
@@ -1348,9 +1229,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   </span>
                 ) : null}
               </div>
-              {q.note ? (
-                <p className="truncate text-[10px] italic text-white/65">“{q.note}”</p>
-              ) : null}
+              {q.note ? <p className="truncate text-[10px] italic text-white/65">“{q.note}”</p> : null}
             </div>
             <div className="flex gap-1.5 shrink-0">
               <button
@@ -1374,130 +1253,155 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     </div>
   );
 
+  const recordingIsActive = Boolean(
+    ctx.recordingState &&
+      (ctx.recordingState.status === 'consent_pending' ||
+        ctx.recordingState.status === 'recording' ||
+        ctx.recordingState.status === 'paused')
+  );
+
+  const recFormattedTimer = `${String(Math.floor(ctx.recordingDurationSec / 3600)).padStart(2, '0')}:${String(
+    Math.floor((ctx.recordingDurationSec % 3600) / 60)
+  ).padStart(2, '0')}:${String(ctx.recordingDurationSec % 60).padStart(2, '0')}`;
+
   return (
     <div
-      className="relative select-none"
+      ref={auditoriumRootRef}
+      className={`relative select-none ${isFullscreen ? 'bg-[#021114] p-2 overflow-y-auto' : ''}`}
       onClickCapture={() => {
         if (ctx.audioBlocked) void ctx.enableAudioPlayback();
       }}
     >
-      {/* Desktop 2-column vs Mobile single immersive column */}
-      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-4">
-        {/* ======== MAIN IMMERSIVE AUDIO STAGE CARD ======== */}
-        <div className="relative flex flex-col overflow-hidden rounded-[28px] bg-gradient-to-b from-[#071C2B] via-[#032F2A] to-[#041B18] text-white shadow-2xl border border-[#3EF2DF]/15 min-h-[560px]">
-          {/* Stage ambient radial glows */}
+      {/* Desktop optional Chat/Vocab/Queue drawer side-by-side when opened, otherwise FULL WIDESCREEN Virtual Auditorium */}
+      <div className={desktopSidebarOpen ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4' : ''}>
+        {/* ======== VIRTUAL AUDITORIUM SHELL (Exact Reference Composition) ======== */}
+        <div className="relative flex flex-col overflow-hidden rounded-[28px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#04181C] via-[#032325] to-[#021215] text-white shadow-[0_24px_80px_rgba(0,0,0,0.72)]">
+          {/* Atmospheric ceiling spotlights & twilight Berlin window silhouette (outer edges only — zero content washout) */}
           <div className="pointer-events-none absolute inset-0" aria-hidden="true">
-            <div className="absolute -top-20 left-1/2 h-64 w-[125%] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(229,185,79,0.16),transparent_62%)]" />
-            <div className="absolute -bottom-24 left-1/2 h-64 w-[120%] -translate-x-1/2 bg-[radial-gradient(ellipse_at_center,rgba(62,242,223,0.08),transparent_65%)]" />
+            <img
+              src="/assets/illustrations/hero-left.webp"
+              alt=""
+              className="hidden lg:block absolute inset-y-0 start-0 w-36 object-cover opacity-18 mix-blend-screen [mask-image:linear-gradient(to_right,black,transparent)]"
+            />
+            <div className="absolute -top-12 left-[22%] h-24 w-44 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.28),transparent_70%)] blur-md" />
+            <div className="absolute -top-12 left-1/2 -translate-x-1/2 h-24 w-56 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.34),transparent_70%)] blur-md" />
+            <div className="absolute -top-12 right-[22%] h-24 w-44 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.28),transparent_70%)] blur-md" />
+            <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#3EF2DF]/55 to-transparent" />
           </div>
 
-          {/* ---- Compact Live Header (IMG_95e88d9d) ---- */}
-          <div className="relative z-10 flex items-center justify-between gap-2 px-4 pt-4">
-            <div className="flex items-center gap-1.5">
+          {/* ======== TOP AUDITORIUM BAR (Matches 1000456481.png header) ======== */}
+          <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#3EF2DF]/18 bg-[#03161A]/90 px-3 py-2.5 backdrop-blur-md sm:px-5">
+            {/* Left cluster: Minimize + DeutschFlow Mark + Live badge + Participant/Capacity count */}
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => ctx.setRoomViewOpen(false)}
-                className="grid h-8 w-8 place-items-center rounded-full bg-white/8 text-white/80 hover:bg-white/15"
+                className="grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-white/8 text-white/85 hover:bg-white/15"
                 aria-label={t.lobby}
                 title={t.lobby}
               >
                 <ChevronDown className="h-4 w-4" />
               </button>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#083029] border border-[#3EF2DF]/25 px-3 py-1 text-xs font-extrabold">
-                <span className="h-2 w-2 rounded-full bg-[#34D399] shadow-[0_0_8px_#34D399] animate-pulse motion-reduce:animate-none" /> {t.live}
+
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-sm font-extrabold tracking-tight">
+                <BookOpen className="h-4 w-4 text-[#F3CF68]" />
+                <span className="text-white">Deutsch</span>
+                <span className="text-[#F3CF68]">Flow</span>
               </span>
-              {ctx.recordingState &&
-              (ctx.recordingState.status === 'consent_pending' ||
-                ctx.recordingState.status === 'recording' ||
-                ctx.recordingState.status === 'paused') ? (
-                <button
-                  type="button"
-                  onClick={() => (canMod ? setRecordingModalOpen(true) : undefined)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-red-400/55 bg-red-600/85 px-2.5 py-1 text-[10px] font-extrabold text-white shadow"
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full bg-white ${
-                      ctx.recordingState.status === 'recording' ? 'animate-pulse motion-reduce:animate-none' : ''
-                    }`}
-                  />
-                  <span>{t.recBadge}</span>
-                  {ctx.recordingDurationSec > 0 ? (
-                    <span className="font-mono">
-                      {`${String(Math.floor(ctx.recordingDurationSec / 60)).padStart(2, '0')}:${String(
-                        ctx.recordingDurationSec % 60
-                      ).padStart(2, '0')}`}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
+
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-[#06322D] px-2.5 py-1 text-[11px] font-extrabold text-white">
+                <span className="h-2 w-2 rounded-full bg-[#34D399] shadow-[0_0_8px_#34D399] animate-pulse motion-reduce:animate-none" />
+                <span>{t.live}</span>
+              </span>
+
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 font-mono-num text-xs font-bold text-white/95">
+                <Users className="h-3.5 w-3.5 text-[#3EF2DF]" />
+                <span>
+                  {ctx.participants.length} / {room.capacity}
+                </span>
+              </span>
             </div>
 
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/10 px-3 py-1 text-xs font-bold text-white/95">
-              <Users className="h-3.5 w-3.5 text-white/75" /> {ctx.participants.length}
-            </span>
+            {/* Center cluster: Room Title & CEFR Badge + Layout Switcher */}
+            <div className="order-last flex w-full items-center justify-between gap-2 pt-1 sm:order-none sm:w-auto sm:justify-center sm:pt-0">
+              <div className="flex min-w-0 items-center gap-2 rounded-full border border-[#3EF2DF]/22 bg-[#042426]/90 px-3 py-1">
+                <GraduationCap className="h-4 w-4 shrink-0 text-[#F3CF68]" />
+                <span className="truncate text-xs font-extrabold text-white sm:max-w-[260px]">
+                  {room.title}
+                </span>
+                <span className="shrink-0 rounded-full bg-[#E5B94F]/20 px-2 py-0.5 text-[10px] font-extrabold text-[#F3CF68]">
+                  {room.cefr}
+                </span>
+              </div>
 
+              {/* Compact Mode Switcher (Speaker | Grid | Presentation) */}
+              <div className="flex items-center gap-0.5 rounded-full border border-white/12 bg-black/35 p-0.5 text-[10px] font-bold">
+                {([
+                  ['speaker', t.layoutSpeaker, Monitor],
+                  ['grid', t.layoutGrid, LayoutGrid],
+                  ...(hasShare ? [['presentation', t.layoutPresentation, MonitorUp] as const] : []),
+                ] as const).map(([mode, label, IconComp]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setLayoutMode(mode)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition ${
+                      effectiveLayoutMode === mode
+                        ? 'bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] text-[#041B18]'
+                        : 'text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <IconComp className="h-3 w-3" />
+                    <span className="hidden md:inline">{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Right cluster: HD Audio Signal + REC Timer + Mobile Queue + Settings + Fullscreen */}
             <div className="flex items-center gap-1.5">
-              {/* HD Audio Resync trigger (all participants) */}
               <button
                 type="button"
                 onClick={() => setAudioSheetOpen(true)}
-                className="inline-flex h-8 items-center gap-1 rounded-full bg-[#083029] border border-[#3EF2DF]/25 px-2.5 text-[10px] font-extrabold text-[#3EF2DF] hover:bg-[#0B453B]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#3EF2DF]/30 bg-[#072B2D] px-2.5 text-[10px] font-extrabold text-[#3EF2DF] hover:bg-[#0B3F42]"
                 title={t.audioResyncTitle}
               >
-                <Volume2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{t.audioHdBtn}</span>
+                <Signal className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">{t.audioHdBtn}</span>
               </button>
 
-              {/* Share Screen button (Host direct; Non-Host request -> approve -> share) */}
-              <button
-                type="button"
-                onClick={handleShareButtonClick}
-                disabled={!isHost && ctx.screenShareLocked && !isMyScreenShare}
-                title={
-                  isMyScreenShare
-                    ? t.forceStopShare
-                    : ctx.screenShareLocked && !isHost
-                      ? t.shareLocked
-                      : ctx.screenRequestState === 'pending'
-                        ? t.sharePending
-                        : ctx.screenShareApproved && !isHost
-                          ? t.shareStartNow
-                          : t.shareBtn
-                }
-                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[10px] font-extrabold transition ${
-                  isMyScreenShare
-                    ? 'bg-red-600 text-white shadow'
-                    : ctx.screenRequestState === 'pending'
-                      ? 'bg-amber-400/20 border border-amber-400/60 text-amber-200 animate-pulse'
-                      : ctx.screenShareApproved && !isHost
-                        ? 'bg-gradient-to-r from-[#3EF2DF] to-[#23C2B2] text-[#041B18] shadow'
-                        : ctx.screenShareLocked && !isHost
-                          ? 'bg-white/5 text-white/40 cursor-not-allowed'
-                          : 'bg-white/10 text-white/90 hover:bg-white/20'
-                }`}
-              >
-                {ctx.screenShareLocked && !isHost && !isMyScreenShare ? (
-                  <Lock className="h-3.5 w-3.5" />
-                ) : (
-                  <MonitorUp className="h-3.5 w-3.5" />
-                )}
-                <span className="hidden sm:inline">
-                  {isMyScreenShare
-                    ? t.forceStopShare
-                    : ctx.screenRequestState === 'pending'
-                      ? t.reqCancel
-                      : ctx.screenShareApproved && !isHost
-                        ? t.shareStartNow
-                        : t.shareBtn}
-                </span>
-              </button>
+              {recordingIsActive ? (
+                <button
+                  type="button"
+                  onClick={() => (canMod ? setRecordingModalOpen(true) : setRecordingsLibOpen(true))}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-red-400/55 bg-red-950/75 px-2.5 text-[11px] font-extrabold text-white shadow"
+                >
+                  <span className="font-mono-num text-white/95">{recFormattedTimer}</span>
+                  <span
+                    className={`h-2 w-2 rounded-full bg-red-500 ${
+                      ctx.recordingState?.status === 'recording' ? 'animate-pulse' : ''
+                    }`}
+                  />
+                  <span className="text-red-300">{t.recBadge}</span>
+                </button>
+              ) : canMod ? (
+                <button
+                  type="button"
+                  onClick={() => setRecordingModalOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 text-[10px] font-extrabold text-white/85 hover:border-red-400/45 hover:text-red-300"
+                  title={t.recControls}
+                >
+                  <span className="h-2 w-2 rounded-full bg-red-500/80" />
+                  <span className="hidden sm:inline">{t.recBadge}</span>
+                </button>
+              ) : null}
 
               {canMod ? (
                 <>
                   <button
                     type="button"
                     onClick={() => setQueueModalOpen(true)}
-                    className="relative grid h-8 w-8 place-items-center rounded-full bg-white/10 text-[#F3CF68] hover:bg-white/20 lg:hidden"
+                    className="relative grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-white/8 text-[#F3CF68] hover:bg-white/15 lg:hidden"
                     aria-label={t.queueTitle}
                   >
                     <Hand className="h-4 w-4" />
@@ -1507,39 +1411,41 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                       </span>
                     ) : null}
                   </button>
+                  {ctx.queue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => toggleDesktopPanel('queue')}
+                      className="hidden lg:inline-flex relative h-8 items-center gap-1 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/15 px-2.5 text-[11px] font-extrabold text-[#F3CF68] hover:bg-[#E5B94F]/25"
+                    >
+                      <Hand className="h-3.5 w-3.5" />
+                      <span>{ctx.queue.length}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(true)}
-                    className="grid h-8 w-8 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
+                    className="grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-white/8 text-white/85 hover:bg-white/15"
                     aria-label={t.settingsTitle}
+                    title={t.settingsTitle}
                   >
                     <Settings2 className="h-4 w-4" />
                   </button>
                 </>
               ) : null}
+
               <button
                 type="button"
-                onClick={handleLeavePress}
-                className="grid h-8 w-8 place-items-center rounded-full text-white/90 hover:bg-red-600/80"
-                aria-label={t.leave}
+                onClick={() => void toggleFullscreen()}
+                className="grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-white/8 text-white/85 hover:bg-white/15"
+                aria-label={t.fullscreen}
+                title={t.fullscreen}
               >
-                <X className="h-5 w-5" />
+                {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
               </button>
             </div>
-          </div>
+          </header>
 
-          {/* Room title / Subtitle (IMG_95e88d9d) */}
-          <div className="relative z-10 px-4 pt-2 pb-1 text-center lg:px-6 lg:pt-3">
-            <div className="lg:mx-auto lg:max-w-lg lg:rounded-2xl lg:bg-gradient-to-r lg:from-[#064E42] lg:via-[#085A4D] lg:to-[#0A3142] lg:border lg:border-white/15 lg:px-5 lg:py-3.5 lg:text-start">
-              <h2 className="truncate text-[19px] font-extrabold tracking-tight text-white">{room.title}</h2>
-              <p className="mt-0.5 truncate text-xs font-semibold text-white/75 lg:text-[#F3CF68]">
-                {room.topic || t.groupChat} · {room.cefr}
-                {room.durationMinutes ? ` · ${room.durationMinutes} ${t.min}` : ''}
-              </p>
-            </div>
-          </div>
-
-          {/* Host Real-Time Screen Share Request Notifications */}
+          {/* ======== STAGE ALERTS / REAL-TIME REQUESTS / AUDIO UNBLOCK ======== */}
           {isHost && ctx.screenRequests.length > 0 ? (
             <div className="relative z-20 mx-3 mt-2 space-y-1.5">
               {ctx.screenRequests.map((req) => (
@@ -1576,7 +1482,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* Non-host Screen Share Request Pending / Approved / Toast Banner */}
           {!isHost && ctx.screenRequestState === 'pending' ? (
             <div className="relative z-20 mx-3 mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/45 bg-amber-950/75 px-3.5 py-2 text-xs font-bold text-amber-200">
               <span className="flex items-center gap-2 truncate">
@@ -1635,7 +1540,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* Autoplay unblock CTA if mobile browser blocked audio */}
           {ctx.audioBlocked ? (
             <button
               type="button"
@@ -1647,45 +1551,246 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </button>
           ) : null}
 
-          {/* Host/Speakers Stage + Listeners Grid + Golden Request Mic */}
-          {renderStage()}
+          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL (Matches Reference Stage) ======== */}
+          <div className="relative z-10 px-2 pt-2.5 pb-2 sm:px-5 sm:pt-3.5">
+            <div className="relative rounded-[22px] border border-[#3EF2DF]/45 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2.5 shadow-[0_0_36px_rgba(62,242,223,0.16),inset_0_1px_0_rgba(127,249,235,0.28)] sm:p-3">
+              {/* Outer 3-Zone Display Composition: Left Speaker Rail + Main Content + Right Präsentation & Quick Action Rail */}
+              <div className="flex flex-col gap-2.5 md:flex-row md:items-stretch">
+                {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
+                {hasShare && effectiveLayoutMode === 'presentation' ? (
+                  <AuditoriumLeftSpeakerRail
+                    lang={lang}
+                    speakers={speakers}
+                    myUserId={ctx.myUserId}
+                    myMicOn={ctx.micState === 'on'}
+                    speakingPulse={speakingPulse}
+                    micMutedPeers={ctx.micMutedPeers}
+                    localCameraStream={ctx.localCameraStream}
+                    remoteCameraStreams={ctx.remoteCameraStreams}
+                    cameraEnabledPeers={ctx.cameraEnabledPeers}
+                    onSelectPeer={(p) => setSelectedPeer(p)}
+                  />
+                ) : null}
 
-          {/* Inline Chat Preview + Quick Input (mobile matching IMG_95e88d9d) */}
-          <div className="relative z-10 px-4 pt-1 pb-2 lg:hidden">
+                {/* 2. CENTER DISPLAY CONTENT (Whiteboard/ScreenShare OR Speaker Spotlight/Video Grid) */}
+                <div className="min-w-0 flex-1 flex flex-col justify-between">
+                  {/* Keep ScreenShareStage mounted whenever ctx.activeScreenShare exists so switching layoutMode NEVER resets whiteboard state */}
+                  {ctx.activeScreenShare ? (
+                    <div className={effectiveLayoutMode === 'presentation' ? 'w-full' : 'hidden'}>
+                      <ScreenShareStage
+                        lang={lang}
+                        activeShare={ctx.activeScreenShare}
+                        isMine={isMyScreenShare}
+                        isHost={isHost}
+                        locked={ctx.screenShareLocked}
+                        hasPresentationAudio={ctx.hasPresentationAudio}
+                        remoteStream={ctx.remoteScreenStream}
+                        localStream={ctx.localScreenStream}
+                        frame={ctx.screenFrame}
+                        presenter={presenter}
+                        onStopMine={() => presenter.stopPresenting()}
+                        onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}
+                        onHostToggleLock={() => ctx.hostForceStopScreenShare(undefined, !ctx.screenShareLocked)}
+                        onOpenBoardEditor={() => {
+                          setShareBoardEditMode(true);
+                          setSharePickerOpen(true);
+                        }}
+                      />
+                    </div>
+                  ) : null}
+
+                  {/* Speaker-Focused Stage when NOT in Presentation mode (cameras active, grid toggle, or audio spotlight) */}
+                  {!hasShare || effectiveLayoutMode !== 'presentation' ? (
+                    anyVideoActive || effectiveLayoutMode === 'grid' || (hasShare && effectiveLayoutMode === 'speaker') ? (
+                      <div className="flex-1 flex flex-col justify-center py-1">
+                        <ParticipantVideoGrid
+                          lang={lang}
+                          peers={speakers}
+                          myUserId={ctx.myUserId}
+                          localCameraStream={ctx.localCameraStream}
+                          remoteCameraStreams={ctx.remoteCameraStreams}
+                          cameraEnabledPeers={ctx.cameraEnabledPeers}
+                          lockedCameraUserIds={ctx.lockedCameraUserIds}
+                          cameraAllLocked={ctx.cameraAllLocked}
+                          micMutedPeers={ctx.micMutedPeers}
+                          myMicOn={ctx.micState === 'on'}
+                          mySpeaking={speakingPulse}
+                          layoutMode={effectiveLayoutMode}
+                          hasActiveScreenShare={false}
+                          canFlipCamera={canFlipCamera}
+                          onFlipCamera={() => void ctx.switchCameraFacing()}
+                          onSelectPeer={(p) => setSelectedPeer(p)}
+                        />
+                      </div>
+                    ) : (
+                      /* Audio-Only Luminous Auditorium Stage Spotlight */
+                      <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/8 bg-[radial-gradient(ellipse_at_top,rgba(243,207,104,0.14),rgba(4,28,31,0.92)_62%)] px-3 py-5">
+                        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+                          <div className="absolute left-[14%] -top-4 h-44 w-16 -rotate-[16deg] bg-gradient-to-b from-[#9AE6FF]/16 via-[#3EF2DF]/5 to-transparent blur-[2px]" />
+                          <div className="absolute right-[14%] -top-4 h-44 w-16 rotate-[16deg] bg-gradient-to-b from-[#9AE6FF]/16 via-[#3EF2DF]/5 to-transparent blur-[2px]" />
+                          <div className="absolute left-1/2 -top-2 h-48 w-44 -translate-x-1/2 bg-gradient-to-b from-[#F3CF68]/18 via-[#E5B94F]/6 to-transparent blur-md" />
+                        </div>
+
+                        <div className="relative flex flex-wrap items-end justify-center gap-4 pt-3 pb-4">
+                          {stageRowSpeakers.map(renderSpeakerAvatarCard)}
+                          {speakers.length === 0 ? (
+                            <p className="py-8 text-xs font-semibold text-white/55">{t.stage} — …</p>
+                          ) : null}
+                        </div>
+
+                        {extraStageSpeakers.length > 0 ? (
+                          <div className="relative mb-3 flex flex-wrap items-center justify-center gap-3">
+                            {extraStageSpeakers.map(renderSpeakerAvatarCard)}
+                          </div>
+                        ) : null}
+
+                        {/* Listener Stage CTA vs Stage Quick Controls */}
+                        {!isStage ? (
+                          <div className="relative mt-1 text-center">
+                            {room.allowRequests === false ? (
+                              <p className="py-2 text-xs font-semibold text-white/60">{t.reqDisabled}</p>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setReqSheet(true)}
+                                className="group inline-flex flex-col items-center"
+                              >
+                                <span className="relative grid h-[74px] w-[74px] place-items-center rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.42),rgba(229,185,79,0.08)_72%)] ring-2 ring-[#FCE188]/85 shadow-[0_0_32px_rgba(243,207,104,0.42)] transition-transform duration-200 group-hover:scale-105">
+                                  <GoldStudioMicSvg className="relative h-13 w-13 drop-shadow-[0_0_12px_rgba(243,207,104,0.65)]" />
+                                </span>
+                                <span className="mt-2 text-xs font-extrabold text-white">{t.tapToSpeak}</span>
+                                <span className="text-[11px] font-bold text-[#F3CF68]">{t.joinStage}</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="relative mt-2 flex flex-wrap items-center justify-center gap-2">
+                            {(isHost || ctx.screenShareApproved) && (
+                              <button
+                                type="button"
+                                onClick={handleOpenWhiteboardQuick}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[#3EF2DF]/40 bg-[#063A38] px-3.5 py-1.5 text-xs font-extrabold text-[#3EF2DF] shadow transition hover:bg-[#094D4A]"
+                              >
+                                <PenTool className="h-3.5 w-3.5" />
+                                <span>{t.startWhiteboard}</span>
+                              </button>
+                            )}
+                            {ctx.myRole === 'speaker' ? (
+                              <button
+                                type="button"
+                                disabled={stepDownBusy}
+                                onClick={() => {
+                                  setStepDownBusy(true);
+                                  void ctx.stepDownToListener().finally(() => setStepDownBusy(false));
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/12 px-3.5 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/22 disabled:opacity-50"
+                              >
+                                {stepDownBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
+                                <span>{t.stepDown}</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  ) : null}
+
+                  {/* Mic / Camera Error Banners with Retry paths */}
+                  {isStage && ctx.micState === 'error' && ctx.micError ? (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/50 bg-amber-950/85 px-3.5 py-2 text-xs font-semibold text-amber-200">
+                      <span className="min-w-0">{ctx.micError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void ctx.toggleMic()}
+                        className="shrink-0 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
+                      >
+                        {t.retryMic}
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {isStage && ctx.cameraState === 'error' && ctx.cameraError ? (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/50 bg-amber-950/85 px-3.5 py-2 text-xs font-semibold text-amber-200">
+                      <span className="min-w-0">{ctx.cameraError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void ctx.toggleCamera()}
+                        className="shrink-0 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18]"
+                      >
+                        {t.retryCam}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* 3. RIGHT PRESENTATION THUMBNAIL STRIP & FROSTED STAGE ACTION RAIL */}
+                <AuditoriumRightRail
+                  lang={lang}
+                  presenter={presenter}
+                  isStage={isStage}
+                  canMod={canMod}
+                  isMyShare={isMyScreenShare}
+                  hasActiveShare={hasShare}
+                  screenShareLocked={ctx.screenShareLocked}
+                  isHost={isHost}
+                  cameraState={ctx.cameraState}
+                  cameraLocked={ctx.cameraLocked}
+                  isRecording={recordingIsActive}
+                  onOpenWhiteboard={handleOpenWhiteboardQuick}
+                  onToggleScreenShare={handleShareButtonClick}
+                  onToggleCamera={() => void ctx.toggleCamera()}
+                  onOpenRecording={() => (canMod ? setRecordingModalOpen(true) : setRecordingsLibOpen(true))}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* ======== FOREGROUND AUDIENCE SEATING ARENA (Matches 1000456481.png Theater Rows) ======== */}
+          <div className="relative z-10">
+            <AuditoriumSeatingArena
+              lang={lang}
+              roomId={room.id}
+              roomCapacity={room.capacity || 12}
+              totalParticipants={ctx.participants.length}
+              listeners={listeners}
+              speakingQueue={ctx.queue}
+              myUserId={ctx.myUserId}
+              myRole={ctx.myRole}
+              myPersonaId={myPersonaId}
+              onSelectParticipant={(p) => setSelectedPeer(p)}
+              onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
+            />
+          </div>
+
+          {/* Mobile Inline Chat Preview + Quick Input (Preserved cleanly on < lg screens) */}
+          <div className="relative z-10 border-t border-white/8 bg-[#021316] px-3 pt-2 pb-1.5 lg:hidden">
             {ctx.chat.length > 0 ? (
               (() => {
                 const lastMsg = ctx.chat[ctx.chat.length - 1];
-                const formattedAt = new Date(lastMsg.at).toLocaleTimeString(
-                  lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-US',
-                  { hour: 'numeric', minute: '2-digit' }
-                );
                 return (
                   <button
                     type="button"
                     onClick={() => setMobileChatOpen(true)}
-                    className="mb-2.5 flex w-full items-center gap-2.5 px-1 py-1 text-start"
+                    className="mb-1.5 flex w-full items-center gap-2 px-1 py-0.5 text-start"
                   >
-                    <span className="h-9 w-9 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#064E42]">
+                    <span className="h-7 w-7 shrink-0 overflow-hidden rounded-full border border-white/20 bg-[#064E42]">
                       <RoomAvatar
                         src={lastMsg.username ? usernameAvatarUrl(lastMsg.username) : ''}
                         name={lastMsg.name}
-                        fallbackClass="text-[11px] font-bold text-[#F3CF68]"
+                        fallbackClass="text-[10px] font-bold text-[#F3CF68]"
                       />
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-2 text-xs">
-                        <strong className="truncate font-extrabold text-white">{lastMsg.name}</strong>
-                        <span className="shrink-0 text-[11px] font-medium text-white/45">{formattedAt}</span>
-                      </span>
-                      <span className="block truncate text-xs text-white/90">{lastMsg.text}</span>
+                    <span className="min-w-0 flex-1 truncate text-xs text-white/90">
+                      <strong className="me-1.5 font-extrabold text-[#F3CF68]">{lastMsg.name}:</strong>
+                      {lastMsg.text}
                     </span>
                   </button>
                 );
               })()
             ) : null}
 
-            <div className="flex items-center gap-2.5 rounded-full border border-white/15 bg-[#061A26]/90 px-3.5 py-1.5">
-              <MessageSquare className="h-4 w-4 shrink-0 text-white/60" />
+            <div className="flex items-center gap-2 rounded-full border border-white/15 bg-[#061A26]/90 px-3 py-1">
+              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-white/60" />
               <input
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
@@ -1699,170 +1804,255 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <button
                 type="button"
                 onClick={handleSendChat}
-                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/15 bg-[#0A2532] text-white hover:bg-[#3EF2DF] hover:text-[#041B18]"
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-white/15 bg-[#0A2532] text-white hover:bg-[#3EF2DF] hover:text-[#041B18]"
                 aria-label={t.send}
               >
-                <Send className="h-3.5 w-3.5 rtl:-scale-x-100" />
+                <Send className="h-3 w-3 rtl:-scale-x-100" />
               </button>
             </div>
           </div>
 
-          {/* Bottom Control Dock (IMG_2cb39fb6 mobile + IMG_ccf51fbd desktop — Camera right beside Mic + organized More menu) */}
-          <div className="relative z-10 mx-3 mb-3 mt-1 flex items-center justify-around gap-1.5 rounded-3xl border border-white/10 bg-[#071C2B]/90 px-2.5 py-2.5 backdrop-blur-md">
-            {/* CRITICAL SECURITY: Listeners NEVER see active mic/camera publish controls */}
-            {isStage ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void ctx.toggleMic()}
-                  className="flex flex-col items-center gap-1"
-                  title={ctx.micState === 'on' ? t.micOn : t.micOff}
-                  aria-pressed={ctx.micState === 'on'}
-                >
-                  <span
-                    className={`grid h-11 w-11 place-items-center rounded-full transition ${
-                      ctx.micState === 'on'
-                        ? 'bg-[#064E42] text-[#3EF2DF] ring-2 ring-[#3EF2DF]/50'
-                        : 'bg-white/10 text-white'
-                    }`}
-                  >
-                    {ctx.micState === 'on' ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
-                  </span>
-                  <span className="text-[10px] font-bold text-white/80">
-                    {ctx.micState === 'on' ? t.micOn : t.micOff}
-                  </span>
-                </button>
+          {/* ======== BOTTOM AUDITORIUM CONTROL DOCK (Matches 1000456481.png Bottom Bar) ======== */}
+          <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-t border-[#3EF2DF]/22 bg-[#021216]/95 px-3 py-2.5 backdrop-blur-md sm:px-5">
+            {/* Left: Room Link Quick Button + Helper Callout */}
+            <div className="relative flex items-center">
+              {linkTooltipVisible && (
+                <div className="hidden sm:block absolute bottom-full start-0 mb-2 whitespace-nowrap rounded-lg border border-white/15 bg-[#041F23]/95 px-2.5 py-1 text-[10px] font-semibold text-white/90 shadow-lg">
+                  {t.roomLinkHint}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void openInvite('link')}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#3EF2DF]/50 bg-[#05292C] px-3 py-2 text-xs font-extrabold text-white shadow transition hover:border-[#3EF2DF] hover:bg-[#083B3E]"
+                title={t.roomLinkHint}
+              >
+                <Link2 className="h-4 w-4 text-[#3EF2DF]" />
+                <span className="hidden sm:inline">{t.roomLinkBtn}</span>
+              </button>
+            </div>
 
-                {/* Camera Toggle right beside Microphone (§1 & §8) */}
-                <button
-                  type="button"
-                  disabled={ctx.cameraState === 'requesting' || (ctx.cameraLocked && !isHost)}
-                  onClick={() => void ctx.toggleCamera()}
-                  className="flex flex-col items-center gap-1 disabled:opacity-60"
-                  title={
-                    ctx.cameraLocked && !isHost
-                      ? t.camLocked
-                      : ctx.cameraState === 'on'
-                        ? t.camOn
-                        : t.camOff
-                  }
-                  aria-pressed={ctx.cameraState === 'on'}
-                >
-                  <span
-                    className={`relative grid h-11 w-11 place-items-center rounded-full transition ${
-                      ctx.cameraLocked && !isHost
-                        ? 'bg-amber-500/15 text-amber-300 border border-amber-400/40'
-                        : ctx.cameraState === 'on'
-                          ? 'bg-[#064E42] text-[#3EF2DF] ring-2 ring-[#3EF2DF]/50'
-                          : ctx.cameraState === 'error'
-                            ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/50'
-                            : 'bg-white/10 text-white hover:bg-white/15'
-                    }`}
+            {/* Center: Frosted Dock Capsule */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/12 bg-[#052024]/90 px-2.5 py-1.5 shadow-inner sm:gap-2.5 sm:px-4">
+              {/* STRICT SECURITY: Listeners NEVER see active mic/camera publish controls */}
+              {isStage ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void ctx.toggleMic()}
+                    className="flex items-center gap-1.5 rounded-xl px-2 py-1 transition hover:bg-white/8"
+                    title={ctx.micState === 'on' ? t.micOn : t.micOff}
+                    aria-pressed={ctx.micState === 'on'}
                   >
-                    {ctx.cameraState === 'requesting' ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    ) : ctx.cameraLocked && !isHost ? (
-                      <Lock className="h-5 w-5" />
-                    ) : ctx.cameraState === 'on' ? (
-                      <Video className="h-5 w-5" />
-                    ) : (
-                      <VideoOff className="h-5 w-5" />
-                    )}
-                  </span>
-                  <span className="text-[10px] font-bold text-white/80">
-                    {ctx.cameraLocked && !isHost
-                      ? t.camLocked
-                      : ctx.cameraState === 'requesting'
-                        ? t.camOpening
+                    <span
+                      className={`grid h-8 w-8 place-items-center rounded-full transition ${
+                        ctx.micState === 'on'
+                          ? 'bg-[#075145] text-[#34D399] ring-2 ring-[#34D399]/50 shadow-[0_0_12px_rgba(52,211,153,0.4)]'
+                          : 'bg-white/10 text-white'
+                      }`}
+                    >
+                      {ctx.micState === 'on' ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
+                    </span>
+                    <span className="hidden md:inline text-[11px] font-bold text-white/90">
+                      {ctx.micState === 'on' ? t.micOn : t.micOff}
+                    </span>
+                  </button>
+
+                  {/* Camera Toggle right beside Microphone */}
+                  <button
+                    type="button"
+                    disabled={ctx.cameraState === 'requesting' || (ctx.cameraLocked && !isHost)}
+                    onClick={() => void ctx.toggleCamera()}
+                    className="flex items-center gap-1.5 rounded-xl px-2 py-1 transition hover:bg-white/8 disabled:opacity-60"
+                    title={
+                      ctx.cameraLocked && !isHost
+                        ? t.camLocked
                         : ctx.cameraState === 'on'
                           ? t.camOn
-                          : t.camOff}
-                  </span>
+                          : t.camOff
+                    }
+                    aria-pressed={ctx.cameraState === 'on'}
+                  >
+                    <span
+                      className={`grid h-8 w-8 place-items-center rounded-full transition ${
+                        ctx.cameraLocked && !isHost
+                          ? 'border border-amber-400/40 bg-amber-500/15 text-amber-300'
+                          : ctx.cameraState === 'on'
+                            ? 'bg-[#075145] text-[#3EF2DF] ring-2 ring-[#3EF2DF]/50'
+                            : ctx.cameraState === 'error'
+                              ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/50'
+                              : 'bg-white/10 text-white'
+                      }`}
+                    >
+                      {ctx.cameraState === 'requesting' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : ctx.cameraLocked && !isHost ? (
+                        <Lock className="h-4 w-4" />
+                      ) : ctx.cameraState === 'on' ? (
+                        <Video className="h-4 w-4" />
+                      ) : (
+                        <VideoOff className="h-4 w-4" />
+                      )}
+                    </span>
+                    <span className="hidden md:inline text-[11px] font-bold text-white/90">
+                      {ctx.cameraLocked && !isHost
+                        ? t.camLocked
+                        : ctx.cameraState === 'requesting'
+                          ? t.camOpening
+                          : ctx.cameraState === 'on'
+                            ? t.camOn
+                            : t.camOff}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={room.allowRequests === false}
+                  onClick={() => (ctx.requestState === 'pending' ? void ctx.cancelRequest() : setReqSheet(true))}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5B94F]/60 bg-[#E5B94F]/15 px-3 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/25 disabled:opacity-45"
+                >
+                  <Hand className="h-4 w-4" />
+                  <span>{ctx.requestState === 'pending' ? t.reqCancel : t.tapToSpeak}</span>
                 </button>
-              </>
-            ) : null}
+              )}
 
-            <button
-              type="button"
-              onClick={() => setMobileChatOpen((v) => !v)}
-              className="relative flex flex-col items-center gap-1 lg:hidden"
-            >
-              <span
-                className={`grid h-11 w-11 place-items-center rounded-full ${
-                  mobileChatOpen ? 'bg-[#064E42] text-[#3EF2DF]' : 'bg-white/10 text-white/85'
-                }`}
+              <span className="hidden sm:inline-block h-6 w-px bg-white/15" aria-hidden="true" />
+
+              {/* Invite */}
+              <button
+                type="button"
+                onClick={() => void openInvite('friends')}
+                className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-white/85 hover:bg-white/8 hover:text-white"
+                title={t.invite}
               >
-                <MessageSquare className="h-5 w-5" />
-              </span>
-              {ctx.unreadChatCount > 0 ? (
-                <span className="absolute end-0 top-0 grid h-4 min-w-4 place-items-center rounded-full bg-[#E5B94F] px-1 text-[9px] font-extrabold text-[#041B18]">
-                  {ctx.unreadChatCount > 9 ? '9+' : ctx.unreadChatCount}
-                </span>
-              ) : null}
-              <span className="text-[10px] font-bold text-white/80">{t.chat}</span>
-            </button>
+                <Users className="h-4 w-4" />
+                <span className="text-[9.5px] font-bold">{t.invite}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => void openInvite()}
-              className="flex flex-col items-center gap-1"
-            >
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/15">
-                <Users className="h-5 w-5" />
-              </span>
-              <span className="text-[10px] font-bold text-white/80">{t.invite}</span>
-            </button>
+              {/* Chat (Mobile sheet OR Desktop collapsible drawer) */}
+              <button
+                type="button"
+                onClick={() => setMobileChatOpen((v) => !v)}
+                className="relative flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-white/85 hover:bg-white/8 hover:text-white lg:hidden"
+                title={t.chat}
+              >
+                <MessageSquare className="h-4 w-4" />
+                {ctx.unreadChatCount > 0 ? (
+                  <span className="absolute end-0.5 top-0 grid h-4 min-w-4 place-items-center rounded-full bg-[#E5B94F] px-1 text-[9px] font-extrabold text-[#041B18]">
+                    {ctx.unreadChatCount > 9 ? '9+' : ctx.unreadChatCount}
+                  </span>
+                ) : null}
+                <span className="text-[9.5px] font-bold">{t.chat}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleDesktopPanel('chat')}
+                className={`hidden lg:flex relative flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition ${
+                  desktopSidebarOpen && desktopTab === 'chat'
+                    ? 'bg-[#074441] text-[#3EF2DF]'
+                    : 'text-white/85 hover:bg-white/8 hover:text-white'
+                }`}
+                title={t.chat}
+              >
+                <MessageSquare className="h-4 w-4" />
+                {ctx.unreadChatCount > 0 ? (
+                  <span className="absolute end-0.5 top-0 grid h-4 min-w-4 place-items-center rounded-full bg-[#E5B94F] px-1 text-[9px] font-extrabold text-[#041B18]">
+                    {ctx.unreadChatCount > 9 ? '9+' : ctx.unreadChatCount}
+                  </span>
+                ) : null}
+                <span className="text-[9.5px] font-bold">{t.chat}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setVocabModalOpen(true)}
-              className="flex flex-col items-center gap-1 lg:hidden"
-            >
-              <span className="relative grid h-11 w-11 place-items-center rounded-full bg-white/10 text-[#F3CF68]">
-                <BookOpen className="h-5 w-5" />
+              {/* Vocabulary (Mobile modal OR Desktop collapsible drawer) */}
+              <button
+                type="button"
+                onClick={() => setVocabModalOpen(true)}
+                className="relative flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[#F3CF68] hover:bg-white/8 lg:hidden"
+                title={t.vocab}
+              >
+                <BookOpen className="h-4 w-4" />
                 {ctx.vocab.length > 0 ? (
-                  <span className="absolute -end-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#3EF2DF] px-1 text-[9px] font-extrabold text-[#041B18]">
+                  <span className="absolute end-0.5 top-0 grid h-4 min-w-4 place-items-center rounded-full bg-[#3EF2DF] px-1 text-[9px] font-extrabold text-[#041B18]">
                     {ctx.vocab.length}
                   </span>
                 ) : null}
-              </span>
-              <span className="text-[10px] font-bold text-white/80">{t.vocab}</span>
-            </button>
-
-            {/* Organized More menu (Recording, Recordings Library, Camera Flip/Selector) */}
-            <button
-              type="button"
-              onClick={() => setMoreSheetOpen(true)}
-              className="flex flex-col items-center gap-1"
-              title={t.more}
-            >
-              <span className="relative grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/15">
-                <MoreHorizontal className="h-5 w-5" />
-                {ctx.recordingState?.status === 'recording' ? (
-                  <span className="absolute end-1 top-1 h-2.5 w-2.5 rounded-full bg-red-500 border border-[#071C2B]" />
+                <span className="text-[9.5px] font-bold">{t.vocab}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleDesktopPanel('vocab')}
+                className={`hidden lg:flex relative flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition ${
+                  desktopSidebarOpen && desktopTab === 'vocab'
+                    ? 'bg-[#074441] text-[#F3CF68]'
+                    : 'text-[#F3CF68]/90 hover:bg-white/8 hover:text-[#F3CF68]'
+                }`}
+                title={t.vocab}
+              >
+                <BookOpen className="h-4 w-4" />
+                {ctx.vocab.length > 0 ? (
+                  <span className="absolute end-0.5 top-0 grid h-4 min-w-4 place-items-center rounded-full bg-[#3EF2DF] px-1 text-[9px] font-extrabold text-[#041B18]">
+                    {ctx.vocab.length}
+                  </span>
                 ) : null}
-              </span>
-              <span className="text-[10px] font-bold text-white/80">{t.more}</span>
-            </button>
+                <span className="text-[9.5px] font-bold">{t.vocab}</span>
+              </button>
 
+              {/* Share Screen (Gold-framed primary presentation button matching reference) */}
+              <button
+                type="button"
+                onClick={handleShareButtonClick}
+                disabled={!isHost && ctx.screenShareLocked && !isMyScreenShare}
+                className={`flex flex-col items-center gap-0.5 rounded-xl border px-2.5 py-1 transition disabled:opacity-45 ${
+                  isMyScreenShare
+                    ? 'border-red-400 bg-red-600/85 text-white shadow'
+                    : ctx.screenRequestState === 'pending'
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-[#E5B94F]/85 bg-[#092C2B] text-[#F3CF68] shadow-[0_0_16px_rgba(229,185,79,0.22)] hover:bg-[#0D3B39]'
+                }`}
+                title={isMyScreenShare ? t.forceStopShare : t.shareBtn}
+              >
+                {ctx.screenShareLocked && !isHost && !isMyScreenShare ? (
+                  <Lock className="h-4 w-4" />
+                ) : (
+                  <MonitorUp className="h-4 w-4" />
+                )}
+                <span className="text-[9.5px] font-extrabold">
+                  {isMyScreenShare ? t.forceStopShare : t.shareBtn}
+                </span>
+              </button>
+
+              {/* More Menu */}
+              <button
+                type="button"
+                onClick={() => setMoreSheetOpen(true)}
+                className="relative flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-white/85 hover:bg-white/8 hover:text-white"
+                title={t.more}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+                {ctx.recordingState?.status === 'recording' ? (
+                  <span className="absolute end-1 top-1 h-2 w-2 rounded-full bg-red-500" />
+                ) : null}
+                <span className="text-[9.5px] font-bold">{t.more}</span>
+              </button>
+            </div>
+
+            {/* Right: Crimson Leave Room pill matching reference */}
             <button
               type="button"
               onClick={handleLeavePress}
-              className="flex flex-col items-center gap-1"
+              className="inline-flex items-center gap-2 rounded-xl border border-red-400/50 bg-gradient-to-b from-red-600 to-red-800 px-3.5 py-2 text-xs font-extrabold text-white shadow-lg transition hover:brightness-110"
               title={t.leave}
             >
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-red-600 text-white shadow-md hover:bg-red-700">
-                <PhoneOff className="h-5 w-5" />
-              </span>
-              <span className="text-[10px] font-bold text-red-400">{t.leave}</span>
+              <PhoneOff className="h-4 w-4" />
+              <span className="hidden sm:inline">{t.leave}</span>
             </button>
           </div>
 
-          {/* ======== STATE 2 PENDING OVERLAY (IMG_9695a272) ======== */}
+          {/* ======== OVERLAYS: PENDING / INVITES / WELCOME / TOASTS / CLOSED ======== */}
           {!isStage && ctx.requestState === 'pending' ? (
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#04181D]/78 px-5 backdrop-blur-md">
               <div className="relative mt-14 w-full max-w-[310px] rounded-[28px] border border-white/15 bg-gradient-to-b from-[#07262F]/95 via-[#061D26]/95 to-[#05161F]/95 px-6 pb-6 pt-16 text-center shadow-[0_26px_70px_rgba(0,0,0,0.65)]">
-                {/* Floating Golden Studio Mic on Illuminated Pedestal straddling card top */}
                 <div className="pointer-events-none absolute -top-[78px] left-1/2 flex -translate-x-1/2 flex-col items-center">
                   <span className="absolute top-2 h-28 w-28 rounded-full bg-[radial-gradient(circle,rgba(243,207,104,0.38),transparent_68%)]" />
                   <GoldStudioMicSvg className="relative z-10 h-28 w-28 drop-shadow-[0_0_18px_rgba(243,207,104,0.65)]" />
@@ -1886,7 +2076,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* ======== INCOMING HOST STAGE INVITATION PROMPT (Accept / Decline) ======== */}
           {!isStage && ctx.incomingStageInvite ? (
             <div className="absolute inset-0 z-[35] flex items-center justify-center bg-[#04181D]/82 px-5 backdrop-blur-md">
               <div className="relative mt-12 w-full max-w-[320px] rounded-[28px] border border-[#E5B94F]/55 bg-gradient-to-b from-[#07292E]/95 to-[#061822]/95 px-6 pb-6 pt-14 text-center shadow-[0_24px_65px_rgba(0,0,0,0.7)]">
@@ -1927,7 +2116,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* ======== INCOMING HOST CAMERA INVITATION PROMPT (Accept / Decline — Respects User Gesture) ======== */}
           {ctx.incomingCameraInvite ? (
             <div className="absolute inset-0 z-[36] flex items-center justify-center bg-[#04181D]/82 px-5 backdrop-blur-md">
               <div className="w-full max-w-[320px] rounded-[28px] border border-[#3EF2DF]/55 bg-[#07292E]/95 px-6 py-6 text-center shadow-[0_24px_65px_rgba(0,0,0,0.7)]">
@@ -1967,7 +2155,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* State 4 Stage Welcome Transition */}
           {ctx.stageWelcome ? (
             <div className="absolute inset-0 z-30 grid place-items-center bg-[#041B18]/85 backdrop-blur-sm">
               <div className="flex flex-col items-center gap-3 px-8 text-center">
@@ -1979,7 +2166,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           ) : null}
 
-          {/* Polite Decline / Stage Invite / Camera Moderation / Peer / Mute Toasts */}
           {ctx.cameraInviteSentToast ? (
             <div className="absolute inset-x-4 top-16 z-30 rounded-2xl border border-[#3EF2DF]/45 bg-[#062924]/95 px-4 py-2.5 text-center text-xs font-semibold text-[#3EF2DF] shadow-lg">
               {ctx.cameraInviteSentToast}
@@ -2049,104 +2235,113 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           ) : null}
         </div>
 
-        {/* ======== DESKTOP PERSISTENT SIDEBAR (IMG_ccf51fbd.jpg) ======== */}
-        <aside className="hidden lg:flex lg:flex-col rounded-[28px] bg-[#071C2B] text-white border border-[#3EF2DF]/15 shadow-2xl overflow-hidden h-[620px]">
-          {/* Sidebar tabs */}
-          <div className="flex items-center gap-1 border-b border-white/10 p-3">
-            <button
-              type="button"
-              onClick={() => setDesktopTab('chat')}
-              className={`flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
-                desktopTab === 'chat' ? 'bg-[#064E42] text-[#3EF2DF]' : 'text-white/65 hover:text-white'
-              }`}
-            >
-              {t.chat}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDesktopTab('vocab')}
-              className={`flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
-                desktopTab === 'vocab' ? 'bg-[#064E42] text-[#F3CF68]' : 'text-white/65 hover:text-white'
-              }`}
-            >
-              {t.vocab} ({ctx.vocab.length})
-            </button>
-            {canMod ? (
+        {/* ======== DESKTOP COLLAPSIBLE SIDEBAR (Chat | Vocab | Queue) ======== */}
+        {desktopSidebarOpen ? (
+          <aside className="hidden lg:flex lg:flex-col rounded-[28px] bg-[#04191D] text-white border border-[#3EF2DF]/25 shadow-2xl overflow-hidden max-h-[760px]">
+            <div className="flex items-center gap-1 border-b border-white/10 p-3">
               <button
                 type="button"
-                onClick={() => setDesktopTab('queue')}
-                className={`relative flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
-                  desktopTab === 'queue' ? 'bg-[#E5B94F] text-[#041B18]' : 'text-white/65 hover:text-white'
+                onClick={() => setDesktopTab('chat')}
+                className={`flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
+                  desktopTab === 'chat' ? 'bg-[#064E42] text-[#3EF2DF]' : 'text-white/65 hover:text-white'
                 }`}
               >
-                {t.queueTitle}
-                {ctx.queue.length > 0 ? ` (${ctx.queue.length})` : ''}
+                {t.chat}
               </button>
-            ) : null}
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-3.5">
-            {desktopTab === 'chat' ? (
-              <div className="space-y-3">
-                {ctx.chat.map((m, i) => (
-                  <div key={`${m.at}-${i}`} className="flex items-start gap-2.5">
-                    <span className="h-8 w-8 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
-                      <RoomAvatar
-                        src={m.username ? usernameAvatarUrl(m.username) : ''}
-                        name={m.name}
-                        fallbackClass="text-[11px] font-bold text-[#F3CF68]"
-                      />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[11px] font-bold text-[#F3CF68]">
-                        {m.name}
-                        <span className="ms-1.5 text-[10px] font-normal text-white/45">
-                          {new Date(m.at).toLocaleTimeString(lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-GB', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
-                      </p>
-                      <p className="mt-0.5 break-words text-xs leading-relaxed text-white/90">{m.text}</p>
-                    </div>
-                  </div>
-                ))}
-                {ctx.chat.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-white/50">{t.emptyChat}</p>
-                ) : null}
-                <div ref={desktopChatEndRef} />
-              </div>
-            ) : desktopTab === 'vocab' ? (
-              renderVocabCards(false)
-            ) : (
-              renderQueuePanel()
-            )}
-          </div>
-
-          {desktopTab === 'chat' ? (
-            <div className="border-t border-white/10 p-3">
-              <div className="flex items-center gap-2 rounded-full bg-white/8 px-3 py-1.5 border border-white/10">
-                <input
-                  value={chatDraft}
-                  onChange={(e) => setChatDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSendChat();
-                  }}
-                  placeholder={t.chatPlaceholder}
-                  maxLength={500}
-                  className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-white/45 focus:outline-none"
-                />
+              <button
+                type="button"
+                onClick={() => setDesktopTab('vocab')}
+                className={`flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
+                  desktopTab === 'vocab' ? 'bg-[#064E42] text-[#F3CF68]' : 'text-white/65 hover:text-white'
+                }`}
+              >
+                {t.vocab} ({ctx.vocab.length})
+              </button>
+              {canMod ? (
                 <button
                   type="button"
-                  onClick={handleSendChat}
-                  className="rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3.5 py-1.5 text-xs font-extrabold text-[#041B18]"
+                  onClick={() => setDesktopTab('queue')}
+                  className={`relative flex-1 rounded-full py-1.5 text-xs font-extrabold transition ${
+                    desktopTab === 'queue' ? 'bg-[#E5B94F] text-[#041B18]' : 'text-white/65 hover:text-white'
+                  }`}
                 >
-                  {t.send}
+                  {t.queueTitle}
+                  {ctx.queue.length > 0 ? ` (${ctx.queue.length})` : ''}
                 </button>
-              </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setDesktopSidebarOpen(false)}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/8 text-white/70 hover:text-white"
+                aria-label={t.close}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-          ) : null}
-        </aside>
+
+            <div className="flex-1 overflow-y-auto p-3.5">
+              {desktopTab === 'chat' ? (
+                <div className="space-y-3">
+                  {ctx.chat.map((m, i) => (
+                    <div key={`${m.at}-${i}`} className="flex items-start gap-2.5">
+                      <span className="h-8 w-8 shrink-0 overflow-hidden rounded-full bg-[#064E42]">
+                        <RoomAvatar
+                          src={m.username ? usernameAvatarUrl(m.username) : ''}
+                          name={m.name}
+                          fallbackClass="text-[11px] font-bold text-[#F3CF68]"
+                        />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold text-[#F3CF68]">
+                          {m.name}
+                          <span className="ms-1.5 text-[10px] font-normal text-white/45">
+                            {new Date(m.at).toLocaleTimeString(lang === 'ar' ? 'ar' : lang === 'de' ? 'de-DE' : 'en-GB', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </p>
+                        <p className="mt-0.5 break-words text-xs leading-relaxed text-white/90">{m.text}</p>
+                      </div>
+                    </div>
+                  ))}
+                  {ctx.chat.length === 0 ? (
+                    <p className="py-10 text-center text-xs text-white/50">{t.emptyChat}</p>
+                  ) : null}
+                  <div ref={desktopChatEndRef} />
+                </div>
+              ) : desktopTab === 'vocab' ? (
+                renderVocabCards(false)
+              ) : (
+                renderQueuePanel()
+              )}
+            </div>
+
+            {desktopTab === 'chat' ? (
+              <div className="border-t border-white/10 p-3">
+                <div className="flex items-center gap-2 rounded-full bg-white/8 px-3 py-1.5 border border-white/10">
+                  <input
+                    value={chatDraft}
+                    onChange={(e) => setChatDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSendChat();
+                    }}
+                    placeholder={t.chatPlaceholder}
+                    maxLength={500}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-white placeholder:text-white/45 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendChat}
+                    className="rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-3.5 py-1.5 text-xs font-extrabold text-[#041B18]"
+                  >
+                    {t.send}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </aside>
+        ) : null}
       </div>
 
       {/* ======== MOBILE EXPANDABLE CHAT SHEET ======== */}
@@ -2213,7 +2408,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== ROOM VOCABULARY MODAL (IMG_e65c5fd2) ======== */}
+      {/* ======== ROOM VOCABULARY MODAL ======== */}
       {vocabModalOpen ? (
         <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 sm:items-center" onClick={() => setVocabModalOpen(false)}>
           <div
@@ -2347,7 +2542,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                       <Users className="h-4 w-4" /> {t.demote}
                     </button>
 
-                    {/* Host / Mod Camera Moderation Controls (§4) */}
                     <button
                       type="button"
                       onClick={() => {
@@ -2573,7 +2767,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== EXTENDED INVITE & SHAREABLE ROOM LINK MODAL (§7 — Same Invite Icon) ======== */}
+      {/* ======== EXTENDED INVITE & SHAREABLE ROOM LINK MODAL ======== */}
       <InviteShareModal
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
@@ -2585,9 +2779,20 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         friends={friends}
         friendsLoading={friendsLoading}
         canManageLinks={canMod}
+        initialTab={inviteTab}
       />
 
-      {/* ======== REQUEST TO SPEAK INTRO SHEET (State 2 entry) ======== */}
+      {/* ======== AUDIENCE PERSONA SELECTION MODAL ======== */}
+      <AuditoriumPersonaPickerModal
+        open={personaPickerOpen}
+        lang={lang}
+        userName={ctx.participants.find((p) => p.userId === ctx.myUserId)?.name || 'Gast'}
+        selectedPersonaId={myPersonaId}
+        onSelect={handleSelectPersona}
+        onClose={() => setPersonaPickerOpen(false)}
+      />
+
+      {/* ======== REQUEST TO SPEAK INTRO SHEET ======== */}
       {reqSheet && ctx.requestState === 'idle' ? (
         <div className="fixed inset-0 z-[92] grid place-items-end bg-black/55 sm:place-items-center" onClick={() => setReqSheet(false)}>
           <div
@@ -2673,7 +2878,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== HOST EXIT CHOICE MODAL (Keep Room Live vs End for Everyone) ======== */}
+      {/* ======== HOST EXIT CHOICE MODAL ======== */}
       {hostExitModalOpen && isHost ? (
         <div
           className="fixed inset-0 z-[94] flex items-end justify-center bg-black/65 sm:items-center"
@@ -2747,7 +2952,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== ORGANIZED ROOM MORE MENU (Recording, Camera Switch/Device, Library) ======== */}
+      {/* ======== ORGANIZED ROOM MORE MENU ======== */}
       {moreSheetOpen ? (
         <div
           className="fixed inset-0 z-[94] flex items-end justify-center bg-black/60 sm:items-center"
@@ -2763,6 +2968,18 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                setPersonaPickerOpen(true);
+              }}
+              className="flex w-full items-center gap-3 rounded-2xl border border-[#3EF2DF]/30 bg-[#063235] px-4 py-3 text-xs font-extrabold text-[#3EF2DF] hover:bg-[#084448]"
+            >
+              <Sparkles className="h-4 w-4 text-[#F3CF68]" />
+              <span>{t.choosePersona}</span>
+            </button>
 
             {isStage && canFlipCamera ? (
               <button
@@ -2826,7 +3043,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         </div>
       ) : null}
 
-      {/* ======== MANDATORY RECORDING CONSENT MODAL (§6 — Never Secretly Record) ======== */}
+      {/* ======== MANDATORY RECORDING CONSENT MODAL ======== */}
       <RecordingConsentModal
         lang={lang}
         open={ctx.recordingConsentNeeded}
@@ -2835,7 +3052,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         onDecision={ctx.respondRecordingConsent}
       />
 
-      {/* ======== HOST RECORDING CONTROLS MODAL (§6) ======== */}
+      {/* ======== HOST RECORDING CONTROLS MODAL ======== */}
       <HostRecordingModal
         lang={lang}
         open={recordingModalOpen && canMod}
@@ -2851,7 +3068,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         onStop={ctx.stopRecording}
       />
 
-      {/* ======== ROOM RECORDINGS LIBRARY & PLAYBACK MODAL (§6) ======== */}
+      {/* ======== ROOM RECORDINGS LIBRARY & PLAYBACK MODAL ======== */}
       <RecordingsLibraryModal
         lang={lang}
         open={recordingsLibOpen}

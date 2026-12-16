@@ -856,7 +856,7 @@ const DeutschFlowWorkspace: React.FC = () => {
             onNavigate={(sec) => navigateTo(sec)}
           />
         ) : activeSection === 'community' ? (
-          <div className="mx-auto max-w-5xl px-3 sm:px-6 pt-2 pb-24 sm:pb-12">
+          <div className="mx-auto max-w-[1420px] px-2 sm:px-5 pt-2 pb-28 sm:pb-24">
             <LiveCommunitySection
               lang={lang}
               onBack={() => navigateTo('home')}
