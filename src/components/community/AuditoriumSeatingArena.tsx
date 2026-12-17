@@ -1,14 +1,18 @@
 // DeutschFlow Virtual Auditorium — Foreground Audience Seating Arena.
-// Generates dynamic auditorium seats directly from room.capacity (no second
-// capacity setting), displays back-facing illustrated personas seated in
-// ergonomic dark-teal theater chairs with clear nameplates & passive status,
+// Generates dynamic auditorium seats directly from room.capacity (no hard-coded
+// limit), renders the true 3D Three.js audience hall (chairs, continuous desks,
+// multi-part 3D upper-body personas, ambient trees & stage apron) on WebGL
+// desktop displays with automatic 2.5D perspective fallback on mobile / non-WebGL,
 // and remembers seat assignments across listener <-> speaker transitions.
 
-import React, { useMemo, useRef } from 'react';
-import { Hand, MicOff, Sparkles, Users } from 'lucide-react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Hand, Mic, MicOff, Sparkles, Users } from 'lucide-react';
 import type { LivePeerInfo, SpeakingQueueItem } from '../../services/liveAudioClient';
 import type { UILanguage } from '../../types/media';
 import { AuditoriumPersonaFigure } from './AuditoriumPersonas';
+import { probeWebGLSupport } from './webglProbe';
+
+const LazyDeutschFlowAuditorium3D = React.lazy(() => import('./DeutschFlowAuditorium3D'));
 
 const T = {
   ar: {
@@ -20,6 +24,7 @@ const T = {
     waitingSpeak: 'يطلب التحدث',
     noListenersYet: 'المقاعد الأمامية جاهزة لانضمام المستمعين',
     roomFull: 'القاعة ممتلئة حسب سعة الغرفة',
+    rowGroup: (a: number, b: number) => `الصفوف ${a}–${b}`,
   },
   en: {
     audience: 'Audience Hall',
@@ -30,6 +35,7 @@ const T = {
     waitingSpeak: 'Requested to speak',
     noListenersYet: 'Front-row seats ready for listeners',
     roomFull: 'Room capacity reached',
+    rowGroup: (a: number, b: number) => `Seats ${a}–${b}`,
   },
   de: {
     audience: 'Publikumsbereich',
@@ -40,6 +46,7 @@ const T = {
     waitingSpeak: 'Sprachwunsch',
     noListenersYet: 'Erste Reihe bereit für Zuhörer',
     roomFull: 'Raumkapazität erreicht',
+    rowGroup: (a: number, b: number) => `Plätze ${a}–${b}`,
   },
 } as const;
 
@@ -108,6 +115,8 @@ export function assignAuditoriumSeats(
   return slots;
 }
 
+const SEATS_PER_3D_PAGE = 14;
+
 export const AuditoriumSeatingArena: React.FC<{
   lang: UILanguage;
   roomId: string;
@@ -118,6 +127,7 @@ export const AuditoriumSeatingArena: React.FC<{
   myUserId: string;
   myRole: 'host' | 'speaker' | 'listener';
   myPersonaId: string;
+  micMutedPeers?: Record<string, boolean>;
   onSelectParticipant: (peer: LivePeerInfo) => void;
   onOpenPersonaPicker: () => void;
 }> = ({
@@ -130,6 +140,7 @@ export const AuditoriumSeatingArena: React.FC<{
   myUserId,
   myRole,
   myPersonaId,
+  micMutedPeers = {},
   onSelectParticipant,
   onOpenPersonaPicker,
 }) => {
@@ -152,8 +163,36 @@ export const AuditoriumSeatingArena: React.FC<{
     [listeners, seatCount]
   );
 
-  // Slice into auditorium rows of 7 chairs matching the 7-chair foreground row of the reference image
-  const rows = useMemo(() => {
+  // Detect desktop width + WebGL availability cleanly (2.5D perspective fallback on small mobile or if WebGL fails)
+  const [isDesktopWidth, setIsDesktopWidth] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [webglActive, setWebglActive] = useState<boolean>(() => probeWebGLSupport().supported);
+  const [seatPage, setSeatPage] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setIsDesktopWidth(window.innerWidth >= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const totalSeatPages = Math.max(1, Math.ceil(seats.length / SEATS_PER_3D_PAGE));
+  useEffect(() => {
+    if (seatPage >= totalSeatPages) setSeatPage(0);
+  }, [seatPage, totalSeatPages]);
+
+  const visible3DSeats = useMemo(() => {
+    const start = seatPage * SEATS_PER_3D_PAGE;
+    return seats.slice(start, start + SEATS_PER_3D_PAGE).map((peer, idx) => ({
+      seatNumber: start + idx + 1,
+      peer,
+      waitingSpeak: peer ? queueIds.has(peer.userId) : false,
+    }));
+  }, [seats, seatPage, queueIds]);
+
+  // Slice into auditorium rows of 7 chairs for 2.5D fallback (matching reference 7-chair foreground row)
+  const rows25D = useMemo(() => {
     const out: Array<{ startIdx: number; items: (LivePeerInfo | null)[] }> = [];
     for (let i = 0; i < seats.length; i += 7) {
       out.push({ startIdx: i, items: seats.slice(i, i + 7) });
@@ -162,169 +201,221 @@ export const AuditoriumSeatingArena: React.FC<{
   }, [seats]);
 
   const isAtCapacity = totalParticipants >= capacity;
+  const use3D = isDesktopWidth && webglActive;
 
   return (
     <section
       aria-label={t.audience}
-      className="relative overflow-hidden rounded-b-[26px] border-t border-[#3EF2DF]/25 bg-gradient-to-b from-[#042325] via-[#03191B] to-[#021114] px-2.5 pt-2.5 pb-3 sm:px-5 sm:pb-4"
+      className="relative overflow-hidden rounded-b-[26px] border-t border-[#3EF2DF]/30 bg-gradient-to-b from-[#05272b] via-[#03191c] to-[#021014]"
     >
-      {/* Luminous cyan stage-apron floor highlight & subtle warm footlight */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-[radial-gradient(ellipse_at_50%_0%,rgba(62,242,223,0.16),transparent_72%)]"
-      />
-
-      {/* Subtle header bar showing authoritative room capacity + listener persona button */}
-      <div className="relative z-10 mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-2 text-[11px] font-bold text-[#9BD8D2]">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#3EF2DF]/25 bg-[#04282A]/85 px-2.5 py-0.5 text-[#3EF2DF]">
+      {/* Top raised stage apron & subtle header strip */}
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#3EF2DF]/15 bg-[#031d21]/92 px-3 py-2 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-[#9BD8D2]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#3EF2DF]/30 bg-[#04282A]/90 px-2.5 py-0.5 text-[#3EF2DF]">
             <Users className="h-3 w-3" />
             <span>{t.audience}</span>
           </span>
-          <span className="font-mono-num text-white/80">
+          <span dir="ltr" className="font-mono-num text-white/85">
             {t.seatsCount(listeners.length, capacity)}
           </span>
           {isAtCapacity && (
-            <span className="rounded-full border border-[#E5B94F]/40 bg-[#E5B94F]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#F3CF68]">
+            <span className="rounded-full border border-[#E5B94F]/45 bg-[#E5B94F]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#F3CF68]">
               {t.roomFull}
             </span>
           )}
         </div>
 
-        {myRole === 'listener' ? (
-          <button
-            type="button"
-            onClick={onOpenPersonaPicker}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/45 bg-[#063132]/90 px-3 py-1 text-[11px] font-extrabold text-[#F3CF68] shadow-sm transition hover:border-[#F3CF68] hover:bg-[#094345]"
-          >
-            <Sparkles className="h-3 w-3 text-[#3EF2DF]" />
-            <span>{t.choosePersona}</span>
-          </button>
-        ) : listeners.length === 0 ? (
-          <span className="text-[11px] font-medium text-white/50">{t.noListenersYet}</span>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {/* Pagination pills when room capacity spans > 2 rows in 3D */}
+          {use3D && totalSeatPages > 1 ? (
+            <div className="flex items-center gap-1 rounded-full border border-[#3EF2DF]/22 bg-[#021417]/85 px-1.5 py-0.5 text-[10px] font-bold text-white/85">
+              <button
+                type="button"
+                disabled={seatPage === 0}
+                onClick={() => setSeatPage((p) => Math.max(0, p - 1))}
+                className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/10 disabled:opacity-30"
+                aria-label="Prev seats"
+              >
+                <ChevronLeft className="h-3 w-3 rtl:rotate-180" />
+              </button>
+              <span dir="ltr" className="px-1 font-mono-num text-[#3EF2DF]">
+                {seatPage * SEATS_PER_3D_PAGE + 1}–{Math.min(seats.length, (seatPage + 1) * SEATS_PER_3D_PAGE)}
+              </span>
+              <button
+                type="button"
+                disabled={seatPage >= totalSeatPages - 1}
+                onClick={() => setSeatPage((p) => Math.min(totalSeatPages - 1, p + 1))}
+                className="grid h-5 w-5 place-items-center rounded-full hover:bg-white/10 disabled:opacity-30"
+                aria-label="Next seats"
+              >
+                <ChevronRight className="h-3 w-3 rtl:rotate-180" />
+              </button>
+            </div>
+          ) : null}
+
+          {myRole === 'listener' ? (
+            <button
+              type="button"
+              onClick={onOpenPersonaPicker}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/45 bg-[#063132]/90 px-3 py-1 text-[11px] font-extrabold text-[#F3CF68] shadow-sm transition hover:border-[#F3CF68] hover:bg-[#094345]"
+            >
+              <Sparkles className="h-3 w-3 text-[#3EF2DF]" />
+              <span>{t.choosePersona}</span>
+            </button>
+          ) : listeners.length === 0 ? (
+            <span className="hidden sm:inline text-[11px] font-medium text-white/55">{t.noListenersYet}</span>
+          ) : null}
+        </div>
       </div>
 
-      {/* Perspective Seating Rows (Front Row up to 7 prominent seats, additional capacity rows scrollable) */}
-      <div className="relative z-10 max-h-[250px] space-y-2.5 overflow-y-auto px-0.5 pb-1 sm:max-h-[280px]">
-        {rows.map((row, rowIdx) => {
-          const isFront = rowIdx === 0;
-          return (
-            <div
-              key={row.startIdx}
-              className={`grid gap-1.5 sm:gap-2.5 ${
-                row.items.length <= 2
-                  ? 'mx-auto max-w-md grid-cols-2'
-                  : row.items.length <= 4
-                    ? 'mx-auto max-w-2xl grid-cols-4'
-                    : 'grid-cols-4 sm:grid-cols-7'
-              } ${isFront ? '' : 'opacity-90 scale-[0.98]'}`}
-            >
-              {row.items.map((peer, localIdx) => {
-                const seatNumber = row.startIdx + localIdx + 1;
-                if (!peer) {
-                  // Empty sculpted theater chair matching the reference
-                  return (
-                    <div
-                      key={`empty-${seatNumber}`}
-                      title={t.emptySeat(seatNumber)}
-                      aria-label={t.emptySeat(seatNumber)}
-                      className="group relative flex flex-col items-center select-none"
-                    >
-                      <div className="relative flex h-[78px] w-full flex-col items-center justify-end sm:h-[92px]">
-                        {/* Theater Chair Backrest & Headrest */}
-                        <div className="relative h-[52px] w-[88%] rounded-t-[14px] rounded-b-[6px] border border-[#3EF2DF]/15 bg-gradient-to-b from-[#0B3538] via-[#062225] to-[#031315] shadow-[inset_0_1px_0_rgba(127,249,235,0.16),0_6px_14px_rgba(0,0,0,0.45)] sm:h-[60px]">
-                          {/* Subtle ergonomic cushion seam */}
-                          <div className="mx-auto mt-1.5 h-1.5 w-8 rounded-full bg-[#3EF2DF]/10" />
-                          <div className="absolute inset-x-2 bottom-1.5 flex items-center justify-center">
-                            <span className="rounded-md bg-[#021214]/80 px-2 py-0.5 font-mono-num text-[9.5px] font-bold text-white/35">
-                              {String(seatNumber).padStart(2, '0')}
-                            </span>
+      {/* Interactive 3D Theater Seating Canvas (Desktop WebGL) OR Layered 2.5D Auditorium Seating (Mobile / Non-WebGL) */}
+      {use3D ? (
+        <Suspense
+          fallback={
+            <div className="df-auditorium-3d-wrap h-[250px] lg:h-[285px]" aria-hidden="true" />
+          }
+        >
+          <LazyDeutschFlowAuditorium3D
+            variant="seating-arena"
+            seats={visible3DSeats}
+            myUserId={myUserId}
+            myRole={myRole}
+            myPersonaId={myPersonaId}
+            emptySeatLabel={t.emptySeat}
+            youLabel={t.you}
+            micMutedPeers={micMutedPeers}
+            onSelectParticipant={onSelectParticipant}
+            onOpenPersonaPicker={onOpenPersonaPicker}
+            onWebglUnavailable={() => setWebglActive(false)}
+          />
+        </Suspense>
+      ) : (
+        <div className="relative z-10 max-h-[290px] space-y-3 overflow-y-auto px-2.5 pt-2.5 pb-3.5 sm:px-5 sm:pb-4">
+          {rows25D.map((row, rowIdx) => {
+            const isFront = rowIdx === 0;
+            return (
+              <div key={row.startIdx} className="relative pt-2">
+                {/* Continuous Conference Desk Surface in front of this audience row */}
+                <div
+                  aria-hidden="true"
+                  className="mx-auto mb-0.5 h-2.5 w-[97%] rounded-t-md border-t border-[#3EF2DF]/30 bg-gradient-to-b from-[#0C2B36] to-[#04161D] shadow-[0_6px_14px_rgba(0,0,0,0.45)]"
+                />
+
+                <div
+                  className={`grid gap-1.5 sm:gap-2.5 ${
+                    row.items.length <= 2
+                      ? 'mx-auto max-w-md grid-cols-2'
+                      : row.items.length <= 4
+                        ? 'mx-auto max-w-2xl grid-cols-4'
+                        : 'grid-cols-3 sm:grid-cols-7'
+                  } ${isFront ? '' : 'opacity-92 scale-[0.98]'}`}
+                >
+                  {row.items.map((peer, localIdx) => {
+                    const seatNumber = row.startIdx + localIdx + 1;
+                    if (!peer) {
+                      return (
+                        <div
+                          key={`empty-${seatNumber}`}
+                          title={t.emptySeat(seatNumber)}
+                          aria-label={t.emptySeat(seatNumber)}
+                          className="group relative flex flex-col items-center select-none"
+                        >
+                          <div className="relative flex h-[96px] w-full flex-col items-center justify-end sm:h-[112px]">
+                            <div className="relative h-[52px] w-[88%] rounded-t-[15px] rounded-b-[7px] border border-[#3EF2DF]/18 bg-gradient-to-b from-[#0B363B] via-[#062226] to-[#031316] shadow-[inset_0_1px_0_rgba(127,249,235,0.18),0_8px_16px_rgba(0,0,0,0.5)] sm:h-[58px]">
+                              <div className="mx-auto mt-1.5 h-1.5 w-9 rounded-full bg-[#3EF2DF]/14" />
+                              <div className="absolute inset-x-2 bottom-1.5 flex items-center justify-center">
+                                <span className="rounded-md bg-[#021214]/85 px-2 py-0.5 font-mono-num text-[9.5px] font-bold text-white/40">
+                                  {String(seatNumber).padStart(2, '0')}
+                                </span>
+                              </div>
+                            </div>
                           </div>
                         </div>
-                        {/* Subtle desk / row edge line */}
-                        <div className="h-1.5 w-full rounded-b-lg bg-gradient-to-b from-[#07262A] to-[#031315] border-t border-[#3EF2DF]/10" />
-                      </div>
-                    </div>
-                  );
-                }
+                      );
+                    }
 
-                const isMe = peer.userId === myUserId;
-                const personaId = peer.personaId || (isMe ? myPersonaId : undefined);
-                const waitingSpeak = queueIds.has(peer.userId);
+                    const isMe = peer.userId === myUserId;
+                    const personaId = peer.personaId || (isMe ? myPersonaId : undefined);
+                    const waitingSpeak = queueIds.has(peer.userId);
+                    const micOpen = micMutedPeers[peer.userId] === false;
 
-                return (
-                  <button
-                    key={peer.userId}
-                    type="button"
-                    onClick={() => {
-                      if (isMe && myRole === 'listener') {
-                        onOpenPersonaPicker();
-                      } else {
-                        onSelectParticipant(peer);
-                      }
-                    }}
-                    title={`${peer.name}${isMe ? ` (${t.you})` : ''}${waitingSpeak ? ` · ${t.waitingSpeak}` : ''}`}
-                    className={`group relative flex flex-col items-center text-center transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none ${
-                      isMe ? 'ring-1 ring-[#F3CF68]/55 rounded-xl bg-[#F3CF68]/[0.04]' : ''
-                    }`}
-                  >
-                    <div className="relative flex h-[78px] w-full flex-col items-center justify-end sm:h-[92px]">
-                      {/* Back-facing realistic human persona seated in chair */}
-                      <div className="pointer-events-none relative z-10 -mb-[38px] h-[68px] w-[78px] sm:-mb-[44px] sm:h-[78px] sm:w-[90px]">
-                        <AuditoriumPersonaFigure
-                          personaId={personaId}
-                          fallbackUserId={peer.userId}
-                          className="h-full w-full drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
-                        />
-                      </div>
-
-                      {/* Dark Teal Theater Chair Backrest + Passive Nameplate Pill */}
-                      <div
-                        className={`relative z-20 flex h-[44px] w-[92%] flex-col items-center justify-center rounded-t-[14px] rounded-b-[6px] border px-1.5 shadow-[inset_0_1px_0_rgba(127,249,235,0.22),0_8px_18px_rgba(0,0,0,0.6)] sm:h-[48px] ${
-                          isMe
-                            ? 'border-[#F3CF68]/60 bg-gradient-to-b from-[#0E3F42] via-[#07262A] to-[#031618]'
-                            : 'border-[#3EF2DF]/22 bg-gradient-to-b from-[#0C393D] via-[#062326] to-[#031416] group-hover:border-[#3EF2DF]/45'
+                    return (
+                      <button
+                        key={peer.userId}
+                        type="button"
+                        onClick={() => {
+                          if (isMe && myRole === 'listener') {
+                            onOpenPersonaPicker();
+                          } else {
+                            onSelectParticipant(peer);
+                          }
+                        }}
+                        title={`${peer.name}${isMe ? ` (${t.you})` : ''}${waitingSpeak ? ` · ${t.waitingSpeak}` : ''}`}
+                        className={`group relative flex flex-col items-center text-center transition-transform duration-200 hover:-translate-y-0.5 focus:outline-none ${
+                          isMe ? 'ring-1 ring-[#F3CF68]/60 rounded-xl bg-[#F3CF68]/[0.05]' : ''
                         }`}
                       >
-                        {/* Chair-back nameplate matching reference (`Ahmed`, `Aisha`, `David`, ...) */}
-                        <div className="flex max-w-full items-center gap-1 rounded-full border border-[#3EF2DF]/20 bg-[#021417]/88 px-2 py-0.5 shadow-sm">
-                          {waitingSpeak ? (
-                            <span
-                              className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-[#E5B94F]/25 text-[#F3CF68]"
-                              aria-label={t.waitingSpeak}
-                            >
-                              <Hand className="h-2.5 w-2.5" />
-                            </span>
-                          ) : (
-                            <span
-                              className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-red-500/20 text-red-400"
-                              aria-hidden="true"
-                            >
-                              <MicOff className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                          <span className="truncate text-[10.5px] font-bold text-white sm:text-[11px]">
-                            {peer.name}
-                          </span>
-                          {isMe && (
-                            <span className="shrink-0 text-[9px] font-extrabold text-[#F3CF68]">
-                              ({t.you})
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                        <div className="relative flex h-[96px] w-full flex-col items-center justify-end sm:h-[112px]">
+                          {/* Full Upper-Body Seated Human Persona clearly rising above chair back */}
+                          <div className="pointer-events-none relative z-10 -mb-[30px] h-[86px] w-[94px] sm:-mb-[34px] sm:h-[96px] sm:w-[104px]">
+                            <AuditoriumPersonaFigure
+                              personaId={personaId}
+                              fallbackUserId={peer.userId}
+                              className="h-full w-full drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
+                            />
+                          </div>
 
-                      {/* Subtle chair desk rim */}
-                      <div className="relative z-20 h-1.5 w-full rounded-b-lg border-t border-[#3EF2DF]/15 bg-[#031517]" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          );
-        })}
-      </div>
+                          {/* Sculpted Theater Chair Backrest + Passive Nameplate */}
+                          <div
+                            className={`relative z-20 flex h-[42px] w-[92%] flex-col items-center justify-center rounded-t-[15px] rounded-b-[7px] border px-1.5 shadow-[inset_0_1px_0_rgba(127,249,235,0.22),0_8px_18px_rgba(0,0,0,0.65)] sm:h-[46px] ${
+                              isMe
+                                ? 'border-[#F3CF68]/65 bg-gradient-to-b from-[#0E3F42] via-[#07262A] to-[#031618]'
+                                : 'border-[#3EF2DF]/24 bg-gradient-to-b from-[#0C393D] via-[#062326] to-[#031416] group-hover:border-[#3EF2DF]/50'
+                            }`}
+                          >
+                            <div className="flex max-w-full items-center gap-1 rounded-full border border-[#3EF2DF]/25 bg-[#021417]/90 px-2 py-0.5 shadow-sm">
+                              {waitingSpeak ? (
+                                <span
+                                  className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-[#E5B94F]/25 text-[#F3CF68]"
+                                  aria-label={t.waitingSpeak}
+                                >
+                                  <Hand className="h-2.5 w-2.5" />
+                                </span>
+                              ) : micOpen ? (
+                                <span
+                                  className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-emerald-500/25 text-emerald-400"
+                                  aria-hidden="true"
+                                >
+                                  <Mic className="h-2.5 w-2.5" />
+                                </span>
+                              ) : (
+                                <span
+                                  className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-red-500/20 text-red-400"
+                                  aria-hidden="true"
+                                >
+                                  <MicOff className="h-2.5 w-2.5" />
+                                </span>
+                              )}
+                              <span className="truncate text-[10.5px] font-bold text-white sm:text-[11px]">
+                                {peer.name}
+                              </span>
+                              {isMe && (
+                                <span className="shrink-0 text-[9px] font-extrabold text-[#F3CF68]">
+                                  ({t.you})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 };

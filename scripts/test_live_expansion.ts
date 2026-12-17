@@ -12,7 +12,8 @@ import {
   setRoomRecordingState,
   syncRoomCameraLock,
 } from '../server/liveSignaling.js';
-import { createLiveCommunityRouter } from '../server/liveCommunity.js';
+import JSZip from 'jszip';
+import { createLiveCommunityRouter, isAuthorizedForRecordingAccess } from '../server/liveCommunity.js';
 import { signLiveJoinToken } from '../server/liveJoinToken.js';
 import { getAuthSigningSecret } from '../server/webauthn.js';
 import {
@@ -32,6 +33,7 @@ import { extractInviteTokenFromLocation, isValidInviteToken } from '../src/servi
 import { tuneOpusSdp, type LivePeerInfo } from '../src/services/liveAudioClient.js';
 import { sortSpeakersWithPriority } from '../src/components/community/AuditoriumStageRails.js';
 import { assignAuditoriumSeats } from '../src/components/community/AuditoriumSeatingArena.js';
+import { collectOrderedSlidePaths } from '../src/components/community/pptxParser.js';
 
 let passed = 0;
 let failed = 0;
@@ -303,6 +305,12 @@ async function run(): Promise<void> {
       );
       assert.strictEqual(badRecStreamRes.status, 403);
 
+      const unauthRecListRes = await fetch(`http://127.0.0.1:${addr.port}/api/live/recordings`);
+      assert.strictEqual(unauthRecListRes.status, 401);
+
+      const unauthRoomRecRes = await fetch(`http://127.0.0.1:${addr.port}/api/live/rooms/${roomId}/recordings`);
+      assert.strictEqual(unauthRoomRecRes.status, 401);
+
       const userTok = makeSignedUserToken('user-999');
       const capabilitiesRes = await fetch(`http://127.0.0.1:${addr.port}/api/live/capabilities`, {
         headers: { Authorization: `Bearer ${userTok}` },
@@ -374,6 +382,54 @@ async function run(): Promise<void> {
     const afterDemote = assignAuditoriumSeats([l1, l3, l4, l2], 14, seatMap);
     assert.strictEqual(afterDemote[l2SeatInitial]?.userId, 'l2');
     assert.strictEqual(afterDemote[l2SeatInitial]?.personaId, 'aisha');
+  });
+
+  await test('Recording access RBAC permits only Host, Room Owner, or Moderator (§09)', () => {
+    const base = { hostId: 'host-1', roomOwnerId: 'owner-1' };
+    assert.strictEqual(isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'host-1' }), true);
+    assert.strictEqual(isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'owner-1' }), true);
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'mod-1', participantRole: 'speaker', participantIsModerator: true }),
+      true
+    );
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'host-alt', participantRole: 'host' }),
+      true
+    );
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'spk-1', participantRole: 'speaker', participantIsModerator: false }),
+      false
+    );
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'lst-1', participantRole: 'listener', participantIsModerator: false }),
+      false
+    );
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: '', participantRole: 'host', participantIsModerator: true }),
+      false
+    );
+    assert.strictEqual(
+      isAuthorizedForRecordingAccess({ ...base, viewerUserId: 'outsider-1', participantRole: null, participantIsModerator: null }),
+      false
+    );
+  });
+
+  await test('PPTX slide archive resolver collects all 14+ slides in numeric order without truncation (§07)', async () => {
+    const zip = new JSZip();
+    for (let i = 1; i <= 14; i += 1) {
+      const key = i === 14 ? 'PPT/Slides/Slide14.xml' : `ppt/slides/slide${i}.xml`;
+      zip.file(key, `<p:sld><p:cSld><p:spTree/></p:cSld></p:sld>`);
+    }
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+    const loaded = await JSZip.loadAsync(buf);
+    const entryKeys = Object.keys(loaded.files).filter((k) => !loaded.files[k]?.dir);
+    // Simulate partial relTargets + mixed-case slide14 fallback so all 14 slides must resolve cleanly
+    const relTargets = Array.from({ length: 12 }, (_, idx) => `/ppt/slides/slide${idx + 1}.xml`);
+    const resolved = collectOrderedSlidePaths(entryKeys, relTargets);
+    assert.strictEqual(resolved.length, 14);
+    assert.strictEqual(resolved[0], 'ppt/slides/slide1.xml');
+    assert.strictEqual(resolved[12], 'ppt/slides/slide13.xml');
+    assert.strictEqual(resolved[13], 'PPT/Slides/Slide14.xml');
   });
 
   console.log(`\n=== LIVE EXPANSION VERIFICATION: ${passed}/${passed + failed} passed ===`);

@@ -6,7 +6,7 @@
 //   recording, shareable room links, room vocabulary, chat, and the exact
 //   floating radial whiteboard toolbar inside ScreenShareStage.
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -80,7 +80,11 @@ import {
   AuditoriumRightRail,
   sortSpeakersWithPriority,
 } from './AuditoriumStageRails';
+import { probeWebGLSupport } from './webglProbe';
+import './auditorium-3d.css';
 import type { UILanguage } from '../../types/media';
+
+const LazyDeutschFlowAuditorium3D = React.lazy(() => import('./DeutschFlowAuditorium3D'));
 
 const T = {
   ar: {
@@ -222,6 +226,7 @@ const T = {
     roomLinkHint: 'نسخ ومشاركة رابط الغرفة',
     choosePersona: 'شخصية مقعد الجمهور',
     startWhiteboard: 'فتح السبورة التفاعلية',
+    whiteboardShort: 'السبورة',
     fullscreen: 'ملء الشاشة',
   },
   en: {
@@ -363,6 +368,7 @@ const T = {
     roomLinkHint: 'Copy & share room link',
     choosePersona: 'Audience Seat Persona',
     startWhiteboard: 'Open Whiteboard',
+    whiteboardShort: 'Whiteboard',
     fullscreen: 'Fullscreen',
   },
   de: {
@@ -504,6 +510,7 @@ const T = {
     roomLinkHint: 'Raum-Link kopieren und teilen',
     choosePersona: 'Publikums-Persona',
     startWhiteboard: 'Whiteboard öffnen',
+    whiteboardShort: 'Whiteboard',
     fullscreen: 'Vollbild',
   },
 } as const;
@@ -630,6 +637,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [presentationRailOpen, setPresentationRailOpen] = useState(true);
+  const [webglUpperOk, setWebglUpperOk] = useState<boolean>(() => {
+    const p = probeWebGLSupport();
+    return p.supported && !p.isSoftware;
+  });
 
   const [settingsDraft, setSettingsDraft] = useState({
     title: '',
@@ -1275,13 +1287,28 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
       {/* Desktop optional Chat/Vocab/Queue drawer side-by-side when opened, otherwise FULL WIDESCREEN Virtual Auditorium */}
       <div className={desktopSidebarOpen ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4' : ''}>
         {/* ======== VIRTUAL AUDITORIUM SHELL (Exact Reference Composition) ======== */}
-        <div className="relative flex flex-col overflow-hidden rounded-[28px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#04181C] via-[#032325] to-[#021215] text-white shadow-[0_24px_80px_rgba(0,0,0,0.72)]">
-          {/* Atmospheric ceiling spotlights & twilight Berlin window silhouette (outer edges only — zero content washout) */}
+        <div className="df-auditorium-shell relative flex flex-col overflow-hidden rounded-[28px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#04181C] via-[#032325] to-[#021215] text-white shadow-[0_24px_80px_rgba(0,0,0,0.72)]">
+          {/* Enclosed 3D Auditorium Architecture (ceiling, spotlights, Berlin scenic side walls, raised apron, plants) */}
           <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+            {webglUpperOk ? (
+              <div className="hidden lg:block absolute inset-0">
+                <Suspense fallback={null}>
+                  <LazyDeutschFlowAuditorium3D
+                    variant="upper-shell"
+                    onWebglUnavailable={() => setWebglUpperOk(false)}
+                  />
+                </Suspense>
+              </div>
+            ) : null}
             <img
               src="/assets/illustrations/hero-left.webp"
               alt=""
-              className="hidden lg:block absolute inset-y-0 start-0 w-36 object-cover opacity-18 mix-blend-screen [mask-image:linear-gradient(to_right,black,transparent)]"
+              className="hidden lg:block absolute inset-y-0 start-0 w-44 object-cover opacity-22 mix-blend-screen [mask-image:linear-gradient(to_right,black,transparent)]"
+            />
+            <img
+              src="/assets/illustrations/hero-right.webp"
+              alt=""
+              className="hidden lg:block absolute inset-y-0 end-0 w-44 object-cover opacity-18 mix-blend-screen [mask-image:linear-gradient(to_left,black,transparent)]"
             />
             <div className="absolute -top-12 left-[22%] h-24 w-44 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.28),transparent_70%)] blur-md" />
             <div className="absolute -top-12 left-1/2 -translate-x-1/2 h-24 w-56 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.34),transparent_70%)] blur-md" />
@@ -1371,19 +1398,36 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               </button>
 
               {recordingIsActive ? (
-                <button
-                  type="button"
-                  onClick={() => (canMod ? setRecordingModalOpen(true) : setRecordingsLibOpen(true))}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-red-400/55 bg-red-950/75 px-2.5 text-[11px] font-extrabold text-white shadow"
-                >
-                  <span className="font-mono-num text-white/95">{recFormattedTimer}</span>
-                  <span
-                    className={`h-2 w-2 rounded-full bg-red-500 ${
-                      ctx.recordingState?.status === 'recording' ? 'animate-pulse' : ''
-                    }`}
-                  />
-                  <span className="text-red-300">{t.recBadge}</span>
-                </button>
+                canMod ? (
+                  <button
+                    type="button"
+                    onClick={() => setRecordingModalOpen(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-red-400/55 bg-red-950/75 px-2.5 text-[11px] font-extrabold text-white shadow hover:bg-red-900/80"
+                    title={t.recControls}
+                  >
+                    <span className="font-mono-num text-white/95">{recFormattedTimer}</span>
+                    <span
+                      className={`h-2 w-2 rounded-full bg-red-500 ${
+                        ctx.recordingState?.status === 'recording' ? 'animate-pulse' : ''
+                      }`}
+                    />
+                    <span className="text-red-300">{t.recBadge}</span>
+                  </button>
+                ) : (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-red-400/45 bg-red-950/70 px-2.5 text-[11px] font-extrabold text-white shadow select-none"
+                  >
+                    <span className="font-mono-num text-white/95">{recFormattedTimer}</span>
+                    <span
+                      className={`h-2 w-2 rounded-full bg-red-500 ${
+                        ctx.recordingState?.status === 'recording' ? 'animate-pulse' : ''
+                      }`}
+                    />
+                    <span className="text-red-300">{t.recBadge}</span>
+                  </div>
+                )
               ) : canMod ? (
                 <button
                   type="button"
@@ -1552,8 +1596,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           ) : null}
 
           {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL (Matches Reference Stage) ======== */}
-          <div className="relative z-10 px-2 pt-2.5 pb-2 sm:px-5 sm:pt-3.5">
-            <div className="relative rounded-[22px] border border-[#3EF2DF]/45 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2.5 shadow-[0_0_36px_rgba(62,242,223,0.16),inset_0_1px_0_rgba(127,249,235,0.28)] sm:p-3">
+          <div
+            className={`relative z-10 px-1.5 pt-2.5 pb-2 sm:px-4 sm:pt-3.5 ${
+              hasShare && effectiveLayoutMode === 'presentation' ? 'lg:px-8 xl:px-10' : 'lg:px-12 xl:px-16'
+            }`}
+          >
+            <div className="relative rounded-[22px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] sm:p-2.5">
               {/* Outer 3-Zone Display Composition: Left Speaker Rail + Main Content + Right Präsentation & Quick Action Rail */}
               <div className="flex flex-col gap-2.5 md:flex-row md:items-stretch">
                 {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
@@ -1663,34 +1711,22 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                               </button>
                             )}
                           </div>
-                        ) : (
+                        ) : ctx.myRole === 'speaker' ? (
                           <div className="relative mt-2 flex flex-wrap items-center justify-center gap-2">
-                            {(isHost || ctx.screenShareApproved) && (
-                              <button
-                                type="button"
-                                onClick={handleOpenWhiteboardQuick}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-[#3EF2DF]/40 bg-[#063A38] px-3.5 py-1.5 text-xs font-extrabold text-[#3EF2DF] shadow transition hover:bg-[#094D4A]"
-                              >
-                                <PenTool className="h-3.5 w-3.5" />
-                                <span>{t.startWhiteboard}</span>
-                              </button>
-                            )}
-                            {ctx.myRole === 'speaker' ? (
-                              <button
-                                type="button"
-                                disabled={stepDownBusy}
-                                onClick={() => {
-                                  setStepDownBusy(true);
-                                  void ctx.stepDownToListener().finally(() => setStepDownBusy(false));
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/12 px-3.5 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/22 disabled:opacity-50"
-                              >
-                                {stepDownBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
-                                <span>{t.stepDown}</span>
-                              </button>
-                            ) : null}
+                            <button
+                              type="button"
+                              disabled={stepDownBusy}
+                              onClick={() => {
+                                setStepDownBusy(true);
+                                void ctx.stepDownToListener().finally(() => setStepDownBusy(false));
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/55 bg-[#E5B94F]/12 px-3.5 py-1.5 text-xs font-extrabold text-[#F3CF68] transition hover:bg-[#E5B94F]/22 disabled:opacity-50"
+                            >
+                              {stepDownBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Users className="h-3.5 w-3.5" />}
+                              <span>{t.stepDown}</span>
+                            </button>
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     )
                   ) : null}
@@ -1723,29 +1759,21 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   ) : null}
                 </div>
 
-                {/* 3. RIGHT PRESENTATION THUMBNAIL STRIP & FROSTED STAGE ACTION RAIL */}
-                <AuditoriumRightRail
-                  lang={lang}
-                  presenter={presenter}
-                  isStage={isStage}
-                  canMod={canMod}
-                  isMyShare={isMyScreenShare}
-                  hasActiveShare={hasShare}
-                  screenShareLocked={ctx.screenShareLocked}
-                  isHost={isHost}
-                  cameraState={ctx.cameraState}
-                  cameraLocked={ctx.cameraLocked}
-                  isRecording={recordingIsActive}
-                  onOpenWhiteboard={handleOpenWhiteboardQuick}
-                  onToggleScreenShare={handleShareButtonClick}
-                  onToggleCamera={() => void ctx.toggleCamera()}
-                  onOpenRecording={() => (canMod ? setRecordingModalOpen(true) : setRecordingsLibOpen(true))}
-                />
+                {/* 3. RIGHT COLLAPSIBLE PRÄSENTATION RAIL (Desktop slide/page navigator without duplicate action strip) */}
+                {effectiveLayoutMode === 'presentation' || !hasShare ? (
+                  <AuditoriumRightRail
+                    lang={lang}
+                    presenter={presenter}
+                    isMyShare={isMyScreenShare}
+                    collapsed={!presentationRailOpen}
+                    onToggleCollapse={() => setPresentationRailOpen((v) => !v)}
+                  />
+                ) : null}
               </div>
             </div>
           </div>
 
-          {/* ======== FOREGROUND AUDIENCE SEATING ARENA (Matches 1000456481.png Theater Rows) ======== */}
+          {/* ======== FOREGROUND AUDIENCE SEATING ARENA (Matches Reference 3D/2.5D Theater Rows) ======== */}
           <div className="relative z-10">
             <AuditoriumSeatingArena
               lang={lang}
@@ -1757,6 +1785,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               myUserId={ctx.myUserId}
               myRole={ctx.myRole}
               myPersonaId={myPersonaId}
+              micMutedPeers={ctx.micMutedPeers}
               onSelectParticipant={(p) => setSelectedPeer(p)}
               onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
             />
@@ -1997,6 +2026,23 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 ) : null}
                 <span className="text-[9.5px] font-bold">{t.vocab}</span>
               </button>
+
+              {/* Single Whiteboard Control in Bottom Dock (replaces removed duplicate side & in-stage buttons) */}
+              {isHost || ctx.screenShareApproved ? (
+                <button
+                  type="button"
+                  onClick={handleOpenWhiteboardQuick}
+                  className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition ${
+                    isMyScreenShare && presenter.source?.kind === 'board'
+                      ? 'bg-[#074441] text-[#3EF2DF] ring-1 ring-[#3EF2DF]/50'
+                      : 'text-white/85 hover:bg-white/8 hover:text-[#3EF2DF]'
+                  }`}
+                  title={t.startWhiteboard}
+                >
+                  <PenTool className="h-4 w-4" />
+                  <span className="text-[9.5px] font-bold">{t.whiteboardShort}</span>
+                </button>
+              ) : null}
 
               {/* Share Screen (Gold-framed primary presentation button matching reference) */}
               <button
@@ -3015,30 +3061,31 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             ) : null}
 
             {canMod ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreSheetOpen(false);
-                  setRecordingModalOpen(true);
-                }}
-                className="flex w-full items-center gap-3 rounded-2xl border border-red-400/35 bg-red-950/35 px-4 py-3 text-xs font-extrabold text-white hover:bg-red-900/40"
-              >
-                <Radio className="h-4 w-4 text-red-400" />
-                <span>{t.recControls}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreSheetOpen(false);
+                    setRecordingModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-red-400/35 bg-red-950/35 px-4 py-3 text-xs font-extrabold text-white hover:bg-red-900/40"
+                >
+                  <Radio className="h-4 w-4 text-red-400" />
+                  <span>{t.recControls}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreSheetOpen(false);
+                    setRecordingsLibOpen(true);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-extrabold text-white hover:bg-white/10"
+                >
+                  <Film className="h-4 w-4 text-[#F3CF68]" />
+                  <span>{t.recLibrary}</span>
+                </button>
+              </>
             ) : null}
-
-            <button
-              type="button"
-              onClick={() => {
-                setMoreSheetOpen(false);
-                setRecordingsLibOpen(true);
-              }}
-              className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-xs font-extrabold text-white hover:bg-white/10"
-            >
-              <Film className="h-4 w-4 text-[#F3CF68]" />
-              <span>{t.recLibrary}</span>
-            </button>
           </div>
         </div>
       ) : null}
@@ -3068,10 +3115,10 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         onStop={ctx.stopRecording}
       />
 
-      {/* ======== ROOM RECORDINGS LIBRARY & PLAYBACK MODAL ======== */}
+      {/* ======== ROOM RECORDINGS LIBRARY & PLAYBACK MODAL (Host / Moderator Only) ======== */}
       <RecordingsLibraryModal
         lang={lang}
-        open={recordingsLibOpen}
+        open={recordingsLibOpen && canMod}
         onClose={() => setRecordingsLibOpen(false)}
         roomId={room.id}
       />

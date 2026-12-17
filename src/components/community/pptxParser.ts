@@ -284,6 +284,50 @@ function parseTextBody(
   return paragraphs;
 }
 
+export function collectOrderedSlidePaths(entryKeys: string[], relTargets: string[]): string[] {
+  const entrySet = new Set(entryKeys);
+  const lowerMap = new Map<string, string>();
+  for (const k of entryKeys) lowerMap.set(k.toLowerCase(), k);
+
+  const resolveKey = (target: string): string | null => {
+    const clean = target.replace(/^\/+/, '');
+    if (entrySet.has(clean)) return clean;
+    const alt = clean.startsWith('ppt/') ? clean : `ppt/${clean}`;
+    if (entrySet.has(alt)) return alt;
+    return lowerMap.get(clean.toLowerCase()) || lowerMap.get(alt.toLowerCase()) || null;
+  };
+
+  const slidePaths: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const target of relTargets) {
+    const resolved = resolveKey(target);
+    if (resolved && !seenPaths.has(resolved)) {
+      seenPaths.add(resolved);
+      slidePaths.push(resolved);
+    }
+  }
+
+  const zipSlideFiles = entryKeys
+    .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+    .sort((a, b) => {
+      const na = Number(a.match(/slide(\d+)/i)?.[1] || 0);
+      const nb = Number(b.match(/slide(\d+)/i)?.[1] || 0);
+      return na - nb;
+    });
+
+  if (slidePaths.length === 0) {
+    slidePaths.push(...zipSlideFiles);
+  } else if (zipSlideFiles.length > slidePaths.length) {
+    for (const p of zipSlideFiles) {
+      if (!seenPaths.has(p)) {
+        seenPaths.add(p);
+        slidePaths.push(p);
+      }
+    }
+  }
+  return slidePaths;
+}
+
 export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const blobUrls: string[] = [];
@@ -304,25 +348,21 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
   const presRels = parseRels(presRelsText, 'ppt');
 
   const sldIds = presDoc.getElementsByTagNameNS('*', 'sldId');
-  const slidePaths: string[] = [];
+  const orderedRelTargets: string[] = [];
   for (let i = 0; i < sldIds.length; i++) {
+    const el = sldIds[i];
     const rId =
-      sldIds[i].getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ||
-      sldIds[i].getAttribute('r:id') ||
+      el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ||
+      el.getAttribute('r:id') ||
+      el.getAttribute('id') ||
       '';
     const rel = presRels[rId];
-    if (rel?.target) slidePaths.push(rel.target);
+    if (rel?.target) orderedRelTargets.push(rel.target);
   }
-  if (slidePaths.length === 0) {
-    Object.keys(zip.files)
-      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-      .sort((a, b) => {
-        const na = Number(a.match(/slide(\d+)/)?.[1] || 0);
-        const nb = Number(b.match(/slide(\d+)/)?.[1] || 0);
-        return na - nb;
-      })
-      .forEach((p) => slidePaths.push(p));
-  }
+  const slidePaths = collectOrderedSlidePaths(
+    Object.keys(zip.files).filter((k) => !zip.files[k]?.dir),
+    orderedRelTargets
+  );
 
   const slides: PptxSlide[] = [];
 

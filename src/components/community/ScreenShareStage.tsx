@@ -167,6 +167,8 @@ const T_SHARE = {
     tplDialogue: 'حوار',
     timerStop: 'إيقاف المؤقت',
     curtainDrag: 'اسحب الستارة للكشف',
+    fitPage: 'ملاءمة الصفحة',
+    fitWidth: 'ملاءمة العرض',
   },
   en: {
     shareTitle: 'Share Screen, Whiteboard & Slides',
@@ -256,6 +258,8 @@ const T_SHARE = {
     tplDialogue: 'Dialogue',
     timerStop: 'Stop Timer',
     curtainDrag: 'Drag curtain to reveal',
+    fitPage: 'Fit Page',
+    fitWidth: 'Fit Width',
   },
   de: {
     shareTitle: 'Bildschirm, Tafel & Präsentation teilen',
@@ -345,6 +349,8 @@ const T_SHARE = {
     tplDialogue: 'Dialog',
     timerStop: 'Timer stoppen',
     curtainDrag: 'Zum Aufdecken ziehen',
+    fitPage: 'Ganze Seite',
+    fitWidth: 'Seitenbreite',
   },
 } as const;
 
@@ -506,7 +512,11 @@ function drawRoundedRect(
   g.closePath();
 }
 
+const STAGE_HD_W = 1920;
+const STAGE_HD_H = 1080;
+
 function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation | ShapeAnnotation, W: number, H: number) {
+  const uiScale = W / 1280;
   if (item.kind === 'stroke') {
     const pts = item.points;
     if (pts.length === 0) return;
@@ -516,20 +526,20 @@ function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation |
       g.lineCap = 'round';
       g.lineJoin = 'round';
       g.strokeStyle = 'rgba(0,0,0,1)';
-      g.lineWidth = Math.max(14, item.size * 3.4);
+      g.lineWidth = Math.max(14, item.size * 3.4) * uiScale;
     } else if (item.tool === 'highlighter') {
       g.globalCompositeOperation = 'source-over';
       g.lineCap = 'square';
       g.lineJoin = 'round';
       g.globalAlpha = 0.34;
       g.strokeStyle = item.color;
-      g.lineWidth = Math.max(18, item.size * 3.8);
+      g.lineWidth = Math.max(18, item.size * 3.8) * uiScale;
     } else {
       g.globalCompositeOperation = 'source-over';
       g.lineCap = 'round';
       g.lineJoin = 'round';
       g.strokeStyle = item.color;
-      g.lineWidth = item.size;
+      g.lineWidth = item.size * uiScale;
     }
 
     g.beginPath();
@@ -560,7 +570,7 @@ function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation |
   g.save();
   g.strokeStyle = item.color;
   g.fillStyle = item.color;
-  g.lineWidth = Math.max(2.5, item.size);
+  g.lineWidth = Math.max(2.5, item.size) * uiScale;
   g.lineCap = 'round';
   g.lineJoin = 'round';
   if (item.shape === 'line') {
@@ -574,7 +584,7 @@ function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation |
     g.lineTo(x2, y2);
     g.stroke();
     const angle = Math.atan2(y2 - y1, x2 - x1);
-    const headLen = Math.max(15, item.size * 3.2);
+    const headLen = Math.max(15, item.size * 3.2) * uiScale;
     g.beginPath();
     g.moveTo(x2, y2);
     g.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
@@ -597,18 +607,19 @@ function drawStrokeOrShape(g: CanvasRenderingContext2D, item: StrokeAnnotation |
 
 // Natural box-free editorial text rendering
 function drawNaturalText(g: CanvasRenderingContext2D, item: TextAnnotation, W: number, H: number) {
+  const uiScale = W / 1280;
   const px = item.x * W;
   const py = item.y * H;
-  const fontPx = Math.max(16, Math.min(96, item.fontSize));
+  const fontPx = Math.max(16, Math.min(96, item.fontSize)) * uiScale;
   g.save();
   g.font = `700 ${fontPx}px system-ui, -apple-system, sans-serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const isVeryDark = item.color.toLowerCase() === '#071c2b';
   g.shadowColor = isVeryDark ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.62)';
-  g.shadowBlur = 4;
+  g.shadowBlur = 4 * uiScale;
   g.shadowOffsetX = 0;
-  g.shadowOffsetY = 1.5;
+  g.shadowOffsetY = 1.5 * uiScale;
   g.fillStyle = item.color;
   const lines = item.text.split(/\r?\n/);
   const lineH = fontPx * 1.24;
@@ -619,11 +630,13 @@ function drawNaturalText(g: CanvasRenderingContext2D, item: TextAnnotation, W: n
   g.restore();
 }
 
-function estimateTextNormBox(item: TextAnnotation, W = 1280, H = 720): StickerBox {
+function estimateTextNormBox(item: TextAnnotation, W = STAGE_HD_W, H = STAGE_HD_H): StickerBox {
+  const uiScale = W / 1280;
+  const fontPx = Math.max(16, Math.min(96, item.fontSize)) * uiScale;
   const lines = item.text.split(/\r?\n/);
   const maxChars = Math.max(...lines.map((l) => l.length), 2);
-  const pw = Math.min(W * 0.85, Math.max(90, maxChars * item.fontSize * 0.58 + 26));
-  const ph = Math.max(36, lines.length * item.fontSize * 1.28 + 14);
+  const pw = Math.min(W * 0.85, Math.max(90 * uiScale, maxChars * fontPx * 0.58 + 26 * uiScale));
+  const ph = Math.max(36 * uiScale, lines.length * fontPx * 1.28 + 14 * uiScale);
   return {
     x: Math.max(0.01, Math.min(1 - pw / W, item.x - pw / (2 * W))),
     y: Math.max(0.01, Math.min(1 - ph / H, item.y - ph / (2 * H))),
@@ -639,6 +652,7 @@ function drawBoardBackdrop(
   theme: BoardTheme,
   template: BoardTemplate = 'blank'
 ) {
+  const uiScale = W / 1280;
   if (theme === 'light') {
     g.fillStyle = '#F8F6EF';
     g.fillRect(0, 0, W, H);
@@ -659,9 +673,11 @@ function drawBoardBackdrop(
   // Fine classroom dot matrix
   g.save();
   g.fillStyle = theme === 'light' ? 'rgba(6,78,66,0.07)' : 'rgba(255,255,255,0.05)';
-  for (let gx = 40; gx < W - 20; gx += 40) {
-    for (let gy = 40; gy < H - 20; gy += 40) {
-      g.fillRect(gx, gy, 1.5, 1.5);
+  const step = Math.round(40 * uiScale);
+  const dot = Math.max(1.5, 1.5 * uiScale);
+  for (let gx = step; gx < W - 20; gx += step) {
+    for (let gy = step; gy < H - 20; gy += step) {
+      g.fillRect(gx, gy, dot, dot);
     }
   }
   g.restore();
@@ -669,11 +685,13 @@ function drawBoardBackdrop(
   if (template === 'grid') {
     g.save();
     g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.14)' : 'rgba(62,242,223,0.12)';
-    g.lineWidth = 1.25;
-    for (let ly = 84; ly < H - 30; ly += 52) {
+    g.lineWidth = 1.25 * uiScale;
+    const padX = 40 * uiScale;
+    const rowStep = 52 * uiScale;
+    for (let ly = 84 * uiScale; ly < H - 30; ly += rowStep) {
       g.beginPath();
-      g.moveTo(40, ly);
-      g.lineTo(W - 40, ly);
+      g.moveTo(padX, ly);
+      g.lineTo(W - padX, ly);
       g.stroke();
     }
     g.restore();
@@ -681,19 +699,19 @@ function drawBoardBackdrop(
     g.save();
     const inkCol = theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(229,185,79,0.28)';
     g.strokeStyle = inkCol;
-    g.lineWidth = 2;
+    g.lineWidth = 2 * uiScale;
     g.beginPath();
-    g.moveTo(W * 0.44, 54);
-    g.lineTo(W * 0.44, H - 40);
-    g.moveTo(44, 108);
-    g.lineTo(W - 44, 108);
+    g.moveTo(W * 0.44, 54 * uiScale);
+    g.lineTo(W * 0.44, H - 40 * uiScale);
+    g.moveTo(44 * uiScale, 108 * uiScale);
+    g.lineTo(W - 44 * uiScale, 108 * uiScale);
     g.stroke();
 
     g.fillStyle = theme === 'light' ? '#064E42' : '#F3CF68';
-    g.font = '800 22px system-ui, -apple-system, sans-serif';
+    g.font = `800 ${Math.round(22 * uiScale)}px system-ui, -apple-system, sans-serif`;
     g.textAlign = 'start';
-    g.fillText('Das Wort / المصطلح', 54, 88);
-    g.fillText('Bedeutung & Beispiel / المعنى والمثال', W * 0.44 + 24, 88);
+    g.fillText('Das Wort / المصطلح', 54 * uiScale, 88 * uiScale);
+    g.fillText('Bedeutung & Beispiel / المعنى والمثال', W * 0.44 + 24 * uiScale, 88 * uiScale);
     g.restore();
   } else if (template === 'dialogue') {
     g.save();
@@ -701,25 +719,26 @@ function drawBoardBackdrop(
     const cardBorder = theme === 'light' ? 'rgba(6,78,66,0.18)' : 'rgba(62,242,223,0.22)';
     g.fillStyle = cardBg;
     g.strokeStyle = cardBorder;
-    g.lineWidth = 2;
-    drawRoundedRect(g, 42, 46, W * 0.44, H - 92, 18);
+    g.lineWidth = 2 * uiScale;
+    drawRoundedRect(g, 42 * uiScale, 46 * uiScale, W * 0.44, H - 92 * uiScale, 18 * uiScale);
     g.fill();
     g.stroke();
-    drawRoundedRect(g, W * 0.52, 46, W * 0.44, H - 92, 18);
+    drawRoundedRect(g, W * 0.52, 46 * uiScale, W * 0.44, H - 92 * uiScale, 18 * uiScale);
     g.fill();
     g.stroke();
     g.fillStyle = theme === 'light' ? '#064E42' : '#3EF2DF';
-    g.font = '800 22px system-ui, -apple-system, sans-serif';
+    g.font = `800 ${Math.round(22 * uiScale)}px system-ui, -apple-system, sans-serif`;
     g.textAlign = 'start';
-    g.fillText('Person A', 66, 86);
+    g.fillText('Person A', 66 * uiScale, 86 * uiScale);
     g.fillStyle = theme === 'light' ? '#A46F10' : '#F3CF68';
-    g.fillText('Person B', W * 0.52 + 24, 86);
+    g.fillText('Person B', W * 0.52 + 24 * uiScale, 86 * uiScale);
     g.restore();
   }
 
   g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.12)' : 'rgba(62,242,223,0.18)';
-  g.lineWidth = 2;
-  g.strokeRect(12, 12, W - 24, H - 24);
+  g.lineWidth = 2 * uiScale;
+  const inset = 12 * uiScale;
+  g.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
 }
 
 function formatVideoTime(sec: number): string {
@@ -810,6 +829,9 @@ export function useLessonPresenter(opts: {
   const [slideAudioPlaying, setSlideAudioPlaying] = useState(false);
 
   // 4-Layer Pipeline: base (slide/bg/pdf/pptx) -> composite (base + stickers/video + text + ink) -> canvas
+  const stageSizeRef = useRef({ w: STAGE_HD_W, h: STAGE_HD_H });
+  const [stageAspect, setStageAspect] = useState({ w: STAGE_HD_W, h: STAGE_HD_H });
+  const [pdfFitMode, setPdfFitMode] = useState<'fit-page' | 'fit-width'>('fit-page');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -894,22 +916,24 @@ export function useLessonPresenter(opts: {
   }, []);
 
   const ensureCanvases = useCallback(() => {
+    const targetW = stageSizeRef.current.w;
+    const targetH = stageSizeRef.current.h;
     if (!canvasRef.current) {
       const c = document.createElement('canvas');
-      c.width = 1280;
-      c.height = 720;
+      c.width = targetW;
+      c.height = targetH;
       canvasRef.current = c;
     }
     if (!baseCanvasRef.current) {
       const b = document.createElement('canvas');
-      b.width = 1280;
-      b.height = 720;
+      b.width = targetW;
+      b.height = targetH;
       baseCanvasRef.current = b;
     }
     if (!inkCanvasRef.current) {
       const i = document.createElement('canvas');
-      i.width = 1280;
-      i.height = 720;
+      i.width = targetW;
+      i.height = targetH;
       inkCanvasRef.current = i;
     }
     return {
@@ -918,6 +942,30 @@ export function useLessonPresenter(opts: {
       ink: inkCanvasRef.current,
     };
   }, []);
+
+  const setStageResolution = useCallback(
+    (w: number, h: number) => {
+      const rw = Math.max(640, Math.round(w));
+      const rh = Math.max(480, Math.round(h));
+      if (stageSizeRef.current.w === rw && stageSizeRef.current.h === rh) return;
+      stageSizeRef.current = { w: rw, h: rh };
+      const { canvas, base, ink } = ensureCanvases();
+      if (canvas.width !== rw || canvas.height !== rh) {
+        canvas.width = rw;
+        canvas.height = rh;
+      }
+      if (base.width !== rw || base.height !== rh) {
+        base.width = rw;
+        base.height = rh;
+      }
+      if (ink.width !== rw || ink.height !== rh) {
+        ink.width = rw;
+        ink.height = rh;
+      }
+      setStageAspect({ w: rw, h: rh });
+    },
+    [ensureCanvases]
+  );
 
   const currentLabel = useCallback((): string => {
     const src = sourceRef.current;
@@ -965,30 +1013,31 @@ export function useLessonPresenter(opts: {
       const start = Math.max(0, lastDrawnPointIdxRef.current);
       if (pts.length === 0) return;
 
+      const W = ink.width;
+      const H = ink.height;
+      const uiScale = W / 1280;
+
       g.save();
       if (stroke.tool === 'eraser') {
         g.globalCompositeOperation = 'destination-out';
         g.lineCap = 'round';
         g.lineJoin = 'round';
         g.strokeStyle = 'rgba(0,0,0,1)';
-        g.lineWidth = Math.max(14, stroke.size * 3.4);
+        g.lineWidth = Math.max(14, stroke.size * 3.4) * uiScale;
       } else if (stroke.tool === 'highlighter') {
         g.globalCompositeOperation = 'source-over';
         g.lineCap = 'square';
         g.lineJoin = 'round';
         g.globalAlpha = 0.34;
         g.strokeStyle = stroke.color;
-        g.lineWidth = Math.max(18, stroke.size * 3.8);
+        g.lineWidth = Math.max(18, stroke.size * 3.8) * uiScale;
       } else {
         g.globalCompositeOperation = 'source-over';
         g.lineCap = 'round';
         g.lineJoin = 'round';
         g.strokeStyle = stroke.color;
-        g.lineWidth = stroke.size;
+        g.lineWidth = stroke.size * uiScale;
       }
-
-      const W = ink.width;
-      const H = ink.height;
 
       if (pts.length === 1) {
         g.beginPath();
@@ -1032,7 +1081,10 @@ export function useLessonPresenter(opts: {
     if (!ctx) return;
     const W = canvas.width;
     const H = canvas.height;
+    const uiScale = W / 1280;
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, W, H);
     ctx.save();
     const z = zoomRef.current;
@@ -1044,14 +1096,14 @@ export function useLessonPresenter(opts: {
     // 1. Base backdrop / PDF / PPTX / Text slide
     ctx.drawImage(base, 0, 0, W, H);
 
-    // 2. Pinned image stickers (free draggable collage!)
+    // 2. Pinned image stickers (free draggable collage at full sharpness!)
     for (const st of stickersRef.current) {
       const sx = st.x * W;
       const sy = st.y * H;
       const sw = st.w * W;
       const sh = st.h * H;
       ctx.save();
-      drawRoundedRect(ctx, sx, sy, sw, sh, 12);
+      drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
       ctx.fillStyle = 'rgba(4,20,30,0.65)';
       ctx.fill();
       ctx.clip();
@@ -1065,8 +1117,8 @@ export function useLessonPresenter(opts: {
 
       ctx.save();
       ctx.strokeStyle = 'rgba(229,185,79,0.5)';
-      ctx.lineWidth = 2;
-      drawRoundedRect(ctx, sx, sy, sw, sh, 12);
+      ctx.lineWidth = 2 * uiScale;
+      drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
       ctx.stroke();
       ctx.restore();
     }
@@ -1074,8 +1126,8 @@ export function useLessonPresenter(opts: {
     // 3. Live Video Frame (Fullscreen Fit/Cover OR Resizable Sticker)
     const vid = boardVideoRef.current;
     if (vid && vid.el.readyState >= 2) {
-      const vw = vid.el.videoWidth || 1280;
-      const vh = vid.el.videoHeight || 720;
+      const vw = vid.el.videoWidth || STAGE_HD_W;
+      const vh = vid.el.videoHeight || STAGE_HD_H;
       const fitMode = videoFitModeRef.current;
       if (fitMode === 'sticker') {
         const vb = videoBoxRef.current;
@@ -1085,7 +1137,7 @@ export function useLessonPresenter(opts: {
         const bh = vb.h * H;
         ctx.save();
         ctx.fillStyle = '#020B12';
-        drawRoundedRect(ctx, bx, by, bw, bh, 14);
+        drawRoundedRect(ctx, bx, by, bw, bh, 14 * uiScale);
         ctx.fill();
         ctx.clip();
         const sc = Math.min(bw / vw, bh / vh);
@@ -1095,18 +1147,16 @@ export function useLessonPresenter(opts: {
         ctx.restore();
         ctx.save();
         ctx.strokeStyle = 'rgba(62,242,223,0.55)';
-        ctx.lineWidth = 2.5;
-        drawRoundedRect(ctx, bx, by, bw, bh, 14);
+        ctx.lineWidth = 2.5 * uiScale;
+        drawRoundedRect(ctx, bx, by, bw, bh, 14 * uiScale);
         ctx.stroke();
         ctx.restore();
       } else if (fitMode === 'cover') {
-        // Edge-to-edge full screen video (zero borders!)
         const sc = Math.max(W / vw, H / vh);
         const dw = vw * sc;
         const dh = vh * sc;
         ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
       } else {
-        // Fullscreen crisp Fit with soft ambient backdrop behind vertical video
         if (Math.abs(vw / vh - W / H) > 0.15) {
           ctx.save();
           ctx.filter = 'blur(26px) brightness(0.45)';
@@ -1130,14 +1180,14 @@ export function useLessonPresenter(opts: {
     ctx.drawImage(ink, 0, 0, W, H);
     ctx.restore();
 
-    // 6. Presentation Spotlight Reveal Curtain (when enabled by presenter!)
+    // 6. Presentation Spotlight Reveal Curtain
     if (curtainOpenRef.current && !spotlightIdRef.current) {
       const cy = Math.max(0.05, Math.min(0.95, curtainFracRef.current)) * H;
       ctx.save();
       ctx.fillStyle = 'rgba(2, 14, 22, 0.94)';
       ctx.fillRect(0, cy, W, H - cy);
       ctx.strokeStyle = '#F3CF68';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * uiScale;
       ctx.beginPath();
       ctx.moveTo(0, cy);
       ctx.lineTo(W, cy);
@@ -1145,71 +1195,72 @@ export function useLessonPresenter(opts: {
       ctx.restore();
     }
 
-    // 7. Broadcast Lesson Timer Badge (visible to all participants on the composite frame)
+    // 7. Broadcast Lesson Timer Badge
     if (timerRemRef.current > 0) {
       const lbl = formatVideoTime(timerRemRef.current);
       ctx.save();
-      drawRoundedRect(ctx, W - 134, 20, 114, 40, 20);
+      drawRoundedRect(ctx, W - 134 * uiScale, 20 * uiScale, 114 * uiScale, 40 * uiScale, 20 * uiScale);
       ctx.fillStyle = 'rgba(3, 19, 29, 0.85)';
       ctx.fill();
       ctx.strokeStyle = timerRemRef.current <= 10 ? '#FF453A' : '#F3CF68';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.5 * uiScale;
       ctx.stroke();
       ctx.fillStyle = timerRemRef.current <= 10 ? '#FCA5A5' : '#F3CF68';
-      ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+      ctx.font = `800 ${Math.round(22 * uiScale)}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(lbl, W - 77, 41);
+      ctx.fillText(lbl, W - 77 * uiScale, 41 * uiScale);
       ctx.restore();
     }
 
-    // 8. Spotlight Lightbox Popup (when teacher taps a pinned sticker to inspect full screen!)
+    // 8. Spotlight Lightbox Popup
     if (spotlightIdRef.current) {
       const spot = stickersRef.current.find((s) => s.id === spotlightIdRef.current);
       if (spot) {
         ctx.save();
         ctx.fillStyle = 'rgba(2, 12, 18, 0.88)';
         ctx.fillRect(0, 0, W, H);
-        const iw = spot.el.naturalWidth || spot.el.width || 1280;
-        const ih = spot.el.naturalHeight || spot.el.height || 720;
-        const maxW = W * 0.92;
-        const maxH = H * 0.88;
+        const iw = spot.el.naturalWidth || spot.el.width || W;
+        const ih = spot.el.naturalHeight || spot.el.height || H;
+        const maxW = W * 0.94;
+        const maxH = H * 0.92;
         const sc = Math.min(maxW / iw, maxH / ih);
         const dw = iw * sc;
         const dh = ih * sc;
         const dx = (W - dw) / 2;
         const dy = (H - dh) / 2;
-        drawRoundedRect(ctx, dx - 6, dy - 6, dw + 12, dh + 12, 16);
+        drawRoundedRect(ctx, dx - 6 * uiScale, dy - 6 * uiScale, dw + 12 * uiScale, dh + 12 * uiScale, 16 * uiScale);
         ctx.fillStyle = '#06222E';
         ctx.fill();
         ctx.strokeStyle = '#F3CF68';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 3 * uiScale;
         ctx.stroke();
         ctx.drawImage(spot.el, dx, dy, dw, dh);
         ctx.restore();
       }
     }
 
-    // 9. Broadcast Red Laser Pointer (in screen space so tip always tracks pointer!)
+    // 9. Broadcast Red Laser Pointer
     const lp = laserPosRef.current;
     if (lp) {
       const lx = ((lp.x + p.x - 0.5) * z + 0.5) * W;
       const ly = ((lp.y + p.y - 0.5) * z + 0.5) * H;
-      const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, 28);
+      const rad = 28 * uiScale;
+      const grad = ctx.createRadialGradient(lx, ly, 2 * uiScale, lx, ly, rad);
       grad.addColorStop(0, 'rgba(255, 59, 48, 0.96)');
       grad.addColorStop(0.4, 'rgba(255, 59, 48, 0.45)');
       grad.addColorStop(1, 'rgba(255, 59, 48, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(lx, ly, 28, 0, Math.PI * 2);
+      ctx.arc(lx, ly, rad, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.arc(lx, ly, 5.5, 0, Math.PI * 2);
+      ctx.arc(lx, ly, 5.5 * uiScale, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#FF3B30';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3 * uiScale;
       ctx.stroke();
     }
   }, [ensureCanvases]);
@@ -1332,7 +1383,7 @@ export function useLessonPresenter(opts: {
     return () => window.clearInterval(id);
   }, [timerRunning]);
 
-  // Render static base layer (board backdrop, LRU-cached PDF + neighbor preload, PPTX slide, or text slide)
+  // Render static base layer (high-DPI LRU-cached PDF + neighbor preload, 1080p PPTX slide, text, or board)
   useEffect(() => {
     if (!source) return;
     let cancelled = false;
@@ -1343,35 +1394,53 @@ export function useLessonPresenter(opts: {
       docTitle: string,
       numPages: number,
       pgNum: number,
-      W: number,
-      H: number
+      targetW: number,
+      targetH: number
     ): Promise<HTMLCanvasElement | null> => {
-      const cacheKey = `${docTitle}::${numPages}::${pgNum}`;
+      const pdfPage = await pdfDoc.getPage(pgNum);
+      const vp0 = pdfPage.getViewport({ scale: 1 });
+      const isPortraitPage = vp0.height > vp0.width * 1.05;
+      const desiredW = isPortraitPage ? 1520 : STAGE_HD_W;
+      const desiredH = isPortraitPage
+        ? Math.min(2400, Math.max(1520, Math.round(1520 * (vp0.height / vp0.width))))
+        : STAGE_HD_H;
+      const W = targetW > 0 ? desiredW : desiredW;
+      const H = targetH > 0 ? desiredH : desiredH;
+
+      const cacheKey = `${docTitle}::${numPages}::${pgNum}::${W}x${H}`;
       const cached = pdfCacheRef.current.get(cacheKey);
       if (cached) {
-        // Refresh LRU order
         pdfCacheRef.current.delete(cacheKey);
         pdfCacheRef.current.set(cacheKey, cached);
         return cached;
       }
-      const pdfPage = await pdfDoc.getPage(pgNum);
-      const vp0 = pdfPage.getViewport({ scale: 1 });
+
       const fitScale = Math.min(W / vp0.width, H / vp0.height);
-      const hiResScale = Math.min(2.6, Math.max(1.15, fitScale * 1.55));
+      const dprBoost =
+        typeof window !== 'undefined' ? Math.min(2.0, Math.max(1.25, window.devicePixelRatio || 1.25)) : 1.5;
+      const maxBufferScale = 3200 / Math.max(vp0.width, vp0.height);
+      const hiResScale = Math.min(maxBufferScale, Math.max(fitScale * dprBoost, 1.5));
       const vp = pdfPage.getViewport({ scale: hiResScale });
+
       const pageCanvas = document.createElement('canvas');
       pageCanvas.width = W;
       pageCanvas.height = H;
       const pgCtx = pageCanvas.getContext('2d');
       if (!pgCtx) return null;
+      pgCtx.imageSmoothingEnabled = true;
+      pgCtx.imageSmoothingQuality = 'high';
       pgCtx.fillStyle = '#061520';
       pgCtx.fillRect(0, 0, W, H);
+
       const tmp = document.createElement('canvas');
       tmp.width = Math.ceil(vp.width);
       tmp.height = Math.ceil(vp.height);
       const tg = tmp.getContext('2d');
       if (!tg) return null;
+      tg.imageSmoothingEnabled = true;
+      tg.imageSmoothingQuality = 'high';
       await pdfPage.render({ canvas: tmp, canvasContext: tg, viewport: vp }).promise;
+
       const dw = vp0.width * fitScale;
       const dh = vp0.height * fitScale;
       pgCtx.drawImage(tmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
@@ -1384,27 +1453,28 @@ export function useLessonPresenter(opts: {
     };
 
     const renderBase = async () => {
-      const { base } = ensureCanvases();
-      const g = base.getContext('2d');
-      if (!g) return;
-      const W = base.width;
-      const H = base.height;
-
       if (source.kind === 'pdf') {
-        g.fillStyle = '#061520';
-        g.fillRect(0, 0, W, H);
         try {
           const rendered = await renderPdfPageToCanvas(
             source.doc,
             source.title,
             source.numPages,
             page,
-            W,
-            H
+            stageSizeRef.current.w,
+            stageSizeRef.current.h
           );
           if (cancelled) return;
           if (rendered) {
-            g.drawImage(rendered, 0, 0, W, H);
+            setStageResolution(rendered.width, rendered.height);
+            const { base } = ensureCanvases();
+            const g = base.getContext('2d');
+            if (g) {
+              g.imageSmoothingEnabled = true;
+              g.imageSmoothingQuality = 'high';
+              g.fillStyle = '#061520';
+              g.fillRect(0, 0, base.width, base.height);
+              g.drawImage(rendered, 0, 0, base.width, base.height);
+            }
           }
           // Preload next & previous pages asynchronously without competing with active speech frames
           preloadTimer = window.setTimeout(() => {
@@ -1413,77 +1483,99 @@ export function useLessonPresenter(opts: {
             void (async () => {
               for (const n of targets) {
                 if (cancelled || sourceRef.current !== source) break;
-                const k = `${source.title}::${source.numPages}::${n}`;
+                const k = `${source.title}::${source.numPages}::${n}::${stageSizeRef.current.w}x${stageSizeRef.current.h}`;
                 if (!pdfCacheRef.current.has(k)) {
-                  await renderPdfPageToCanvas(source.doc, source.title, source.numPages, n, W, H).catch(
-                    () => null
-                  );
+                  await renderPdfPageToCanvas(
+                    source.doc,
+                    source.title,
+                    source.numPages,
+                    n,
+                    stageSizeRef.current.w,
+                    stageSizeRef.current.h
+                  ).catch(() => null);
                 }
               }
             })();
           }, 120);
         } catch {
-          g.fillStyle = '#FFFFFF';
-          g.font = 'bold 28px sans-serif';
-          g.textAlign = 'center';
-          g.fillText(source.title, W / 2, H / 2);
-        }
-      } else if (source.kind === 'pptx') {
-        const slide = source.deck.slides[page - 1];
-        if (slide) {
-          renderPptxSlideToCanvas(g, slide, W, H);
-        }
-      } else if (source.kind === 'text') {
-        const grad = g.createLinearGradient(0, 0, W, H);
-        grad.addColorStop(0, '#071C2B');
-        grad.addColorStop(1, '#032F2A');
-        g.fillStyle = grad;
-        g.fillRect(0, 0, W, H);
-
-        g.fillStyle = '#E5B94F';
-        g.font = 'bold 26px system-ui, -apple-system, sans-serif';
-        g.textAlign = 'start';
-        g.fillText(`${source.title} — ${page}/${source.pages.length}`, 56, 62);
-
-        g.strokeStyle = 'rgba(229,185,79,0.35)';
-        g.lineWidth = 2;
-        g.beginPath();
-        g.moveTo(56, 82);
-        g.lineTo(W - 56, 82);
-        g.stroke();
-
-        const lines = source.pages[page - 1] || [];
-        const fontSize = 28;
-        g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
-        g.fillStyle = '#F8F6EF';
-        let y = 132;
-        for (const ln of lines) {
-          g.fillText(ln, 56, y, W - 112);
-          y += fontSize * 1.45;
-          if (y > H - 40) break;
-        }
-      } else if (source.kind === 'board') {
-        drawBoardBackdrop(g, W, H, source.theme, source.template || 'blank');
-        if (source.heading.trim() || source.body.trim()) {
-          let curY = 72;
-          if (source.heading.trim()) {
-            g.fillStyle = source.theme === 'light' ? '#071C2B' : '#FFFFFF';
-            g.font = '800 38px system-ui, -apple-system, sans-serif';
-            g.textAlign = 'start';
-            g.fillText(source.heading, 54, curY, W - 108);
-            curY += 22;
-            g.fillStyle = source.theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(229,185,79,0.55)';
-            g.fillRect(54, curY, 160, 4);
-            curY += 44;
+          const { base } = ensureCanvases();
+          const g = base.getContext('2d');
+          if (g) {
+            g.fillStyle = '#FFFFFF';
+            g.font = 'bold 34px sans-serif';
+            g.textAlign = 'center';
+            g.fillText(source.title, base.width / 2, base.height / 2);
           }
-          if (source.body.trim()) {
-            g.font = '600 28px system-ui, -apple-system, sans-serif';
-            g.fillStyle = source.theme === 'light' ? '#17332E' : '#F2F7F6';
-            const wrapped = wrapCanvasLines(g, source.body, W - 108);
-            for (const ln of wrapped) {
-              g.fillText(ln, 54, curY, W - 108);
-              curY += 28 * 1.48;
-              if (curY > H - 44) break;
+        }
+      } else {
+        setStageResolution(STAGE_HD_W, STAGE_HD_H);
+        const { base } = ensureCanvases();
+        const g = base.getContext('2d');
+        if (!g) return;
+        const W = base.width;
+        const H = base.height;
+        const uiScale = W / 1280;
+        g.imageSmoothingEnabled = true;
+        g.imageSmoothingQuality = 'high';
+
+        if (source.kind === 'pptx') {
+          const slide = source.deck.slides[page - 1];
+          if (slide) {
+            renderPptxSlideToCanvas(g, slide, W, H);
+          }
+        } else if (source.kind === 'text') {
+          const grad = g.createLinearGradient(0, 0, W, H);
+          grad.addColorStop(0, '#071C2B');
+          grad.addColorStop(1, '#032F2A');
+          g.fillStyle = grad;
+          g.fillRect(0, 0, W, H);
+
+          g.fillStyle = '#E5B94F';
+          g.font = `bold ${Math.round(26 * uiScale)}px system-ui, -apple-system, sans-serif`;
+          g.textAlign = 'start';
+          g.fillText(`${source.title} — ${page}/${source.pages.length}`, 56 * uiScale, 62 * uiScale);
+
+          g.strokeStyle = 'rgba(229,185,79,0.35)';
+          g.lineWidth = 2 * uiScale;
+          g.beginPath();
+          g.moveTo(56 * uiScale, 82 * uiScale);
+          g.lineTo(W - 56 * uiScale, 82 * uiScale);
+          g.stroke();
+
+          const lines = source.pages[page - 1] || [];
+          const fontSize = Math.round(28 * uiScale);
+          g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+          g.fillStyle = '#F8F6EF';
+          let y = 132 * uiScale;
+          for (const ln of lines) {
+            g.fillText(ln, 56 * uiScale, y, W - 112 * uiScale);
+            y += fontSize * 1.45;
+            if (y > H - 40 * uiScale) break;
+          }
+        } else if (source.kind === 'board') {
+          drawBoardBackdrop(g, W, H, source.theme, source.template || 'blank');
+          if (source.heading.trim() || source.body.trim()) {
+            let curY = 72 * uiScale;
+            if (source.heading.trim()) {
+              g.fillStyle = source.theme === 'light' ? '#071C2B' : '#FFFFFF';
+              g.font = `800 ${Math.round(38 * uiScale)}px system-ui, -apple-system, sans-serif`;
+              g.textAlign = 'start';
+              g.fillText(source.heading, 54 * uiScale, curY, W - 108 * uiScale);
+              curY += 22 * uiScale;
+              g.fillStyle = source.theme === 'light' ? 'rgba(6,78,66,0.22)' : 'rgba(229,185,79,0.55)';
+              g.fillRect(54 * uiScale, curY, 160 * uiScale, 4 * uiScale);
+              curY += 44 * uiScale;
+            }
+            if (source.body.trim()) {
+              const bodyFont = Math.round(28 * uiScale);
+              g.font = `600 ${bodyFont}px system-ui, -apple-system, sans-serif`;
+              g.fillStyle = source.theme === 'light' ? '#17332E' : '#F2F7F6';
+              const wrapped = wrapCanvasLines(g, source.body, W - 108 * uiScale);
+              for (const ln of wrapped) {
+                g.fillText(ln, 54 * uiScale, curY, W - 108 * uiScale);
+                curY += bodyFont * 1.48;
+                if (curY > H - 44 * uiScale) break;
+              }
             }
           }
         }
@@ -1499,7 +1591,7 @@ export function useLessonPresenter(opts: {
       cancelled = true;
       if (preloadTimer !== null) window.clearTimeout(preloadTimer);
     };
-  }, [source, page, ensureCanvases, redrawInkLayer, flushComposite]);
+  }, [source, page, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
 
   // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
   useEffect(() => {
@@ -1750,13 +1842,14 @@ export function useLessonPresenter(opts: {
           }
           URL.revokeObjectURL(url);
           const idx = existingCount + i;
-          // Smart grid placement so multiple pinned stickers never stack blindly
+          // Smart placement: generous full-stage sizing for single image presentation, grid for collages
           const col = idx % 2;
           const row = Math.floor(idx / 2) % 2;
-          const defaultW = existingCount === 0 && list.length === 1 ? 0.56 : 0.36;
-          const defaultH = existingCount === 0 && list.length === 1 ? 0.62 : 0.40;
-          const x = Math.min(0.62, 0.04 + col * 0.42);
-          const y = Math.min(0.55, 0.06 + row * 0.46);
+          const isSingle = existingCount === 0 && list.length === 1;
+          const defaultW = isSingle ? 0.94 : 0.38;
+          const defaultH = isSingle ? 0.94 : 0.42;
+          const x = isSingle ? 0.03 : Math.min(0.62, 0.04 + col * 0.42);
+          const y = isSingle ? 0.03 : Math.min(0.55, 0.06 + row * 0.46);
           loaded.push({
             id: nextId(),
             name: f.name,
@@ -2067,6 +2160,8 @@ export function useLessonPresenter(opts: {
           lower.endsWith('.pptx') ||
           first.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
         ) {
+          setStageResolution(STAGE_HD_W, STAGE_HD_H);
+          setPdfFitMode('fit-page');
           const deck = await parsePptxFile(first);
           const ok = await beginPresentingSource({
             kind: 'pptx',
@@ -2083,6 +2178,21 @@ export function useLessonPresenter(opts: {
           pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
           const bytes = new Uint8Array(await first.arrayBuffer());
           const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+          try {
+            const p1 = await doc.getPage(1);
+            const vp1 = p1.getViewport({ scale: 1 });
+            if (vp1.height > vp1.width * 1.05) {
+              setStageResolution(
+                1520,
+                Math.min(2400, Math.max(1520, Math.round(1520 * (vp1.height / vp1.width))))
+              );
+            } else {
+              setStageResolution(STAGE_HD_W, STAGE_HD_H);
+            }
+          } catch {
+            setStageResolution(STAGE_HD_W, STAGE_HD_H);
+          }
+          setPdfFitMode('fit-page');
           const ok = await beginPresentingSource({
             kind: 'pdf',
             title: first.name,
@@ -2092,13 +2202,16 @@ export function useLessonPresenter(opts: {
           return { ok, error: !ok };
         }
 
+        setStageResolution(STAGE_HD_W, STAGE_HD_H);
+        setPdfFitMode('fit-page');
         const txt = await first.text();
         const { base } = ensureCanvases();
         const g = base.getContext('2d');
+        const uiScale = base.width / 1280;
         let wrapped: string[] = [];
         if (g) {
-          g.font = '600 28px system-ui, -apple-system, sans-serif';
-          wrapped = wrapCanvasLines(g, txt, 1168);
+          g.font = `600 ${Math.round(28 * uiScale)}px system-ui, -apple-system, sans-serif`;
+          wrapped = wrapCanvasLines(g, txt, base.width - 112 * uiScale);
         } else {
           wrapped = txt.split(/\r?\n/);
         }
@@ -2115,7 +2228,15 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [addImagesToBoard, beginPresentingSource, disposeSlideAudio, disposeVideoOnly, ensureCanvases, loadVideoToBoard]
+    [
+      addImagesToBoard,
+      beginPresentingSource,
+      disposeSlideAudio,
+      disposeVideoOnly,
+      ensureCanvases,
+      loadVideoToBoard,
+      setStageResolution,
+    ]
   );
 
   const openLessonBoard = useCallback(
@@ -2515,14 +2636,17 @@ export function useLessonPresenter(opts: {
       rafCompositeRef.current = null;
     }
     if (inkCanvasRef.current) {
-      inkCanvasRef.current.getContext('2d')?.clearRect(0, 0, 1280, 720);
+      inkCanvasRef.current.getContext('2d')?.clearRect(0, 0, inkCanvasRef.current.width, inkCanvasRef.current.height);
     }
     if (baseCanvasRef.current) {
-      baseCanvasRef.current.getContext('2d')?.clearRect(0, 0, 1280, 720);
+      baseCanvasRef.current.getContext('2d')?.clearRect(0, 0, baseCanvasRef.current.width, baseCanvasRef.current.height);
     }
     if (canvasRef.current) {
-      canvasRef.current.getContext('2d')?.clearRect(0, 0, 1280, 720);
+      canvasRef.current.getContext('2d')?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
     }
+    stageSizeRef.current = { w: STAGE_HD_W, h: STAGE_HD_H };
+    setStageAspect({ w: STAGE_HD_W, h: STAGE_HD_H });
+    setPdfFitMode('fit-page');
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
@@ -2561,6 +2685,9 @@ export function useLessonPresenter(opts: {
     setPan,
     zoomBy,
     resetZoomPan,
+    stageAspect,
+    pdfFitMode,
+    setPdfFitMode,
     loadingFile,
     canvasElement: canvasRef.current,
     tool,
@@ -2629,10 +2756,9 @@ export function useLessonPresenter(opts: {
   };
 }
 
-// Compute actual rendered 16:9 canvas box inside container + convert pointer -> screen & board normalized
-function getCanvasBoxInContainer(container: HTMLDivElement) {
+// Compute actual rendered canvas box inside container using the live canvas rect when available
+function getCanvasBoxInContainer(container: HTMLDivElement, aspect = 16 / 9) {
   const rect = container.getBoundingClientRect();
-  const aspect = 16 / 9;
   let rw = rect.width;
   let rh = rw / aspect;
   if (rh > rect.height) {
@@ -2647,9 +2773,20 @@ function getCanvasBoxInContainer(container: HTMLDivElement) {
 function clientToScreenNorm(
   clientX: number,
   clientY: number,
-  container: HTMLDivElement
+  container: HTMLDivElement,
+  canvasEl?: HTMLCanvasElement | null
 ): { sx: number; sy: number } | null {
-  const { rect, rw, rh, ox, oy } = getCanvasBoxInContainer(container);
+  if (canvasEl && canvasEl.isConnected) {
+    const cRect = canvasEl.getBoundingClientRect();
+    if (cRect.width > 0 && cRect.height > 0) {
+      return {
+        sx: Math.max(0, Math.min(1, (clientX - cRect.left) / cRect.width)),
+        sy: Math.max(0, Math.min(1, (clientY - cRect.top) / cRect.height)),
+      };
+    }
+  }
+  const aspect = canvasEl && canvasEl.height > 0 ? canvasEl.width / canvasEl.height : 16 / 9;
+  const { rect, rw, rh, ox, oy } = getCanvasBoxInContainer(container, aspect);
   if (!rw || !rh) return null;
   return {
     sx: Math.max(0, Math.min(1, (clientX - (rect.left + ox)) / rw)),
@@ -2763,12 +2900,18 @@ export const ScreenShareStage: React.FC<{
     };
   }, [activeVideoStream, activeShare.startedAt, activeShare.sharerUserId]);
 
-  // Mount live 1280x720 presenter canvas locally with 0-latency feedback
+  // Mount live high-DPI presenter canvas locally with 0-latency feedback & responsive fit mode
   useEffect(() => {
     if (!isMine || !presenter.source || !presenter.canvasElement || !localCanvasHostRef.current) return;
     const host = localCanvasHostRef.current;
     const cvs = presenter.canvasElement;
-    cvs.className = 'h-full w-full object-contain select-none';
+    if (presenter.source.kind === 'pdf' && presenter.pdfFitMode === 'fit-width') {
+      cvs.className = 'block w-full h-auto select-none';
+    } else {
+      cvs.className = expanded
+        ? 'block max-h-[calc(100vh-120px)] max-w-full w-auto h-auto object-contain select-none'
+        : 'block max-h-[68vh] sm:max-h-[72vh] max-w-full w-auto h-auto object-contain select-none';
+    }
     host.innerHTML = '';
     host.appendChild(cvs);
     return () => {
@@ -2776,12 +2919,12 @@ export const ScreenShareStage: React.FC<{
         host.removeChild(cvs);
       }
     };
-  }, [isMine, presenter.source, presenter.canvasElement, expanded]);
+  }, [isMine, presenter.source, presenter.canvasElement, presenter.pdfFitMode, presenter.stageAspect, expanded]);
 
   // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source || !viewportRef.current) return;
-    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current, presenter.canvasElement);
     if (!scr) return;
     const pos = screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan);
     setOpenFlyout(null);
@@ -2805,7 +2948,7 @@ export const ScreenShareStage: React.FC<{
       // Hit-test text items first (on top), then stickers, then compact video, else pan if zoomed
       for (let i = presenter.textItems.length - 1; i >= 0; i--) {
         const tx = presenter.textItems[i];
-        const b = estimateTextNormBox(tx);
+        const b = estimateTextNormBox(tx, presenter.stageAspect.w, presenter.stageAspect.h);
         if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
           presenter.setSelectedObjectId(tx.id);
           dragOpRef.current = {
@@ -2914,7 +3057,7 @@ export const ScreenShareStage: React.FC<{
     if (!isMine || !presenter.source || !viewportRef.current) return;
 
     if (draggingCurtainRef.current) {
-      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current, presenter.canvasElement);
       if (scr) {
         presenter.setCurtainFraction(Math.max(0.06, Math.min(0.94, scr.sy)));
       }
@@ -2923,7 +3066,7 @@ export const ScreenShareStage: React.FC<{
 
     const drag = dragOpRef.current;
     if (drag) {
-      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
+      const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current, presenter.canvasElement);
       if (!scr) return;
       const dsx = (scr.sx - drag.startSx) / presenter.zoom;
       const dsy = (scr.sy - drag.startSy) / presenter.zoom;
@@ -2979,7 +3122,7 @@ export const ScreenShareStage: React.FC<{
     const list = rawEvents.length > 0 ? rawEvents : [nativeEv];
     const pts: Array<{ x: number; y: number }> = [];
     for (const ev of list) {
-      const scr = clientToScreenNorm(ev.clientX, ev.clientY, viewportRef.current);
+      const scr = clientToScreenNorm(ev.clientX, ev.clientY, viewportRef.current, presenter.canvasElement);
       if (scr) {
         pts.push(screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan));
       }
@@ -3162,265 +3305,295 @@ export const ScreenShareStage: React.FC<{
         </div>
       </div>
 
-      {/* Main Generous 16:9 Studio Viewport */}
-      <div
-        ref={viewportRef}
-        className={`relative flex items-center justify-center overflow-hidden bg-[#031018] ${
-          expanded
-            ? 'flex-1 rounded-b-xl'
-            : 'w-full aspect-video min-h-[250px] sm:min-h-[360px] lg:min-h-[450px] max-h-[60vh]'
-        } ${
-          hasInteractiveBoard
-            ? presenter.tool === 'select'
-              ? 'cursor-grab active:cursor-grabbing touch-none'
-              : 'cursor-crosshair touch-none'
-            : ''
-        }`}
-        onPointerDown={handleViewportPointerDown}
-        onPointerMove={handleViewportPointerMove}
-        onPointerUp={handleViewportPointerUp}
-        onPointerCancel={handleViewportPointerUp}
-      >
-        {hasInteractiveBoard ? (
-          <div ref={localCanvasHostRef} className="h-full w-full flex items-center justify-center touch-none" />
-        ) : (
-          <>
-            {activeVideoStream ? (
-              <video
-                key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                disableRemotePlayback
-                onLoadedMetadata={() => setVideoReady(true)}
-                onLoadedData={() => setVideoReady(true)}
-                onCanPlay={() => setVideoReady(true)}
-                onPlaying={() => setVideoReady(true)}
-                className={`h-full w-full object-contain transition-opacity duration-150 ${
-                  videoReady ? 'opacity-100 relative z-[1]' : 'opacity-0 pointer-events-none absolute inset-0'
+      {/* Main High-DPI Studio Viewport (Adaptive Landscape / Portrait PDF / Fit-Width Scroll) */}
+      <div className="relative flex-1 flex flex-col min-h-0">
+        <div
+          ref={viewportRef}
+          className={`relative flex justify-center bg-[#031018] ${
+            hasInteractiveBoard && presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width'
+              ? 'items-start overflow-y-auto overflow-x-hidden'
+              : 'items-center overflow-hidden'
+          } ${
+            expanded
+              ? 'flex-1 rounded-b-xl'
+              : 'w-full min-h-[300px] sm:min-h-[420px] lg:min-h-[520px] max-h-[72vh]'
+          } ${
+            hasInteractiveBoard
+              ? presenter.tool === 'select'
+                ? 'cursor-grab active:cursor-grabbing touch-none'
+                : 'cursor-crosshair touch-none'
+              : ''
+          }`}
+          onPointerDown={handleViewportPointerDown}
+          onPointerMove={handleViewportPointerMove}
+          onPointerUp={handleViewportPointerUp}
+          onPointerCancel={handleViewportPointerUp}
+        >
+          {hasInteractiveBoard ? (
+            <div
+              className={`relative inline-flex items-center justify-center leading-none ${
+                presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width' ? 'w-full' : 'max-w-full'
+              }`}
+            >
+              <div
+                ref={localCanvasHostRef}
+                className={`leading-none touch-none ${
+                  presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width' ? 'w-full' : ''
                 }`}
               />
-            ) : null}
-            {!videoReady && fallbackDataUrl ? (
-              <img
-                src={fallbackDataUrl}
-                alt={slideLabel || activeShare.title}
-                className="h-full w-full object-contain"
-              />
-            ) : null}
-            {!videoReady && !fallbackDataUrl ? (
-              <div className="flex flex-col items-center gap-2 text-center px-4 text-white/65">
-                <MonitorUp className="h-8 w-8 text-[#3EF2DF] animate-pulse" />
-                <p className="text-xs font-bold">{slideLabel || activeShare.title}</p>
-              </div>
-            ) : null}
-          </>
-        )}
 
-        {/* Presenter Interactive Reveal Curtain Handle */}
-        {hasInteractiveBoard && presenter.curtainOpen && !presenter.spotlightStickerId ? (
-          <div
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              draggingCurtainRef.current = true;
-            }}
-            className="absolute inset-x-0 z-10 flex items-center justify-center cursor-ns-resize py-2 -translate-y-1/2"
-            style={{ top: `${presenter.curtainFraction * 100}%` }}
-          >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F3CF68] bg-[#03131D]/90 px-3 py-0.5 text-[10px] font-extrabold text-[#F3CF68] shadow-xl">
-              <Eye className="h-3 w-3" /> {t.curtainDrag}
-            </span>
-          </div>
-        ) : null}
-
-        {/* Presenter-Only Selection Overlay for Resizable Image Sticker */}
-        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedSticker ? (
-          (() => {
-            const tl = boardToScreenPct(selectedSticker.x, selectedSticker.y, presenter.zoom, presenter.pan);
-            const br = boardToScreenPct(
-              selectedSticker.x + selectedSticker.w,
-              selectedSticker.y + selectedSticker.h,
-              presenter.zoom,
-              presenter.pan
-            );
-            return (
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                className="pointer-events-none absolute z-10 border-2 border-dashed border-[#F3CF68] rounded-xl"
-                style={{
-                  left: `${tl.leftPct}%`,
-                  top: `${tl.topPct}%`,
-                  width: `${Math.max(5, br.leftPct - tl.leftPct)}%`,
-                  height: `${Math.max(5, br.topPct - tl.topPct)}%`,
-                }}
-              >
-                <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-[#F3CF68]/50 px-1.5 py-0.5 shadow-lg">
-                  <button
-                    type="button"
-                    title={t.spotlightZoom}
-                    onClick={() => presenter.setSpotlightStickerId(selectedSticker.id)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-[#E5B94F] text-[#041B18]"
-                  >
-                    <ZoomIn className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    title={selectedSticker.w > 0.85 ? t.layoutSticker : t.layoutFull}
-                    onClick={() => presenter.toggleStickerSizePreset(selectedSticker.id)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white"
-                  >
-                    {selectedSticker.w > 0.85 ? <Columns2 className="h-3 w-3" /> : <Maximize className="h-3 w-3" />}
-                  </button>
-                  <button
-                    type="button"
-                    title={t.removeImg}
-                    onClick={() => presenter.removeSticker(selectedSticker.id)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-                {/* Bottom-End Resize Corner Handle */}
-                <button
-                  type="button"
-                  aria-label="Resize"
+              {/* Presenter Interactive Reveal Curtain Handle */}
+              {presenter.curtainOpen && !presenter.spotlightStickerId ? (
+                <div
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    if (!viewportRef.current) return;
-                    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
-                    if (!scr) return;
-                    dragOpRef.current = {
-                      kind: 'resize_sticker',
-                      id: selectedSticker.id,
-                      startSx: scr.sx,
-                      startSy: scr.sy,
-                      origX: selectedSticker.x,
-                      origY: selectedSticker.y,
-                      origW: selectedSticker.w,
-                      origH: selectedSticker.h,
-                      moved: true,
-                    };
+                    draggingCurtainRef.current = true;
                   }}
-                  className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#F3CF68] border-2 border-[#03131D] shadow cursor-nwse-resize"
-                />
-              </div>
-            );
-          })()
-        ) : null}
-
-        {/* Presenter-Only Selection Overlay for Compact Resizable Video Sticker */}
-        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedVideoBox ? (
-          (() => {
-            const tl = boardToScreenPct(selectedVideoBox.x, selectedVideoBox.y, presenter.zoom, presenter.pan);
-            const br = boardToScreenPct(
-              selectedVideoBox.x + selectedVideoBox.w,
-              selectedVideoBox.y + selectedVideoBox.h,
-              presenter.zoom,
-              presenter.pan
-            );
-            return (
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                className="pointer-events-none absolute z-10 border-2 border-dashed border-[#3EF2DF] rounded-xl"
-                style={{
-                  left: `${tl.leftPct}%`,
-                  top: `${tl.topPct}%`,
-                  width: `${Math.max(8, br.leftPct - tl.leftPct)}%`,
-                  height: `${Math.max(8, br.topPct - tl.topPct)}%`,
-                }}
-              >
-                <button
-                  type="button"
-                  aria-label="Resize video"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    if (!viewportRef.current) return;
-                    const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current);
-                    if (!scr) return;
-                    dragOpRef.current = {
-                      kind: 'resize_video',
-                      id: 'board-video',
-                      startSx: scr.sx,
-                      startSy: scr.sy,
-                      origX: selectedVideoBox.x,
-                      origY: selectedVideoBox.y,
-                      origW: selectedVideoBox.w,
-                      origH: selectedVideoBox.h,
-                      moved: true,
-                    };
-                  }}
-                  className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#3EF2DF] border-2 border-[#03131D] shadow cursor-nwse-resize"
-                />
-              </div>
-            );
-          })()
-        ) : null}
-
-        {/* Presenter-Only Selection Overlay for Movable/Scalable Box-Free Text */}
-        {hasInteractiveBoard && !presenter.spotlightStickerId && presenter.tool === 'select' && selectedText ? (
-          (() => {
-            const box = estimateTextNormBox(selectedText);
-            const tl = boardToScreenPct(box.x, box.y, presenter.zoom, presenter.pan);
-            const br = boardToScreenPct(box.x + box.w, box.y + box.h, presenter.zoom, presenter.pan);
-            return (
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                className="pointer-events-none absolute z-10 border border-dashed border-white/65 rounded-lg"
-                style={{
-                  left: `${tl.leftPct}%`,
-                  top: `${tl.topPct}%`,
-                  width: `${Math.max(6, br.leftPct - tl.leftPct)}%`,
-                  height: `${Math.max(6, br.topPct - tl.topPct)}%`,
-                }}
-              >
-                <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-white/25 px-1.5 py-0.5 shadow-lg">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      presenter.updateTextAnnotation(selectedText.id, {
-                        fontSize: Math.max(16, selectedText.fontSize - 5),
-                      })
-                    }
-                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
-                  >
-                    <Minus className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      presenter.updateTextAnnotation(selectedText.id, {
-                        fontSize: Math.min(92, selectedText.fontSize + 5),
-                      })
-                    }
-                    className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
-                  >
-                    <Plus className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTextDraftPos({ x: selectedText.x, y: selectedText.y, editId: selectedText.id });
-                      setTextDraft(selectedText.text);
-                    }}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF]/25 text-[#3EF2DF]"
-                  >
-                    <Edit3 className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => presenter.removeTextAnnotation(selectedText.id)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+                  className="absolute inset-x-0 z-10 flex items-center justify-center cursor-ns-resize py-2 -translate-y-1/2"
+                  style={{ top: `${presenter.curtainFraction * 100}%` }}
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F3CF68] bg-[#03131D]/90 px-3 py-0.5 text-[10px] font-extrabold text-[#F3CF68] shadow-xl">
+                    <Eye className="h-3 w-3" /> {t.curtainDrag}
+                  </span>
                 </div>
-              </div>
-            );
-          })()
-        ) : null}
+              ) : null}
 
-        {/* Close Spotlight Lightbox Button (when zoomed in on a specific image sticker) */}
+              {/* Presenter-Only Selection Overlay for Resizable Image Sticker */}
+              {!presenter.spotlightStickerId && presenter.tool === 'select' && selectedSticker ? (
+                (() => {
+                  const tl = boardToScreenPct(selectedSticker.x, selectedSticker.y, presenter.zoom, presenter.pan);
+                  const br = boardToScreenPct(
+                    selectedSticker.x + selectedSticker.w,
+                    selectedSticker.y + selectedSticker.h,
+                    presenter.zoom,
+                    presenter.pan
+                  );
+                  return (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="pointer-events-none absolute z-10 border-2 border-dashed border-[#F3CF68] rounded-xl"
+                      style={{
+                        left: `${tl.leftPct}%`,
+                        top: `${tl.topPct}%`,
+                        width: `${Math.max(5, br.leftPct - tl.leftPct)}%`,
+                        height: `${Math.max(5, br.topPct - tl.topPct)}%`,
+                      }}
+                    >
+                      <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-[#F3CF68]/50 px-1.5 py-0.5 shadow-lg">
+                        <button
+                          type="button"
+                          title={t.spotlightZoom}
+                          onClick={() => presenter.setSpotlightStickerId(selectedSticker.id)}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-[#E5B94F] text-[#041B18]"
+                        >
+                          <ZoomIn className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title={selectedSticker.w > 0.85 ? t.layoutSticker : t.layoutFull}
+                          onClick={() => presenter.toggleStickerSizePreset(selectedSticker.id)}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white"
+                        >
+                          {selectedSticker.w > 0.85 ? <Columns2 className="h-3 w-3" /> : <Maximize className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          title={t.removeImg}
+                          onClick={() => presenter.removeSticker(selectedSticker.id)}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="Resize"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          if (!viewportRef.current) return;
+                          const scr = clientToScreenNorm(
+                            e.clientX,
+                            e.clientY,
+                            viewportRef.current,
+                            presenter.canvasElement
+                          );
+                          if (!scr) return;
+                          dragOpRef.current = {
+                            kind: 'resize_sticker',
+                            id: selectedSticker.id,
+                            startSx: scr.sx,
+                            startSy: scr.sy,
+                            origX: selectedSticker.x,
+                            origY: selectedSticker.y,
+                            origW: selectedSticker.w,
+                            origH: selectedSticker.h,
+                            moved: true,
+                          };
+                        }}
+                        className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#F3CF68] border-2 border-[#03131D] shadow cursor-nwse-resize"
+                      />
+                    </div>
+                  );
+                })()
+              ) : null}
+
+              {/* Presenter-Only Selection Overlay for Compact Resizable Video Sticker */}
+              {!presenter.spotlightStickerId && presenter.tool === 'select' && selectedVideoBox ? (
+                (() => {
+                  const tl = boardToScreenPct(selectedVideoBox.x, selectedVideoBox.y, presenter.zoom, presenter.pan);
+                  const br = boardToScreenPct(
+                    selectedVideoBox.x + selectedVideoBox.w,
+                    selectedVideoBox.y + selectedVideoBox.h,
+                    presenter.zoom,
+                    presenter.pan
+                  );
+                  return (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="pointer-events-none absolute z-10 border-2 border-dashed border-[#3EF2DF] rounded-xl"
+                      style={{
+                        left: `${tl.leftPct}%`,
+                        top: `${tl.topPct}%`,
+                        width: `${Math.max(8, br.leftPct - tl.leftPct)}%`,
+                        height: `${Math.max(8, br.topPct - tl.topPct)}%`,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Resize video"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          if (!viewportRef.current) return;
+                          const scr = clientToScreenNorm(
+                            e.clientX,
+                            e.clientY,
+                            viewportRef.current,
+                            presenter.canvasElement
+                          );
+                          if (!scr) return;
+                          dragOpRef.current = {
+                            kind: 'resize_video',
+                            id: 'board-video',
+                            startSx: scr.sx,
+                            startSy: scr.sy,
+                            origX: selectedVideoBox.x,
+                            origY: selectedVideoBox.y,
+                            origW: selectedVideoBox.w,
+                            origH: selectedVideoBox.h,
+                            moved: true,
+                          };
+                        }}
+                        className="pointer-events-auto absolute -bottom-2 -end-2 h-5 w-5 rounded-full bg-[#3EF2DF] border-2 border-[#03131D] shadow cursor-nwse-resize"
+                      />
+                    </div>
+                  );
+                })()
+              ) : null}
+
+              {/* Presenter-Only Selection Overlay for Movable/Scalable Box-Free Text */}
+              {!presenter.spotlightStickerId && presenter.tool === 'select' && selectedText ? (
+                (() => {
+                  const box = estimateTextNormBox(
+                    selectedText,
+                    presenter.stageAspect.w,
+                    presenter.stageAspect.h
+                  );
+                  const tl = boardToScreenPct(box.x, box.y, presenter.zoom, presenter.pan);
+                  const br = boardToScreenPct(box.x + box.w, box.y + box.h, presenter.zoom, presenter.pan);
+                  return (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="pointer-events-none absolute z-10 border border-dashed border-white/65 rounded-lg"
+                      style={{
+                        left: `${tl.leftPct}%`,
+                        top: `${tl.topPct}%`,
+                        width: `${Math.max(6, br.leftPct - tl.leftPct)}%`,
+                        height: `${Math.max(6, br.topPct - tl.topPct)}%`,
+                      }}
+                    >
+                      <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/90 border border-white/25 px-1.5 py-0.5 shadow-lg">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            presenter.updateTextAnnotation(selectedText.id, {
+                              fontSize: Math.max(16, selectedText.fontSize - 5),
+                            })
+                          }
+                          className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            presenter.updateTextAnnotation(selectedText.id, {
+                              fontSize: Math.min(92, selectedText.fontSize + 5),
+                            })
+                          }
+                          className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white text-[10px] font-bold"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTextDraftPos({ x: selectedText.x, y: selectedText.y, editId: selectedText.id });
+                            setTextDraft(selectedText.text);
+                          }}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF]/25 text-[#3EF2DF]"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => presenter.removeTextAnnotation(selectedText.id)}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-red-600/80 text-white"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : null}
+            </div>
+          ) : (
+            <>
+              {activeVideoStream ? (
+                <video
+                  key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  disableRemotePlayback
+                  onLoadedMetadata={() => setVideoReady(true)}
+                  onLoadedData={() => setVideoReady(true)}
+                  onCanPlay={() => setVideoReady(true)}
+                  onPlaying={() => setVideoReady(true)}
+                  className={`h-full w-full object-contain transition-opacity duration-150 ${
+                    videoReady ? 'opacity-100 relative z-[1]' : 'opacity-0 pointer-events-none absolute inset-0'
+                  }`}
+                />
+              ) : null}
+              {!videoReady && fallbackDataUrl ? (
+                <img
+                  src={fallbackDataUrl}
+                  alt={slideLabel || activeShare.title}
+                  className="h-full w-full max-h-[72vh] object-contain"
+                />
+              ) : null}
+              {!videoReady && !fallbackDataUrl ? (
+                <div className="flex flex-col items-center gap-2 text-center px-4 text-white/65">
+                  <MonitorUp className="h-8 w-8 text-[#3EF2DF] animate-pulse" />
+                  <p className="text-xs font-bold">{slideLabel || activeShare.title}</p>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {/* Close Spotlight Lightbox Button (pinned inside outer non-scrolling container) */}
         {hasInteractiveBoard && presenter.spotlightStickerId ? (
           <button
             type="button"
@@ -3970,16 +4143,21 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav — zero overlap!) */}
+        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav + PDF Fit/Zoom) */}
         {hasInteractiveBoard &&
-        (presenter.stickers.length > 0 || presenter.boardVideo || presenter.totalPages > 1 || presenter.source?.kind === 'board') ? (
+        (presenter.stickers.length > 0 ||
+          presenter.boardVideo ||
+          presenter.totalPages > 1 ||
+          presenter.source?.kind === 'board' ||
+          presenter.source?.kind === 'pdf' ||
+          presenter.source?.kind === 'pptx') ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 max-w-[82%]"
+            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 max-w-[85%]"
           >
             {/* Multi-Page / PDF / PPTX Navigation + Direct Page Jump + Embedded Audio */}
             {presenter.totalPages > 1 || presenter.source?.kind === 'board' ? (
-              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/75 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
+              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/82 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
                 {presenter.totalPages > 1 ? (
                   <>
                     <button
@@ -4002,7 +4180,9 @@ export const ScreenShareStage: React.FC<{
                         }}
                         className="rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#F3CF68] hover:bg-white/20"
                       >
-                        {presenter.page} / {presenter.totalPages}
+                        <span dir="ltr" className="font-mono-num">
+                          {presenter.page} / {presenter.totalPages}
+                        </span>
                       </button>
                     ) : (
                       <div className="flex items-center gap-1">
@@ -4063,6 +4243,61 @@ export const ScreenShareStage: React.FC<{
                     <span>{t.slideAudio}</span>
                   </button>
                 ) : null}
+              </div>
+            ) : null}
+
+            {/* PDF / Scientific Slide Fit-to-Page, Fit-to-Width & Zoom Controls */}
+            {presenter.source?.kind === 'pdf' || presenter.source?.kind === 'pptx' ? (
+              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/82 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
+                {presenter.source.kind === 'pdf' ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      presenter.setPdfFitMode((m) => (m === 'fit-page' ? 'fit-width' : 'fit-page'))
+                    }
+                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#3EF2DF] hover:bg-white/20"
+                  >
+                    {presenter.pdfFitMode === 'fit-width' ? (
+                      <>
+                        <Minimize2 className="h-2.5 w-2.5" />
+                        <span>{t.fitPage}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize className="h-2.5 w-2.5" />
+                        <span>{t.fitWidth}</span>
+                      </>
+                    )}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={presenter.zoom <= 1}
+                  onClick={() => presenter.zoomBy(-0.25)}
+                  title={t.toolZoomOut}
+                  className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                >
+                  <ZoomOut className="h-3 w-3" />
+                </button>
+                {presenter.zoom > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => presenter.resetZoomPan()}
+                    title={t.toolZoomReset}
+                    className="rounded-full bg-white/10 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-[#F3CF68]"
+                  >
+                    {Math.round(presenter.zoom * 100)}%
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={presenter.zoom >= 3}
+                  onClick={() => presenter.zoomBy(0.25)}
+                  title={t.toolZoomIn}
+                  className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                >
+                  <ZoomIn className="h-3 w-3" />
+                </button>
               </div>
             ) : null}
 

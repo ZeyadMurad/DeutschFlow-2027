@@ -59,6 +59,25 @@ import {
 } from './liveSignaling.js';
 
 // ---------------------------------------------------------------------------
+// Recording authorization helper (§09 — Host / Owner / Moderator only)
+// ---------------------------------------------------------------------------
+
+export function isAuthorizedForRecordingAccess(params: {
+  viewerUserId: string;
+  hostId: string;
+  roomOwnerId: string;
+  participantRole?: string | null;
+  participantIsModerator?: boolean | null;
+}): boolean {
+  if (!params.viewerUserId) return false;
+  if (params.viewerUserId === params.hostId) return true;
+  if (params.viewerUserId === params.roomOwnerId) return true;
+  if (params.participantRole === 'host') return true;
+  if (params.participantIsModerator === true) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // Schema + topic seeding (idempotent; mirrors schema.sql additions)
 // ---------------------------------------------------------------------------
 
@@ -3393,11 +3412,19 @@ export function createLiveCommunityRouter(): express.Router {
       res.status(404).json({ error: 'الغرفة غير موجودة.' });
       return;
     }
-    const isMember =
-      room.owner_id === session.sub ||
-      (await query(`SELECT 1 FROM live_room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1`, [room.id, session.sub])).rows.length > 0;
-    if (!isMember) {
-      res.status(403).json({ error: 'تسجيلات الغرفة متاحة للمشاركين فيها فقط.' });
+    const modRow = await query<{ role: string; is_moderator: boolean }>(
+      `SELECT role, is_moderator FROM live_room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1`,
+      [room.id, session.sub]
+    );
+    const isRecordingManager = isAuthorizedForRecordingAccess({
+      viewerUserId: session.sub,
+      hostId: room.owner_id,
+      roomOwnerId: room.owner_id,
+      participantRole: modRow.rows[0]?.role,
+      participantIsModerator: modRow.rows[0]?.is_moderator,
+    });
+    if (!isRecordingManager) {
+      res.status(403).json({ error: 'مكتبة تسجيلات الغرفة متاحة للمضيف أو المشرف المصرّح له فقط.' });
       return;
     }
     const rows = await query<Record<string, unknown>>(
@@ -3425,7 +3452,12 @@ export function createLiveCommunityRouter(): express.Router {
        JOIN user_profiles up ON up.user_id = rec.host_id
        LEFT JOIN live_room_participants p ON p.room_id = rec.room_id AND p.user_id = $1
        WHERE rec.status <> 'deleted'
-         AND (rec.host_id = $1 OR r.owner_id = $1 OR p.user_id IS NOT NULL)
+         AND (
+           rec.host_id = $1
+           OR r.owner_id = $1
+           OR p.role = 'host'
+           OR p.is_moderator = true
+         )
        ORDER BY rec.created_at DESC LIMIT 50`,
       [session.sub]
     );
@@ -3453,9 +3485,13 @@ export function createLiveCommunityRouter(): express.Router {
       expires_at: string | null;
       host_id: string;
       room_id: string;
+      room_owner_id: string;
     }>(
-      `SELECT status, storage_driver, storage_key, mime_type, title, expires_at, host_id, room_id
-       FROM live_recordings WHERE id = $1 LIMIT 1`,
+      `SELECT rec.status, rec.storage_driver, rec.storage_key, rec.mime_type, rec.title, rec.expires_at,
+              rec.host_id, rec.room_id, r.owner_id AS room_owner_id
+       FROM live_recordings rec
+       JOIN live_rooms r ON r.id = rec.room_id
+       WHERE rec.id = $1 LIMIT 1`,
       [recId]
     );
     const rec = row.rows[0];
@@ -3468,9 +3504,17 @@ export function createLiveCommunityRouter(): express.Router {
       res.status(410).json({ error: 'انتهت مدة الاحتفاظ بهذا التسجيل.' });
       return;
     }
-    const authorized =
-      rec.host_id === claims.userId ||
-      (await query(`SELECT 1 FROM live_room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1`, [rec.room_id, claims.userId])).rows.length > 0;
+    const modRow = await query<{ role: string; is_moderator: boolean }>(
+      `SELECT role, is_moderator FROM live_room_participants WHERE room_id = $1 AND user_id = $2 LIMIT 1`,
+      [rec.room_id, claims.userId]
+    );
+    const authorized = isAuthorizedForRecordingAccess({
+      viewerUserId: claims.userId,
+      hostId: rec.host_id,
+      roomOwnerId: rec.room_owner_id,
+      participantRole: modRow.rows[0]?.role,
+      participantIsModerator: modRow.rows[0]?.is_moderator,
+    });
     if (!authorized) {
       res.status(403).json({ error: 'غير مصرح لك بالوصول لهذا التسجيل.' });
       return;

@@ -1,23 +1,21 @@
-// DeutschFlow Virtual Auditorium — Speaker Priority Engine, Left Speaker Rail & Right Presentation/Action Rail.
+// DeutschFlow Virtual Auditorium — Speaker Priority Engine, Left Speaker Rail & Collapsible Präsentation Sidebar.
 // Preserves 100% of existing roles, official user avatars, live WebRTC camera streams,
-// slide navigation, screen sharing, and recording permissions.
+// and complete multi-page/slide navigation (without duplicate action buttons or silent page caps).
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Crown,
-  Film,
-  Lock,
   Mic,
   MicOff,
   MonitorUp,
-  PenTool,
-  Radio,
+  PanelRightClose,
+  PanelRightOpen,
   Shield,
   Users,
-  Video,
-  VideoOff,
 } from 'lucide-react';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
 import { usernameAvatarUrl } from '../../services/accountApi';
@@ -75,11 +73,8 @@ const T_RAIL = {
     presentation: 'العرض التقديمي',
     slide: 'شريحة',
     page: 'صفحة',
-    whiteboard: 'السبورة',
-    shareScreen: 'مشاركة الشاشة',
-    camToggle: 'الكاميرا',
-    record: 'تسجيل',
-    recordings: 'التسجيلات',
+    collapseRail: 'إخفاء قائمة الشرائح',
+    expandRail: 'إظهار قائمة الشرائح',
   },
   en: {
     host: 'Host',
@@ -90,11 +85,8 @@ const T_RAIL = {
     presentation: 'Präsentation',
     slide: 'Slide',
     page: 'Page',
-    whiteboard: 'Whiteboard',
-    shareScreen: 'Share Screen',
-    camToggle: 'Camera',
-    record: 'Record',
-    recordings: 'Recordings',
+    collapseRail: 'Collapse presentation sidebar',
+    expandRail: 'Expand presentation sidebar',
   },
   de: {
     host: 'Gastgeber',
@@ -105,11 +97,8 @@ const T_RAIL = {
     presentation: 'Präsentation',
     slide: 'Folie',
     page: 'Seite',
-    whiteboard: 'Whiteboard',
-    shareScreen: 'Bildschirm teilen',
-    camToggle: 'Kamera ein/aus',
-    record: 'Aufnehmen',
-    recordings: 'Aufnahmen',
+    collapseRail: 'Präsentationsleiste einklappen',
+    expandRail: 'Präsentationsleiste ausklappen',
   },
 } as const;
 
@@ -256,7 +245,7 @@ export const AuditoriumLeftSpeakerRail: React.FC<{
   const overflow = speakers.slice(2);
 
   return (
-    <div className="flex w-full shrink-0 flex-col gap-2 md:w-[200px] lg:w-[216px]">
+    <div className="flex w-full shrink-0 flex-col gap-2 md:w-[196px] lg:w-[214px]">
       {/* Primary 2 vertical speaker slots matching reference left rail */}
       <div className="grid grid-cols-2 gap-2 md:grid-cols-1">
         {primary.map((peer) => {
@@ -323,106 +312,261 @@ export const AuditoriumLeftSpeakerRail: React.FC<{
   );
 };
 
-/** Miniature crisp PPTX slide canvas thumbnail for the right-side Präsentation preview rail. */
+/** Miniature crisp PPTX slide canvas thumbnail with IntersectionObserver lazy painting for large decks. */
 const PptxMiniThumbnail: React.FC<{ slide: PptxSlide; slideNum: number }> = ({ slide, slideNum }) => {
-  const ref = useRef<HTMLCanvasElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [visible, setVisible] = useState(slideNum <= 10);
+
   useEffect(() => {
-    const cv = ref.current;
+    if (visible) return;
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const cv = canvasRef.current;
     if (!cv) return;
     const g = cv.getContext('2d');
     if (!g) return;
     renderPptxSlideToCanvas(g, slide, cv.width, cv.height);
-  }, [slide]);
+  }, [slide, visible]);
 
   return (
-    <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-white">
-      <canvas ref={ref} width={320} height={180} className="h-full w-full object-cover" />
-      <span className="absolute bottom-1 end-1 rounded bg-black/70 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-white">
+    <div ref={wrapRef} className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#071C2B]">
+      <canvas ref={canvasRef} width={280} height={158} className="h-full w-full object-cover" />
+      <span
+        dir="ltr"
+        className="absolute bottom-1 end-1 rounded bg-black/75 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-white"
+      >
         {slideNum}
       </span>
     </div>
   );
 };
 
+/** Lazy-rendered crisp PDF page thumbnail using IntersectionObserver (renders all 50+ pages on demand without memory bloat). */
+const PdfMiniThumbnail: React.FC<{
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  doc: any;
+  pageNum: number;
+  pageLabel: string;
+}> = ({ doc, pageNum, pageLabel }) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [rendered, setRendered] = useState(false);
+  const [shouldRender, setShouldRender] = useState(pageNum <= 6);
+
+  useEffect(() => {
+    if (shouldRender) return;
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setShouldRender(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setShouldRender(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '180px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [shouldRender]);
+
+  useEffect(() => {
+    if (!shouldRender || rendered || !doc) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const pdfPage = await doc.getPage(pageNum);
+        if (cancelled) return;
+        const cv = canvasRef.current;
+        if (!cv) return;
+        const vp0 = pdfPage.getViewport({ scale: 1 });
+        const targetW = 200;
+        const scale = targetW / vp0.width;
+        const vp = pdfPage.getViewport({ scale });
+        cv.width = Math.ceil(vp.width);
+        cv.height = Math.ceil(vp.height);
+        const ctx = cv.getContext('2d');
+        if (!ctx) return;
+        await pdfPage.render({ canvas: cv, canvasContext: ctx, viewport: vp }).promise;
+        if (!cancelled) setRendered(true);
+      } catch {
+        // leave clean numeric fallback
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, pageNum, shouldRender, rendered]);
+
+  return (
+    <div ref={wrapRef} className="relative flex w-full flex-col overflow-hidden rounded-md bg-[#0A2530]">
+      <canvas
+        ref={canvasRef}
+        className={`w-full bg-white transition-opacity duration-150 ${rendered ? 'block opacity-100' : 'hidden'}`}
+      />
+      {!rendered && (
+        <div className="flex h-14 w-full items-center justify-center bg-[#062229] text-[10px] font-bold text-white/55">
+          {pageLabel} {pageNum}
+        </div>
+      )}
+      <span
+        dir="ltr"
+        className="absolute bottom-1 end-1 rounded bg-black/75 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-white"
+      >
+        {pageNum}
+      </span>
+    </div>
+  );
+};
+
+/**
+ * Collapsible & Complete Presentation Sidebar (§06 & §07):
+ * - No duplicated Whiteboard / Share / Camera / Record vertical bar!
+ * - Independently collapsible/expandable without unmounting ScreenShareStage or resetting state.
+ * - Shows ALL slides/pages from the authoritative document/deck metadata (no 25/40 truncation).
+ */
 export const AuditoriumRightRail: React.FC<{
   lang: UILanguage;
   presenter: ReturnType<typeof useLessonPresenter>;
-  isStage: boolean;
-  canMod: boolean;
   isMyShare: boolean;
-  hasActiveShare: boolean;
-  screenShareLocked: boolean;
-  isHost: boolean;
-  cameraState: 'off' | 'on' | 'requesting' | 'locked' | 'error';
-  cameraLocked: boolean;
-  isRecording: boolean;
-  onOpenWhiteboard: () => void;
-  onToggleScreenShare: () => void;
-  onToggleCamera: () => void;
-  onOpenRecording: () => void;
-}> = ({
-  lang,
-  presenter,
-  isStage,
-  canMod,
-  isMyShare,
-  hasActiveShare,
-  screenShareLocked,
-  isHost,
-  cameraState,
-  cameraLocked,
-  isRecording,
-  onOpenWhiteboard,
-  onToggleScreenShare,
-  onToggleCamera,
-  onOpenRecording,
-}) => {
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}> = ({ lang, presenter, isMyShare, collapsed, onToggleCollapse }) => {
   const t = T_RAIL[lang];
   const src = presenter.source;
+  const activeBtnRef = useRef<HTMLButtonElement | null>(null);
+
   const hasSlides = Boolean(
     isMyShare &&
       src &&
       (src.kind === 'pptx' || src.kind === 'pdf' || src.kind === 'text' || (src.kind === 'board' && presenter.totalPages > 1))
   );
 
-  return (
-    <div className="flex shrink-0 flex-col gap-2 md:flex-row">
-      {/* Compact horizontal slide/page switcher on small/tablet (< lg) */}
-      {hasSlides && src && (
-        <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 px-2 py-1.5 lg:hidden">
-          <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-extrabold text-[#3EF2DF]">
-            <MonitorUp className="h-3 w-3" />
-            <span>{t.presentation}</span>
-          </span>
-          {Array.from({ length: Math.min(25, presenter.totalPages) }, (_, idx) => {
-            const num = idx + 1;
-            const active = presenter.page === num;
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() => presenter.setPage(num)}
-                className={`shrink-0 rounded-md border px-2 py-1 font-mono-num text-[10px] font-bold transition ${
-                  active
-                    ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
-                    : 'border-white/10 bg-white/5 text-white/75'
-                }`}
-              >
-                {num}
-              </button>
-            );
-          })}
-        </div>
-      )}
+  // Keep active slide/page button scrolled into view without jumping page
+  useEffect(() => {
+    activeBtnRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [presenter.page, collapsed]);
 
-      {/* Slide / Presentation Thumbnails Strip ("Präsentation" matching reference on lg+) */}
-      {hasSlides && src && (
-        <div className="hidden lg:flex lg:w-[138px] xl:w-[154px] lg:flex-col rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 p-2">
-          <div className="mb-2 flex items-center gap-1.5 border-b border-white/10 pb-1.5 text-[11px] font-extrabold text-[#3EF2DF]">
-            <MonitorUp className="h-3.5 w-3.5" />
-            <span className="truncate">{t.presentation}</span>
+  if (!hasSlides || !src) return null;
+
+  const totalPages = Math.max(1, presenter.totalPages);
+  const allPages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
+
+  return (
+    <div className="flex shrink-0 flex-col gap-2">
+      {/* Compact horizontal slide/page switcher on small/tablet (< lg) — ALL pages included */}
+      <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 px-2 py-1.5 lg:hidden">
+        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-extrabold text-[#3EF2DF]">
+          <MonitorUp className="h-3 w-3" />
+          <span>{t.presentation}</span>
+          <span dir="ltr" className="rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[9.5px] text-[#F3CF68]">
+            {presenter.page}/{totalPages}
+          </span>
+        </span>
+        {allPages.map((num) => {
+          const active = presenter.page === num;
+          return (
+            <button
+              key={num}
+              type="button"
+              onClick={() => presenter.setPage(num)}
+              className={`shrink-0 rounded-md border px-2 py-1 font-mono-num text-[10px] font-bold transition ${
+                active
+                  ? 'border-[#F3CF68] bg-[#F3CF68]/22 text-[#F3CF68]'
+                  : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45'
+              }`}
+            >
+              {num}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop Collapsible Präsentation Rail (lg+) */}
+      {collapsed ? (
+        <div className="hidden lg:flex flex-col items-center justify-start">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title={t.expandRail}
+            aria-label={t.expandRail}
+            className="flex flex-col items-center gap-2 rounded-xl border border-[#3EF2DF]/30 bg-[#041B20]/92 px-2 py-3 text-[#3EF2DF] shadow-lg transition hover:border-[#F3CF68] hover:text-[#F3CF68]"
+          >
+            <PanelRightOpen className="h-4 w-4" />
+            <span
+              dir="ltr"
+              className="rounded-md bg-white/10 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-[#F3CF68]"
+            >
+              {presenter.page}/{totalPages}
+            </span>
+          </button>
+        </div>
+      ) : (
+        <aside
+          aria-label={t.presentation}
+          className="hidden lg:flex lg:w-[156px] xl:w-[172px] lg:flex-col rounded-xl border border-[#3EF2DF]/24 bg-[#041B20]/92 p-2 shadow-inner"
+        >
+          {/* Header with accurate LTR count badge and explicit collapse button */}
+          <div className="mb-2 flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
+            <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-extrabold text-[#3EF2DF]">
+              <MonitorUp className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t.presentation}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <span
+                dir="ltr"
+                className="rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-[#F3CF68]"
+              >
+                {presenter.page}/{totalPages}
+              </span>
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title={t.collapseRail}
+                aria-label={t.collapseRail}
+                className="grid h-6 w-6 place-items-center rounded-md text-white/75 hover:bg-white/10 hover:text-white"
+              >
+                <PanelRightClose className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="max-h-[300px] space-y-2 overflow-y-auto pe-0.5">
+
+          {/* Full Scrollable List of ALL slides/pages (0 arbitrary caps) */}
+          <div
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+                e.preventDefault();
+                presenter.setPage((p) => Math.min(totalPages, p + 1));
+              } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+                e.preventDefault();
+                presenter.setPage((p) => Math.max(1, p - 1));
+              }
+            }}
+            className="max-h-[440px] xl:max-h-[510px] space-y-2 overflow-y-auto pe-0.5 focus:outline-none"
+          >
             {src.kind === 'pptx'
               ? src.deck.slides.map((sl, idx) => {
                   const num = idx + 1;
@@ -430,120 +574,89 @@ export const AuditoriumRightRail: React.FC<{
                   return (
                     <button
                       key={num}
+                      ref={active ? activeBtnRef : undefined}
                       type="button"
                       onClick={() => presenter.setPage(num)}
+                      aria-current={active ? 'page' : undefined}
                       className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
                         active
-                          ? 'border-[#F3CF68] shadow-[0_0_12px_rgba(243,207,104,0.4)]'
-                          : 'border-white/10 opacity-75 hover:border-[#3EF2DF]/50 hover:opacity-100'
+                          ? 'border-[#F3CF68] shadow-[0_0_12px_rgba(243,207,104,0.45)]'
+                          : 'border-white/10 opacity-80 hover:border-[#3EF2DF]/50 hover:opacity-100'
                       }`}
                     >
                       <PptxMiniThumbnail slide={sl} slideNum={num} />
                     </button>
                   );
                 })
-              : Array.from({ length: Math.min(40, presenter.totalPages) }, (_, idx) => {
-                  const num = idx + 1;
-                  const active = presenter.page === num;
-                  return (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => presenter.setPage(num)}
-                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-xs font-bold transition ${
-                        active
-                          ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
-                          : 'border-white/10 bg-white/5 text-white/75 hover:border-[#3EF2DF]/45 hover:text-white'
-                      }`}
-                    >
-                      <span>
-                        {t.page} {num}
-                      </span>
-                      <span className="font-mono-num text-[10px] opacity-75">/{presenter.totalPages}</span>
-                    </button>
-                  );
-                })}
+              : src.kind === 'pdf'
+                ? allPages.map((num) => {
+                    const active = presenter.page === num;
+                    return (
+                      <button
+                        key={num}
+                        ref={active ? activeBtnRef : undefined}
+                        type="button"
+                        onClick={() => presenter.setPage(num)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
+                          active
+                            ? 'border-[#F3CF68] shadow-[0_0_12px_rgba(243,207,104,0.45)]'
+                            : 'border-white/12 opacity-85 hover:border-[#3EF2DF]/50 hover:opacity-100'
+                        }`}
+                      >
+                        <PdfMiniThumbnail doc={src.doc} pageNum={num} pageLabel={t.page} />
+                      </button>
+                    );
+                  })
+                : allPages.map((num) => {
+                    const active = presenter.page === num;
+                    return (
+                      <button
+                        key={num}
+                        ref={active ? activeBtnRef : undefined}
+                        type="button"
+                        onClick={() => presenter.setPage(num)}
+                        aria-current={active ? 'page' : undefined}
+                        className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-xs font-bold transition ${
+                          active
+                            ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
+                            : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45 hover:text-white'
+                        }`}
+                      >
+                        <span>
+                          {t.page} {num}
+                        </span>
+                        <span dir="ltr" className="font-mono-num text-[10px] opacity-75">
+                          /{totalPages}
+                        </span>
+                      </button>
+                    );
+                  })}
           </div>
-        </div>
+
+          {/* Quick prev/next footer inside rail matching reference chevron indicator */}
+          <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-white/10 pt-1.5">
+            <button
+              type="button"
+              disabled={presenter.page <= 1}
+              onClick={() => presenter.setPage((p) => Math.max(1, p - 1))}
+              className="grid h-6 flex-1 place-items-center rounded-md bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
+              aria-label="Prev slide"
+            >
+              <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+            </button>
+            <button
+              type="button"
+              disabled={presenter.page >= totalPages}
+              onClick={() => presenter.setPage((p) => Math.min(totalPages, p + 1))}
+              className="grid h-6 flex-1 place-items-center rounded-md bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
+              aria-label="Next slide"
+            >
+              <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
+            </button>
+          </div>
+        </aside>
       )}
-
-      {/* Vertical Frosted Glass Stage Quick Action Rail matching right column of 1000456481.png */}
-      <div className="grid w-full grid-cols-4 gap-1.5 rounded-xl border border-[#3EF2DF]/22 bg-[#041D21]/90 p-1.5 backdrop-blur-md md:flex md:w-[86px] md:flex-col md:justify-center">
-        {/* Whiteboard */}
-        <button
-          type="button"
-          onClick={onOpenWhiteboard}
-          disabled={!isHost && screenShareLocked && !isMyShare}
-          className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition disabled:opacity-45 ${
-            isMyShare && src?.kind === 'board'
-              ? 'border-[#3EF2DF]/70 bg-[#084442] text-[#3EF2DF]'
-              : 'border-white/10 bg-white/5 text-white/90 hover:border-[#3EF2DF]/45 hover:bg-white/10'
-          }`}
-        >
-          <PenTool className="h-4 w-4" />
-          <span className="text-[10px] font-bold leading-tight">{t.whiteboard}</span>
-        </button>
-
-        {/* Share Screen */}
-        <button
-          type="button"
-          onClick={onToggleScreenShare}
-          disabled={!isHost && screenShareLocked && !isMyShare}
-          className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition disabled:opacity-45 ${
-            isMyShare || hasActiveShare
-              ? 'border-[#F3CF68] bg-[#F3CF68]/15 text-[#F3CF68]'
-              : 'border-white/10 bg-white/5 text-white/90 hover:border-[#E5B94F]/55 hover:bg-white/10'
-          }`}
-        >
-          {!isHost && screenShareLocked && !isMyShare ? (
-            <Lock className="h-4 w-4 text-amber-300" />
-          ) : (
-            <MonitorUp className="h-4 w-4" />
-          )}
-          <span className="text-[10px] font-bold leading-tight">{t.shareScreen}</span>
-        </button>
-
-        {/* Camera On/Off — STRICT PERMISSION CHECK: active only for Host & Speakers */}
-        {isStage && (
-          <button
-            type="button"
-            onClick={onToggleCamera}
-            disabled={cameraState === 'requesting' || (cameraLocked && !isHost)}
-            className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition disabled:opacity-45 ${
-              cameraState === 'on'
-                ? 'border-[#3EF2DF]/70 bg-[#084442] text-[#3EF2DF]'
-                : 'border-white/10 bg-white/5 text-white/90 hover:border-[#3EF2DF]/45 hover:bg-white/10'
-            }`}
-          >
-            {cameraLocked && !isHost ? (
-              <Lock className="h-4 w-4 text-amber-300" />
-            ) : cameraState === 'on' ? (
-              <Video className="h-4 w-4" />
-            ) : (
-              <VideoOff className="h-4 w-4" />
-            )}
-            <span className="text-[10px] font-bold leading-tight">{t.camToggle}</span>
-          </button>
-        )}
-
-        {/* Record / Recordings Library */}
-        <button
-          type="button"
-          onClick={onOpenRecording}
-          className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-center transition ${
-            isRecording
-              ? 'border-red-400/75 bg-red-600/25 text-red-300'
-              : 'border-white/10 bg-white/5 text-white/90 hover:border-red-400/45 hover:bg-white/10'
-          }`}
-        >
-          {canMod ? (
-            <Radio className={`h-4 w-4 ${isRecording ? 'animate-pulse text-red-400' : 'text-red-400'}`} />
-          ) : (
-            <Film className="h-4 w-4 text-[#F3CF68]" />
-          )}
-          <span className="text-[10px] font-bold leading-tight">{canMod ? t.record : t.recordings}</span>
-        </button>
-      </div>
     </div>
   );
 };
