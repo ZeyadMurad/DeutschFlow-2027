@@ -100,11 +100,29 @@ export const AUDITORIUM_PERSONAS: AuditoriumPersonaSpec[] = [
     outfitAccent: '#E2E8F0',
     glasses: true,
   },
+  {
+    id: 'elena',
+    label: { ar: 'إيلينا · شعر أشقر ناعم', en: 'Elena · Blonde waves & teal knit', de: 'Elena · Blondes Haar & Strick' },
+    hairType: 'blonde-bob',
+    skinTone: '#EAC3AC',
+    skinShadow: '#C7997E',
+    hairColor: '#B88D48',
+    hairHighlight: '#E6C67D',
+    outfitMain: '#1B4947',
+    outfitAccent: '#3EF2DF',
+  },
+  {
+    id: 'tariq',
+    label: { ar: 'طارق · شعر مجعد وسترة دافئة', en: 'Tariq · Textured curls & jacket', de: 'Tariq · Lockiges Haar & Jacke' },
+    hairType: 'curly-afro',
+    skinTone: '#8C583A',
+    skinShadow: '#643A22',
+    hairColor: '#141316',
+    hairHighlight: '#36343D',
+    outfitMain: '#28363D',
+    outfitAccent: '#E5B94F',
+  },
 ];
-
-// NOTE: The adopted default listener figures are EXACTLY the seven reference-hall
-// characters (Ahmed, Aisha, David, Maria, Ali, Sara, Yusuf) extracted from the
-// reference auditorium render — one person + their theatre chair per option.
 
 const PERSONA_STORAGE_PREFIX = 'df_auditorium_persona_v1:';
 
@@ -150,15 +168,7 @@ export const AuditoriumPersonaFigure: React.FC<{
   personaId?: string | null;
   fallbackUserId?: string;
   className?: string;
-  /**
-   * Draw the theatre chair (headrest + back panel) behind the person so the figure
-   * reads as ONE "person + chair" unit exactly like the reference auditorium.
-   * The bottom edge of the artwork is the chair-back top line — the nameplate sits
-   * exactly there. Turn OFF only where a separate chair element already continues
-   * below (the 2.5D seat cards).
-   */
-  showChair?: boolean;
-}> = ({ personaId, fallbackUserId, className = 'w-full h-full', showChair = true }) => {
+}> = ({ personaId, fallbackUserId, className = 'w-full h-full' }) => {
   const uid = useId().replace(/:/g, '');
   const p = resolvePersona(personaId, fallbackUserId);
 
@@ -166,232 +176,173 @@ export const AuditoriumPersonaFigure: React.FC<{
   const hairGrad = `hair_${uid}`;
   const coatGrad = `coat_${uid}`;
   const hijabGrad = `hijab_${uid}`;
-  const chairGrad = `chair_${uid}`;
-  const chairHeadGrad = `chairhead_${uid}`;
-
-  const longHair = p.hairType === 'hijab-cream' || p.hairType === 'long-chestnut' || p.hairType === 'blonde-bob';
-
-  const hairArt = () => {
-    switch (p.hairType) {
-      case 'hijab-cream':
-        return (
-          <>
-            {/* Draped hijab head + flowing shoulder shawl */}
-            <path
-              d="M77 32 C77 12, 87 5, 100 5 C113 5, 123 12, 123 32 C123 46, 129 62, 137 77 C114 89, 86 89, 63 77 C71 62, 77 46, 77 32 Z"
-              fill={`url(#${hijabGrad})`}
-            />
-            {/* Natural fabric folds */}
-            <path
-              d="M84 44 Q100 53 116 43 M77 60 Q100 72 123 59 M85 75 Q100 81 116 75"
-              stroke="#8B7361"
-              strokeOpacity="0.45"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              fill="none"
-            />
-            <path
-              d="M85 14 Q100 8 115 14"
-              stroke="#FFFDF9"
-              strokeOpacity="0.55"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              fill="none"
-            />
-          </>
-        );
-      case 'long-chestnut':
-        return (
-          <>
-            <path
-              d="M75 33 C75 11, 86 4, 100 4 C114 4, 125 11, 125 33 C127 55, 128 76, 122 94 C107 100, 93 100, 78 94 C72 76, 73 55, 75 33 Z"
-              fill={`url(#${hairGrad})`}
-            />
-            {/* Hair wave highlights */}
-            <path
-              d="M85 23 Q83 52 85 84 M100 17 Q98 50 100 86 M115 23 Q117 52 115 84"
-              stroke={p.hairHighlight}
-              strokeOpacity="0.48"
-              strokeWidth="2"
-              strokeLinecap="round"
-              fill="none"
-            />
-          </>
-        );
-      case 'blonde-bob':
-        return (
-          <>
-            <path
-              d="M76 33 C76 11, 86 4, 100 4 C114 4, 124 11, 124 33 C126 48, 124 62, 118 73 C107 78, 93 78, 82 73 C76 62, 74 48, 76 33 Z"
-              fill={`url(#${hairGrad})`}
-            />
-            <path
-              d="M87 19 Q86 44 88 63 M100 15 L100 68 M113 19 Q114 44 112 63"
-              stroke="#FFF4CC"
-              strokeOpacity="0.45"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              fill="none"
-            />
-          </>
-        );
-      case 'low-bun':
-        return (
-          <>
-            {/* Back of head */}
-            <path
-              d="M80 32 C80 13, 88 5, 100 5 C112 5, 120 13, 120 32 C120 43, 112 50, 100 50 C88 50, 80 43, 80 32 Z"
-              fill={`url(#${hairGrad})`}
-            />
-            {/* Neat low chignon/bun */}
-            <circle cx="100" cy="45" r="11" fill={p.hairColor} stroke={p.hairHighlight} strokeWidth="1.3" />
-            <path d="M92 43 Q100 38 108 43" stroke={p.hairHighlight} strokeOpacity="0.55" strokeWidth="1.4" fill="none" />
-          </>
-        );
-      case 'curly-afro':
-        return (
-          <>
-            <path
-              d="M78 32 C76 11, 87 3, 100 3 C113 3, 124 11, 122 32 C122 43, 113 49, 100 49 C87 49, 78 43, 78 32 Z"
-              fill={`url(#${hairGrad})`}
-            />
-            <circle cx="86" cy="13" r="8" fill={p.hairColor} />
-            <circle cx="100" cy="9" r="9" fill={p.hairColor} />
-            <circle cx="114" cy="13" r="8" fill={p.hairColor} />
-            <circle cx="80" cy="23" r="7" fill={p.hairColor} />
-            <circle cx="120" cy="23" r="7" fill={p.hairColor} />
-            <path d="M85 11 Q100 5 115 11" stroke="#63F2E2" strokeOpacity="0.25" strokeWidth="1.3" fill="none" />
-          </>
-        );
-      default:
-        /* Tailored short back hairline with natural nape */
-        return (
-          <>
-            <path
-              d="M78 34 C77 14, 87 5, 100 5 C113 5, 123 14, 122 34 L119 46 C111 50, 89 50, 81 46 Z"
-              fill={`url(#${hairGrad})`}
-            />
-            <path
-              d="M86 13 Q100 7 114 13"
-              stroke="#63F2E2"
-              strokeOpacity="0.3"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              fill="none"
-            />
-          </>
-        );
-    }
-  };
 
   return (
     <svg
-      viewBox="0 0 200 100"
-      preserveAspectRatio="xMidYMax meet"
+      viewBox="0 0 120 112"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={rimGrad} x1="100" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#6AF6E8" stopOpacity="0.4" />
-          <stop offset="45%" stopColor="#F3CF68" stopOpacity="0.16" />
+        <linearGradient id={rimGrad} x1="60" y1="0" x2="60" y2="112" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#6AF6E8" stopOpacity="0.45" />
+          <stop offset="45%" stopColor="#F3CF68" stopOpacity="0.18" />
           <stop offset="100%" stopColor="#041918" stopOpacity="0" />
         </linearGradient>
-        <linearGradient id={hairGrad} x1="100" y1="4" x2="100" y2="52" gradientUnits="userSpaceOnUse">
+        <linearGradient id={hairGrad} x1="60" y1="8" x2="60" y2="75" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={p.hairHighlight} />
           <stop offset="45%" stopColor={p.hairColor} />
           <stop offset="100%" stopColor="#0A0E13" />
         </linearGradient>
-        <linearGradient id={coatGrad} x1="100" y1="50" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+        <linearGradient id={coatGrad} x1="60" y1="54" x2="60" y2="112" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={p.outfitMain} />
           <stop offset="100%" stopColor="#08141A" />
         </linearGradient>
-        <linearGradient id={hijabGrad} x1="70" y1="8" x2="130" y2="90" gradientUnits="userSpaceOnUse">
+        <linearGradient id={hijabGrad} x1="35" y1="12" x2="85" y2="95" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={p.hairHighlight} />
           <stop offset="55%" stopColor={p.hairColor} />
           <stop offset="100%" stopColor="#8F7B6A" />
         </linearGradient>
-        {/* Theatre chair — matches the room's dark-teal chairs */}
-        <linearGradient id={chairGrad} x1="100" y1="30" x2="100" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#12494F" />
-          <stop offset="45%" stopColor="#083036" />
-          <stop offset="100%" stopColor="#021014" />
-        </linearGradient>
-        <linearGradient id={chairHeadGrad} x1="100" y1="14" x2="100" y2="48" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#175058" />
-          <stop offset="100%" stopColor="#0A343B" />
-        </linearGradient>
       </defs>
 
       {/* Subtle stage-screen rim glow behind head & shoulders */}
-      <ellipse cx="100" cy="34" rx="42" ry="30" fill={`url(#${rimGrad})`} />
+      <ellipse cx="60" cy="40" rx="34" ry="28" fill={`url(#${rimGrad})`} />
 
-      {/* Theatre chair behind the person: headrest + high back panel. The bottom edge
-          of the artwork IS the chair-back top line, so the room's own chair continues
-          seamlessly below it and the live nameplate overlays exactly there. */}
-      {showChair ? (
-        <>
-          <rect x="58" y="14" width="84" height="34" rx="11" fill={`url(#${chairHeadGrad})`} stroke="#3EF2DF" strokeOpacity="0.14" />
-          <rect x="22" y="30" width="156" height="70" rx="13" fill={`url(#${chairGrad})`} stroke="#3EF2DF" strokeOpacity="0.2" />
-          <path d="M30 32 H170" stroke="#63F2E2" strokeOpacity="0.22" strokeWidth="1.6" strokeLinecap="round" />
-        </>
-      ) : null}
+      {/* Torso & shoulders (seen from behind facing the stage) */}
+      <path
+        d="M12 110 C14 78, 28 62, 46 58 L74 58 C92 62, 106 78, 108 110 Z"
+        fill={`url(#${coatGrad})`}
+      />
+      {/* Shoulder specular stage highlight */}
+      <path
+        d="M18 90 C24 72, 34 64, 48 60 M102 90 C96 72, 86 64, 72 60"
+        stroke="#63F2E2"
+        strokeOpacity="0.28"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      {/* Collar / seam / jacket contour */}
+      <path
+        d="M46 58 Q60 66 74 58 L70 67 Q60 72 50 67 Z"
+        fill={p.outfitAccent}
+        fillOpacity="0.85"
+      />
+      <path d="M60 68 L60 108" stroke="#000000" strokeOpacity="0.18" strokeWidth="1.2" />
 
-      {/* Neck (back silhouette) */}
-      {!longHair && <path d="M91 42 L109 42 L112 60 Q100 66 88 60 Z" fill={p.skinShadow} />}
+      {/* Neck */}
+      {p.hairType !== 'hijab-cream' && p.hairType !== 'long-chestnut' && p.hairType !== 'blonde-bob' && (
+        <path d="M51 44 L69 44 L71 61 Q60 66 49 61 Z" fill={p.skinShadow} />
+      )}
 
       {/* Ears (3/4 or rear silhouette) */}
-      {!longHair && (
+      {p.hairType !== 'hijab-cream' && p.hairType !== 'long-chestnut' && p.hairType !== 'blonde-bob' && (
         <>
-          <ellipse cx="79" cy="29" rx="3.6" ry="6" fill={p.skinTone} />
-          <ellipse cx="121" cy="29" rx="3.6" ry="6" fill={p.skinTone} />
+          <ellipse cx="42.5" cy="34" rx="3.2" ry="5.5" fill={p.skinTone} />
+          <ellipse cx="77.5" cy="34" rx="3.2" ry="5.5" fill={p.skinTone} />
         </>
       )}
 
-      {longHair ? (
+      {/* Subtle temple glasses arms */}
+      {p.glasses && (
         <>
-          {/* Jacket first: long hair / hijab drapes OVER it, exactly as seen from behind */}
+          <path d="M40 31 L44 33" stroke="#0E1726" strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M76 33 L80 31" stroke="#0E1726" strokeWidth="2.2" strokeLinecap="round" />
+        </>
+      )}
+
+      {/* Head & Hair Styles */}
+      {p.hairType === 'hijab-cream' ? (
+        <>
+          {/* Draped hijab head + flowing shoulder shawl */}
           <path
-            d="M36 100 C38 72, 50 56, 68 53 C78 51, 90 50, 100 50 C110 50, 122 51, 132 53 C150 56, 162 72, 164 100 Z"
-            fill={`url(#${coatGrad})`}
+            d="M39 34 C39 17, 48 11, 60 11 C72 11, 81 17, 81 34 C81 48, 86 64, 92 78 C74 88, 46 88, 28 78 C34 64, 39 48, 39 34 Z"
+            fill={`url(#${hijabGrad})`}
           />
-          {hairArt()}
+          {/* Natural fabric folds */}
+          <path
+            d="M44 46 Q60 55 77 45 M39 62 Q60 73 82 61 M45 76 Q60 82 75 76"
+            stroke="#8B7361"
+            strokeOpacity="0.45"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+          <path
+            d="M44 17 Q60 11 76 17"
+            stroke="#FFFDF9"
+            strokeOpacity="0.55"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+        </>
+      ) : p.hairType === 'long-chestnut' ? (
+        <>
+          <path
+            d="M36 35 C36 16, 46 10, 60 10 C74 10, 84 16, 84 35 C86 56, 87 74, 83 92 C70 98, 50 98, 37 92 C33 74, 34 56, 36 35 Z"
+            fill={`url(#${hairGrad})`}
+          />
+          {/* Hair wave highlights */}
+          <path
+            d="M44 26 Q42 54 44 84 M60 20 Q58 52 60 86 M75 26 Q78 54 75 84"
+            stroke={p.hairHighlight}
+            strokeOpacity="0.48"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </>
+      ) : p.hairType === 'blonde-bob' ? (
+        <>
+          <path
+            d="M37 35 C37 16, 46 10, 60 10 C74 10, 83 16, 83 35 C85 50, 83 64, 78 74 C67 78, 53 78, 42 74 C37 64, 35 50, 37 35 Z"
+            fill={`url(#${hairGrad})`}
+          />
+          <path
+            d="M46 22 Q45 48 47 68 M60 18 L60 70 M73 22 Q75 48 73 68"
+            stroke="#FFF4CC"
+            strokeOpacity="0.45"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+        </>
+      ) : p.hairType === 'low-bun' ? (
+        <>
+          {/* Back of head */}
+          <path
+            d="M41 34 C41 17, 49 11, 60 11 C71 11, 79 17, 79 34 C79 44, 73 51, 60 51 C47 51, 41 44, 41 34 Z"
+            fill={`url(#${hairGrad})`}
+          />
+          {/* Neat low chignon/bun */}
+          <circle cx="60" cy="45" r="10.5" fill={p.hairColor} stroke={p.hairHighlight} strokeWidth="1.2" />
+          <path d="M53 43 Q60 39 67 43" stroke={p.hairHighlight} strokeOpacity="0.55" strokeWidth="1.3" />
+        </>
+      ) : p.hairType === 'curly-afro' ? (
+        <>
+          <path
+            d="M39 34 C37 16, 46 9, 60 9 C74 9, 83 16, 81 34 C81 44, 73 50, 60 50 C47 50, 39 44, 39 34 Z"
+            fill={`url(#${hairGrad})`}
+          />
+          <circle cx="48" cy="18" r="7" fill={p.hairColor} />
+          <circle cx="60" cy="14" r="8" fill={p.hairColor} />
+          <circle cx="72" cy="18" r="7" fill={p.hairColor} />
+          <circle cx="43" cy="27" r="6" fill={p.hairColor} />
+          <circle cx="77" cy="27" r="6" fill={p.hairColor} />
+          <path d="M47 16 Q60 11 73 16" stroke="#63F2E2" strokeOpacity="0.25" strokeWidth="1.2" />
         </>
       ) : (
         <>
-          {hairArt()}
-          {/* Torso & shoulders (seen from behind, seated into the chair) */}
+          {/* Tailored short back hairline with natural nape */}
           <path
-            d="M36 100 C38 72, 50 56, 68 53 C78 51, 90 50, 100 50 C110 50, 122 51, 132 53 C150 56, 162 72, 164 100 Z"
-            fill={`url(#${coatGrad})`}
+            d="M42 36 C41 18, 49 11, 60 11 C71 11, 79 18, 78 36 L75 47 C68 50, 52 50, 45 47 Z"
+            fill={`url(#${hairGrad})`}
           />
-        </>
-      )}
-
-      {/* Shoulder specular stage highlight */}
-      <path
-        d="M48 88 C54 72, 64 62, 78 58 M152 88 C146 72, 136 62, 122 58"
-        stroke="#63F2E2"
-        strokeOpacity="0.26"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        fill="none"
-      />
-      {/* Collar / seam / jacket contour */}
-      {!longHair && (
-        <>
-          <path d="M86 57 Q100 65 114 57 L110 65 Q100 70 90 65 Z" fill={p.outfitAccent} fillOpacity="0.85" />
-          <path d="M100 70 L100 96" stroke="#000000" strokeOpacity="0.16" strokeWidth="1.4" />
-        </>
-      )}
-
-      {/* Subtle temple glasses arms over the hair */}
-      {p.glasses && (
-        <>
-          <path d="M76 26 L82 30" stroke="#0E1726" strokeWidth="2.4" strokeLinecap="round" />
-          <path d="M118 30 L124 26" stroke="#0E1726" strokeWidth="2.4" strokeLinecap="round" />
+          <path
+            d="M48 18 Q60 13 72 18"
+            stroke="#63F2E2"
+            strokeOpacity="0.32"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
         </>
       )}
     </svg>
@@ -470,16 +421,11 @@ export const AuditoriumPersonaPickerModal: React.FC<{
           </button>
         </div>
 
-        {/* Live Chair Preview — the actual person + chair unit as seated in the hall */}
+        {/* Live Chair Preview */}
         <div className="mx-5 mt-4 flex items-center gap-4 rounded-2xl border border-[#3EF2DF]/20 bg-[#031617]/80 px-4 py-3">
-          <div className="relative h-[64px] w-24 shrink-0 overflow-hidden rounded-xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#072B2E] to-[#031417]">
-            <img
-              src={`/assets/illustrations/personas/hall-${draft}.png`}
-              alt=""
-              draggable={false}
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-            <div className="inset-x-1 bottom-1 rounded-md border border-[#F3CF68]/60 bg-[#041B18]/90 px-1 py-0.5 text-center text-[9.5px] font-bold text-[#FCE188] shadow">
+          <div className="relative h-20 w-24 shrink-0 overflow-hidden rounded-xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#072B2E] to-[#031417]">
+            <AuditoriumPersonaFigure personaId={draft} className="h-full w-full" />
+            <div className="inset-x-1.5 bottom-1 rounded-md border border-[#3EF2DF]/35 bg-[#041E22]/90 px-1.5 py-0.5 text-center text-[10px] font-bold text-white shadow">
               {userName}
             </div>
           </div>
@@ -511,13 +457,8 @@ export const AuditoriumPersonaPickerModal: React.FC<{
                     <Check className="h-3 w-3 stroke-[3]" />
                   </span>
                 )}
-                <div className="h-14 w-20 overflow-hidden rounded-xl bg-[#04161A]">
-                  <img
-                    src={`/assets/illustrations/personas/hall-${persona.id}.png`}
-                    alt=""
-                    draggable={false}
-                    className="h-full w-full object-cover"
-                  />
+                <div className="h-16 w-20 overflow-hidden rounded-xl bg-gradient-to-b from-[#072729] to-[#041618]">
+                  <AuditoriumPersonaFigure personaId={persona.id} className="h-full w-full" />
                 </div>
                 <span className="mt-1.5 line-clamp-2 text-[10.5px] font-bold leading-snug text-white/90">
                   {persona.label[lang]}

@@ -3,16 +3,7 @@
   width: 100%;
   overflow: hidden;
   isolation: isolate;
-  min-height: 0;
   background: radial-gradient(ellipse at 50% 28%, #093840 0%, #041e28 52%, #020e15 100%);
-}
-
-/* Unified full-scene auditorium: ONE canvas covering the whole stage + audience area */
-.df-auditorium-fullcanvas {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  background: transparent;
 }
 
 .df-auditorium-3d-layer {
@@ -73,29 +64,15 @@
   border-color: rgba(62, 242, 223, 0.16);
 }
 
-/* Seat nameplate status chip: tasteful mic / hand indicators (NO X identity glyph) */
-.df-seat-status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  flex: none;
-}
-
-.df-seat-status--live {
-  background: rgba(52, 211, 153, 0.22);
+.df-mic-dot-live {
   color: #34d399;
 }
 
-.df-seat-status--muted {
-  background: rgba(248, 113, 113, 0.18);
+.df-mic-dot-muted {
   color: #f87171;
 }
 
-.df-seat-status--hand {
-  background: rgba(243, 207, 104, 0.22);
+.df-mic-dot-hand {
   color: #f3cf68;
 }
 
