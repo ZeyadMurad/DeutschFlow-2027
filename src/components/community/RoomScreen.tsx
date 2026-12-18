@@ -74,7 +74,7 @@ import {
   savePersona,
 } from './AuditoriumPersonas';
 import { AuditoriumSeatingArena } from './AuditoriumSeatingArena';
-import { sortSpeakersWithPriority } from './AuditoriumStageRails';
+import { AuditoriumRightRail, sortSpeakersWithPriority } from './AuditoriumStageRails';
 // Reference image room scene (photorealistic auditorium backdrop + live anchors)
 import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
 import './auditorium-3d.css';
@@ -632,6 +632,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [rightRailCollapsed, setRightRailCollapsed] = useState(false);
   // Reference-room scene: pixel rect (in room-area coordinates) of the giant screen surface,
   // computed by <ReferenceAuditoriumScene> so the live display wall mounts exactly onto it.
   const [audScreenRect, setAudScreenRect] = useState<{
@@ -1601,11 +1602,10 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 : undefined
             }
           >
-            <div className="relative flex min-h-0 flex-1 flex-row gap-1.5 overflow-hidden rounded-[18px] border border-[#3EF2DF]/55 bg-[#021218] p-1 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/50 md:bg-[#021218]/90 md:p-1 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
-              {/* Side speaker rail — reference-photo sized live video tiles with name
-                  pills; everything beside it on the stage screen is the board/display */}
+            <div className="relative flex min-h-0 flex-1 flex-row gap-0 overflow-hidden rounded-[16px] border-2 border-[#3EF2DF]/80 bg-[#021218] p-0 shadow-[0_0_32px_rgba(62,242,223,0.42),0_0_10px_rgba(56,189,248,0.52),inset_0_0_12px_rgba(62,242,223,0.16)] md:rounded-[14px]">
+              {/* Side speaker rail — reference-photo sized live video tiles filling stage height cleanly */}
               {hasShare && effectiveLayoutMode === 'presentation' && speakers.length > 0 ? (
-                <div className="flex w-[88px] shrink-0 flex-col gap-1.5 sm:w-[112px] lg:w-[144px]">
+                <div className="flex h-full w-[94px] shrink-0 flex-col gap-1 border-e border-[#3EF2DF]/30 bg-[#03141B] p-1 sm:w-[122px] lg:w-[156px] xl:w-[176px]">
                   {speakers.slice(0, 2).map((peer) => {
                     const isMe = peer.userId === ctx.myUserId;
                     const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
@@ -1617,9 +1617,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         type="button"
                         onClick={() => setSelectedPeer(peer)}
                         title={peer.name}
-                        className="pointer-events-auto relative overflow-hidden rounded-xl border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
+                        className="pointer-events-auto relative flex min-h-0 flex-1 overflow-hidden rounded-[10px] border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
                       >
-                        <span className="block aspect-video w-full">
+                        <span className="block h-full w-full">
                           {camStream && camOn ? (
                             <video
                               autoPlay
@@ -1637,7 +1637,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                             </span>
                           )}
                         </span>
-                        <span className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-full bg-[#021417]/88 px-1.5 py-0.5 shadow">
+                        <span className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-md bg-[#021417]/82 px-1.5 py-0.5 backdrop-blur-sm shadow">
                           {micOpen ? (
                             <Mic className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
                           ) : (
@@ -1652,14 +1652,14 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     );
                   })}
                   {speakers.length > 2 ? (
-                    <span className="pointer-events-auto grid h-7 w-full place-items-center rounded-full border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
+                    <span className="pointer-events-auto grid h-6 shrink-0 w-full place-items-center rounded-md border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
                       +{speakers.length - 2}
                     </span>
                   ) : null}
                 </div>
               ) : null}
 
-              {/* Main display column — the stage screen content fills the wall edge to edge */}
+              {/* Main display column — the stage screen content fills the luminous blue-cyan wall edge to edge */}
               <div className="min-h-0 min-w-0 flex-1 flex flex-col justify-between">
                   {/* Keep ScreenShareStage mounted whenever ctx.activeScreenShare exists so switching layoutMode NEVER resets whiteboard state */}
                   {ctx.activeScreenShare ? (
@@ -1797,6 +1797,17 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     </div>
                   ) : null}
                 </div>
+
+                {/* Collapsible Presentation Sidebar (PDF / PPTX / Word .docx / Text / Multi-page Board) inside the glowing frame */}
+                {hasShare && effectiveLayoutMode === 'presentation' ? (
+                  <AuditoriumRightRail
+                    lang={lang}
+                    presenter={presenter}
+                    isMyShare={isMyScreenShare}
+                    collapsed={rightRailCollapsed}
+                    onToggleCollapse={() => setRightRailCollapsed((v) => !v)}
+                  />
+                ) : null}
               </div>
             </div>
 

@@ -20,6 +20,7 @@ import {
 import type { LivePeerInfo } from '../../services/liveAudioClient';
 import { usernameAvatarUrl } from '../../services/accountApi';
 import { renderPptxSlideToCanvas, type PptxSlide } from './pptxParser';
+import { renderDocxPageToCanvas, type DocxPage } from './docxParser';
 import type { useLessonPresenter } from './ScreenShareStage';
 import type { UILanguage } from '../../types/media';
 
@@ -348,13 +349,66 @@ const PptxMiniThumbnail: React.FC<{ slide: PptxSlide; slideNum: number }> = ({ s
   }, [slide, visible]);
 
   return (
-    <div ref={wrapRef} className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#071C2B]">
+    <div ref={wrapRef} className="relative aspect-video w-full overflow-hidden rounded-md bg-[#071C2B]">
       <canvas ref={canvasRef} width={280} height={158} className="h-full w-full object-cover" />
       <span
         dir="ltr"
         className="absolute bottom-1 end-1 rounded bg-black/75 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-white"
       >
         {slideNum}
+      </span>
+    </div>
+  );
+};
+
+/** Miniature crisp Word (.docx) page canvas thumbnail with lazy rendering. */
+const DocxMiniThumbnail: React.FC<{
+  docTitle: string;
+  pageData: DocxPage;
+  pageNum: number;
+  totalPages: number;
+}> = ({ docTitle, pageData, pageNum, totalPages }) => {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [visible, setVisible] = useState(pageNum <= 8);
+
+  useEffect(() => {
+    if (visible) return;
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: '180px' }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const g = cv.getContext('2d');
+    if (!g) return;
+    renderDocxPageToCanvas(g, docTitle, pageData, totalPages, cv.width, cv.height);
+  }, [docTitle, pageData, pageNum, totalPages, visible]);
+
+  return (
+    <div ref={wrapRef} className="relative aspect-[3/4] w-full overflow-hidden rounded-md bg-white">
+      <canvas ref={canvasRef} width={210} height={280} className="h-full w-full object-cover" />
+      <span
+        dir="ltr"
+        className="absolute bottom-1 end-1 rounded bg-black/75 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-white"
+      >
+        {pageNum}
       </span>
     </div>
   );
@@ -402,7 +456,7 @@ const PdfMiniThumbnail: React.FC<{
         const cv = canvasRef.current;
         if (!cv) return;
         const vp0 = pdfPage.getViewport({ scale: 1 });
-        const targetW = 200;
+        const targetW = 190;
         const scale = targetW / vp0.width;
         const vp = pdfPage.getViewport({ scale });
         cv.width = Math.ceil(vp.width);
@@ -421,13 +475,13 @@ const PdfMiniThumbnail: React.FC<{
   }, [doc, pageNum, shouldRender, rendered]);
 
   return (
-    <div ref={wrapRef} className="relative flex w-full flex-col overflow-hidden rounded-md bg-[#0A2530]">
+    <div ref={wrapRef} className="relative flex w-full flex-col overflow-hidden rounded-md bg-white">
       <canvas
         ref={canvasRef}
         className={`w-full bg-white transition-opacity duration-150 ${rendered ? 'block opacity-100' : 'hidden'}`}
       />
       {!rendered && (
-        <div className="flex h-14 w-full items-center justify-center bg-[#062229] text-[10px] font-bold text-white/55">
+        <div className="flex h-16 w-full items-center justify-center bg-[#062229] text-[10px] font-bold text-white/55">
           {pageLabel} {pageNum}
         </div>
       )}
@@ -442,10 +496,10 @@ const PdfMiniThumbnail: React.FC<{
 };
 
 /**
- * Collapsible & Complete Presentation Sidebar (§06 & §07):
- * - No duplicated Whiteboard / Share / Camera / Record vertical bar!
+ * Collapsible & Complete Presentation Sidebar inside the glowing auditorium frame:
  * - Independently collapsible/expandable without unmounting ScreenShareStage or resetting state.
- * - Shows ALL slides/pages from the authoritative document/deck metadata (no 25/40 truncation).
+ * - Shows ALL slides/pages (PDF, PPTX, Word .docx, text, or multi-page board) with zero truncation.
+ * - Fits cleanly beside the presentation canvas across desktop, tablet, and Android Desktop mode.
  */
 export const AuditoriumRightRail: React.FC<{
   lang: UILanguage;
@@ -461,7 +515,11 @@ export const AuditoriumRightRail: React.FC<{
   const hasSlides = Boolean(
     isMyShare &&
       src &&
-      (src.kind === 'pptx' || src.kind === 'pdf' || src.kind === 'text' || (src.kind === 'board' && presenter.totalPages > 1))
+      (src.kind === 'pptx' ||
+        src.kind === 'pdf' ||
+        src.kind === 'docx' ||
+        src.kind === 'text' ||
+        (src.kind === 'board' && presenter.totalPages > 1))
   );
 
   // Keep active slide/page button scrolled into view without jumping page
@@ -474,101 +532,115 @@ export const AuditoriumRightRail: React.FC<{
   const totalPages = Math.max(1, presenter.totalPages);
   const allPages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
 
-  return (
-    <div className="flex shrink-0 flex-col gap-2">
-      {/* Compact horizontal slide/page switcher on small/tablet (< lg) — ALL pages included */}
-      <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 px-2 py-1.5 lg:hidden">
-        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-extrabold text-[#3EF2DF]">
-          <MonitorUp className="h-3 w-3" />
-          <span>{t.presentation}</span>
-          <span dir="ltr" className="rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[9.5px] text-[#F3CF68]">
+  if (collapsed) {
+    return (
+      <div className="flex h-full shrink-0 flex-col items-center justify-start border-s border-[#3EF2DF]/25 bg-[#03161B]/90 px-0.5 py-1.5">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title={t.expandRail}
+          aria-label={t.expandRail}
+          className="flex flex-col items-center gap-1.5 rounded-lg border border-[#3EF2DF]/35 bg-[#06242C]/90 px-1 py-2 text-[#3EF2DF] shadow transition hover:border-[#F3CF68] hover:text-[#F3CF68]"
+        >
+          <PanelRightOpen className="h-3.5 w-3.5" />
+          <span
+            dir="ltr"
+            className="font-mono-num text-[8.5px] font-extrabold text-[#F3CF68] leading-none"
+          >
             {presenter.page}/{totalPages}
           </span>
-        </span>
-        {allPages.map((num) => {
-          const active = presenter.page === num;
-          return (
-            <button
-              key={num}
-              type="button"
-              onClick={() => presenter.setPage(num)}
-              className={`shrink-0 rounded-md border px-2 py-1 font-mono-num text-[10px] font-bold transition ${
-                active
-                  ? 'border-[#F3CF68] bg-[#F3CF68]/22 text-[#F3CF68]'
-                  : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45'
-              }`}
-            >
-              {num}
-            </button>
-          );
-        })}
+        </button>
       </div>
+    );
+  }
 
-      {/* Desktop Collapsible Präsentation Rail (lg+) */}
-      {collapsed ? (
-        <div className="hidden lg:flex flex-col items-center justify-start">
+  return (
+    <aside
+      aria-label={t.presentation}
+      className="flex h-full w-[88px] sm:w-[112px] md:w-[126px] lg:w-[144px] xl:w-[158px] min-h-0 shrink-0 flex-col border-s border-[#3EF2DF]/30 bg-[#041B20]/94 p-1.5"
+    >
+      {/* Header with accurate LTR count badge and explicit collapse button */}
+      <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1 border-b border-white/10 pb-1">
+        <div className="flex min-w-0 items-center gap-1 text-[9.5px] sm:text-[10.5px] font-extrabold text-[#3EF2DF]">
+          <MonitorUp className="hidden sm:block h-3 w-3 shrink-0" />
+          <span className="truncate">{t.presentation}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <span
+            dir="ltr"
+            className="hidden md:inline-block rounded bg-white/10 px-1 py-0.5 font-mono-num text-[8.5px] font-extrabold text-[#F3CF68]"
+          >
+            {presenter.page}/{totalPages}
+          </span>
           <button
             type="button"
             onClick={onToggleCollapse}
-            title={t.expandRail}
-            aria-label={t.expandRail}
-            className="flex flex-col items-center gap-2 rounded-xl border border-[#3EF2DF]/30 bg-[#041B20]/92 px-2 py-3 text-[#3EF2DF] shadow-lg transition hover:border-[#F3CF68] hover:text-[#F3CF68]"
+            title={t.collapseRail}
+            aria-label={t.collapseRail}
+            className="grid h-5 w-5 place-items-center rounded text-white/75 hover:bg-white/12 hover:text-white"
           >
-            <PanelRightOpen className="h-4 w-4" />
-            <span
-              dir="ltr"
-              className="rounded-md bg-white/10 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-[#F3CF68]"
-            >
-              {presenter.page}/{totalPages}
-            </span>
+            <PanelRightClose className="h-3 w-3" />
           </button>
         </div>
-      ) : (
-        <aside
-          aria-label={t.presentation}
-          className="hidden lg:flex lg:w-[156px] xl:w-[172px] lg:flex-col rounded-xl border border-[#3EF2DF]/24 bg-[#041B20]/92 p-2 shadow-inner"
-        >
-          {/* Header with accurate LTR count badge and explicit collapse button */}
-          <div className="mb-2 flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
-            <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-extrabold text-[#3EF2DF]">
-              <MonitorUp className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t.presentation}</span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <span
-                dir="ltr"
-                className="rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-[#F3CF68]"
-              >
-                {presenter.page}/{totalPages}
-              </span>
-              <button
-                type="button"
-                onClick={onToggleCollapse}
-                title={t.collapseRail}
-                aria-label={t.collapseRail}
-                className="grid h-6 w-6 place-items-center rounded-md text-white/75 hover:bg-white/10 hover:text-white"
-              >
-                <PanelRightClose className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+      </div>
 
-          {/* Full Scrollable List of ALL slides/pages (0 arbitrary caps) */}
-          <div
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowDown' || e.key === 'PageDown') {
-                e.preventDefault();
-                presenter.setPage((p) => Math.min(totalPages, p + 1));
-              } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
-                e.preventDefault();
-                presenter.setPage((p) => Math.max(1, p - 1));
-              }
-            }}
-            className="max-h-[440px] xl:max-h-[510px] space-y-2 overflow-y-auto pe-0.5 focus:outline-none"
-          >
-            {src.kind === 'pptx'
-              ? src.deck.slides.map((sl, idx) => {
+      {/* Full Scrollable List of ALL slides/pages filling available stage height */}
+      <div
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+            e.preventDefault();
+            presenter.setPage((p) => Math.min(totalPages, p + 1));
+          } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+            e.preventDefault();
+            presenter.setPage((p) => Math.max(1, p - 1));
+          }
+        }}
+        className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pe-0.5 focus:outline-none"
+      >
+        {src.kind === 'pptx'
+          ? src.deck.slides.map((sl, idx) => {
+              const num = idx + 1;
+              const active = presenter.page === num;
+              return (
+                <button
+                  key={num}
+                  ref={active ? activeBtnRef : undefined}
+                  type="button"
+                  onClick={() => presenter.setPage(num)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
+                    active
+                      ? 'border-[#F3CF68] shadow-[0_0_10px_rgba(243,207,104,0.45)]'
+                      : 'border-white/10 opacity-85 hover:border-[#3EF2DF]/55 hover:opacity-100'
+                  }`}
+                >
+                  <PptxMiniThumbnail slide={sl} slideNum={num} />
+                </button>
+              );
+            })
+          : src.kind === 'pdf'
+            ? allPages.map((num) => {
+                const active = presenter.page === num;
+                return (
+                  <button
+                    key={num}
+                    ref={active ? activeBtnRef : undefined}
+                    type="button"
+                    onClick={() => presenter.setPage(num)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
+                      active
+                        ? 'border-[#F3CF68] shadow-[0_0_10px_rgba(243,207,104,0.45)]'
+                        : 'border-white/12 opacity-85 hover:border-[#3EF2DF]/55 hover:opacity-100'
+                    }`}
+                  >
+                    <PdfMiniThumbnail doc={src.doc} pageNum={num} pageLabel={t.page} />
+                  </button>
+                );
+              })
+            : src.kind === 'docx'
+              ? src.doc.pages.map((pg, idx) => {
                   const num = idx + 1;
                   const active = presenter.page === num;
                   return (
@@ -580,83 +652,66 @@ export const AuditoriumRightRail: React.FC<{
                       aria-current={active ? 'page' : undefined}
                       className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
                         active
-                          ? 'border-[#F3CF68] shadow-[0_0_12px_rgba(243,207,104,0.45)]'
-                          : 'border-white/10 opacity-80 hover:border-[#3EF2DF]/50 hover:opacity-100'
+                          ? 'border-[#F3CF68] shadow-[0_0_10px_rgba(243,207,104,0.45)]'
+                          : 'border-white/12 opacity-85 hover:border-[#3EF2DF]/55 hover:opacity-100'
                       }`}
                     >
-                      <PptxMiniThumbnail slide={sl} slideNum={num} />
+                      <DocxMiniThumbnail
+                        docTitle={src.title}
+                        pageData={pg}
+                        pageNum={num}
+                        totalPages={totalPages}
+                      />
                     </button>
                   );
                 })
-              : src.kind === 'pdf'
-                ? allPages.map((num) => {
-                    const active = presenter.page === num;
-                    return (
-                      <button
-                        key={num}
-                        ref={active ? activeBtnRef : undefined}
-                        type="button"
-                        onClick={() => presenter.setPage(num)}
-                        aria-current={active ? 'page' : undefined}
-                        className={`block w-full overflow-hidden rounded-lg border-2 p-0.5 transition ${
-                          active
-                            ? 'border-[#F3CF68] shadow-[0_0_12px_rgba(243,207,104,0.45)]'
-                            : 'border-white/12 opacity-85 hover:border-[#3EF2DF]/50 hover:opacity-100'
-                        }`}
-                      >
-                        <PdfMiniThumbnail doc={src.doc} pageNum={num} pageLabel={t.page} />
-                      </button>
-                    );
-                  })
-                : allPages.map((num) => {
-                    const active = presenter.page === num;
-                    return (
-                      <button
-                        key={num}
-                        ref={active ? activeBtnRef : undefined}
-                        type="button"
-                        onClick={() => presenter.setPage(num)}
-                        aria-current={active ? 'page' : undefined}
-                        className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-xs font-bold transition ${
-                          active
-                            ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
-                            : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45 hover:text-white'
-                        }`}
-                      >
-                        <span>
-                          {t.page} {num}
-                        </span>
-                        <span dir="ltr" className="font-mono-num text-[10px] opacity-75">
-                          /{totalPages}
-                        </span>
-                      </button>
-                    );
-                  })}
-          </div>
+              : allPages.map((num) => {
+                  const active = presenter.page === num;
+                  return (
+                    <button
+                      key={num}
+                      ref={active ? activeBtnRef : undefined}
+                      type="button"
+                      onClick={() => presenter.setPage(num)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex w-full items-center justify-between rounded-lg border px-2 py-1.5 text-[10px] font-bold transition ${
+                        active
+                          ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
+                          : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45 hover:text-white'
+                      }`}
+                    >
+                      <span>
+                        {t.page} {num}
+                      </span>
+                      <span dir="ltr" className="font-mono-num text-[9px] opacity-75">
+                        /{totalPages}
+                      </span>
+                    </button>
+                  );
+                })}
+      </div>
 
-          {/* Quick prev/next footer inside rail matching reference chevron indicator */}
-          <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-white/10 pt-1.5">
-            <button
-              type="button"
-              disabled={presenter.page <= 1}
-              onClick={() => presenter.setPage((p) => Math.max(1, p - 1))}
-              className="grid h-6 flex-1 place-items-center rounded-md bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
-              aria-label="Prev slide"
-            >
-              <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" />
-            </button>
-            <button
-              type="button"
-              disabled={presenter.page >= totalPages}
-              onClick={() => presenter.setPage((p) => Math.min(totalPages, p + 1))}
-              className="grid h-6 flex-1 place-items-center rounded-md bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
-              aria-label="Next slide"
-            >
-              <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" />
-            </button>
-          </div>
-        </aside>
-      )}
-    </div>
+      {/* Quick prev/next footer inside rail matching reference chevron indicator */}
+      <div className="mt-1 flex shrink-0 items-center justify-between gap-1 border-t border-white/10 pt-1">
+        <button
+          type="button"
+          disabled={presenter.page <= 1}
+          onClick={() => presenter.setPage((p) => Math.max(1, p - 1))}
+          className="grid h-5 flex-1 place-items-center rounded bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
+          aria-label="Prev slide"
+        >
+          <ChevronLeft className="h-3 w-3 rtl:rotate-180" />
+        </button>
+        <button
+          type="button"
+          disabled={presenter.page >= totalPages}
+          onClick={() => presenter.setPage((p) => Math.min(totalPages, p + 1))}
+          className="grid h-5 flex-1 place-items-center rounded bg-white/5 text-white/75 hover:bg-white/12 disabled:opacity-30"
+          aria-label="Next slide"
+        >
+          <ChevronRight className="h-3 w-3 rtl:rotate-180" />
+        </button>
+      </div>
+    </aside>
   );
 };

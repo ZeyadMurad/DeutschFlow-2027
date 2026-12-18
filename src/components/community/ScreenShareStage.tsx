@@ -76,6 +76,11 @@ import {
   revokePptxDeck,
   type ParsedPptxDeck,
 } from './pptxParser';
+import {
+  parseDocxFile,
+  renderDocxPageToCanvas,
+  type ParsedDocxDocument,
+} from './docxParser';
 
 const T_SHARE = {
   ar: {
@@ -98,7 +103,7 @@ const T_SHARE = {
     boardSub: 'قلم سلس، نصوص طبيعية، إضافة صور وفيديو وتحريكها وتصغيرها كملصقات',
     boardInstant: 'فتح السبورة الفارغة فوراً',
     boardWithText: 'تخصيص عنوان ونص للسبورة',
-    fileTitle: 'عرض PowerPoint (.pptx) أو PDF أو صور',
+    fileTitle: 'عرض PowerPoint (.pptx) أو Word (.docx) أو PDF أو صور',
     fileSub: 'عرض الشرائح والانتقال لأي صفحة، تظليل النصوص، أو إضافة صور متعددة',
     videoTitle: 'عرض فيديو بصوت واضح للجميع',
     videoSub: 'بث الفيديو والصوت لجميع المشاركين بوضع ملء السبورة أو كملصق قابل للكتابة حوله',
@@ -131,7 +136,7 @@ const T_SHARE = {
     toolClearBoard: 'مسح السبورة',
     toolAddImages: 'إضافة صور كملصقات',
     toolVideo: 'فيديو بالصوت',
-    toolPptPdf: 'PowerPoint / PDF',
+    toolPptPdf: 'PDF / PowerPoint / Word',
     toolThemeEdit: 'المظهر والنص',
     toolZoomIn: 'تقريب',
     toolZoomOut: 'تبعيد',
@@ -152,8 +157,9 @@ const T_SHARE = {
     slideAudio: 'صوت الشريحة',
     speakerNotes: 'ملاحظات المقدم:',
     loadingFile: 'جاري تجهيز العرض…',
-    fileErr: 'تعذر قراءة الملف — جرب PowerPoint (.pptx) أو PDF أو صورة أو فيديو.',
+    fileErr: 'تعذر قراءة الملف — جرب PowerPoint (.pptx) أو Word (.docx) أو PDF أو صورة أو فيديو.',
     pptLegacyHint: 'ملفات .ppt القديمة غير مدعومة مباشرة؛ احفظ الملف بصيغة .pptx أو PDF.',
+    docLegacyHint: 'ملفات .doc القديمة غير مدعومة مباشرة؛ احفظ الملف بصيغة .docx أو PDF.',
     close: 'إغلاق',
     toolRadial: 'أدوات السبورة',
     toolAddPage: 'إضافة صفحة جديدة',
@@ -190,7 +196,7 @@ const T_SHARE = {
     boardSub: 'Apple-Pencil-smooth ink, free-moving text, pinnable resizable image & video stickers',
     boardInstant: 'Open Blank Whiteboard Now',
     boardWithText: 'Customize Heading & Notes',
-    fileTitle: 'Present PowerPoint (.pptx), PDF, or Images',
+    fileTitle: 'Present PowerPoint (.pptx), Word (.docx), PDF, or Images',
     fileSub: 'Full slide decks with jump-to-page, text highlighting, or multi-image collage stickers',
     videoTitle: 'Present Video with Live Room Audio',
     videoSub: 'Broadcast video & audio to everyone fullscreen or as a movable sticker beside notes',
@@ -223,7 +229,7 @@ const T_SHARE = {
     toolClearBoard: 'Clear Board',
     toolAddImages: 'Add Image Stickers',
     toolVideo: 'Video + Audio',
-    toolPptPdf: 'PowerPoint / PDF',
+    toolPptPdf: 'PDF / PowerPoint / Word',
     toolThemeEdit: 'Theme & Notes',
     toolZoomIn: 'Zoom In',
     toolZoomOut: 'Zoom Out',
@@ -244,8 +250,9 @@ const T_SHARE = {
     slideAudio: 'Slide Audio',
     speakerNotes: 'Speaker Notes:',
     loadingFile: 'Preparing presentation…',
-    fileErr: 'Could not load file — try .pptx, .pdf, image, or video.',
+    fileErr: 'Could not load file — try .pptx, .docx, .pdf, image, or video.',
     pptLegacyHint: 'Legacy .ppt format is unsupported; save/export as .pptx or .pdf.',
+    docLegacyHint: 'Legacy .doc format is unsupported; save/export as .docx or .pdf.',
     close: 'Close',
     toolRadial: 'Studio Tools',
     toolAddPage: 'Add New Page',
@@ -282,7 +289,7 @@ const T_SHARE = {
     boardSub: 'Flüssige Handschrift, beweglicher Text & frei skalierbare Bild-/Video-Sticker',
     boardInstant: 'Leere Tafel sofort öffnen',
     boardWithText: 'Titel & Notizen festlegen',
-    fileTitle: 'PowerPoint (.pptx), PDF oder Bilder zeigen',
+    fileTitle: 'PowerPoint (.pptx), Word (.docx), PDF oder Bilder zeigen',
     fileSub: 'Folien mit Seitensprung, Textmarker oder mehreren Bild-Stickern',
     videoTitle: 'Video mit Raum-Audio präsentieren',
     videoSub: 'Video & Ton an alle übertragen — Vollbild oder als kompakter Sticker',
@@ -315,7 +322,7 @@ const T_SHARE = {
     toolClearBoard: 'Tafel löschen',
     toolAddImages: 'Bild-Sticker hinzufügen',
     toolVideo: 'Video + Audio',
-    toolPptPdf: 'PowerPoint / PDF',
+    toolPptPdf: 'PDF / PowerPoint / Word',
     toolThemeEdit: 'Design & Text',
     toolZoomIn: 'Vergrößern',
     toolZoomOut: 'Verkleinern',
@@ -336,8 +343,9 @@ const T_SHARE = {
     slideAudio: 'Folien-Audio',
     speakerNotes: 'Vortragsnotizen:',
     loadingFile: 'Wird vorbereitet…',
-    fileErr: 'Datei konnte nicht geladen werden — bitte .pptx, .pdf, Bild oder Video wählen.',
+    fileErr: 'Datei konnte nicht geladen werden — bitte .pptx, .docx, .pdf, Bild oder Video wählen.',
     pptLegacyHint: 'Altes .ppt-Format wird nicht unterstützt — bitte als .pptx oder .pdf speichern.',
+    docLegacyHint: 'Altes .doc-Format wird nicht unterstützt — bitte als .docx oder .pdf speichern.',
     close: 'Schließen',
     toolRadial: 'Tafel-Werkzeuge',
     toolAddPage: 'Neue Seite',
@@ -387,6 +395,9 @@ export interface BoardVideoItem {
   name: string;
   url: string;
   el: HTMLVideoElement;
+  fitMode: VideoFitMode;
+  box: StickerBox;
+  posterCanvas?: HTMLCanvasElement;
 }
 
 type StrokeAnnotation = {
@@ -434,6 +445,12 @@ export type PresentationSource =
       kind: 'pptx';
       title: string;
       deck: ParsedPptxDeck;
+      numPages: number;
+    }
+  | {
+      kind: 'docx';
+      title: string;
+      doc: ParsedDocxDocument;
       numPages: number;
     }
   | {
@@ -737,10 +754,7 @@ function drawBoardBackdrop(
     g.restore();
   }
 
-  g.strokeStyle = theme === 'light' ? 'rgba(6,78,66,0.12)' : 'rgba(62,242,223,0.18)';
-  g.lineWidth = 2 * uiScale;
-  const inset = 12 * uiScale;
-  g.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
+  // Edge-to-edge board surface — no redundant inner border stroke inside the glowing auditorium frame.
 }
 
 function formatVideoTime(sec: number): string {
@@ -812,13 +826,21 @@ export function useLessonPresenter(opts: {
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [spotlightStickerId, setSpotlightStickerId] = useState<string | null>(null);
 
-  const [boardVideo, setBoardVideo] = useState<BoardVideoItem | null>(null);
-  const [videoFitMode, setVideoFitMode] = useState<VideoFitMode>('contain');
-  const [videoBox, setVideoBox] = useState<StickerBox>({ x: 0.04, y: 0.07, w: 0.44, h: 0.48 });
+  const [boardVideos, setBoardVideos] = useState<BoardVideoItem[]>([]);
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoMuted, setVideoMuted] = useState(false);
   const [videoTime, setVideoTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
+
+  const activeBoardVideo =
+    boardVideos.find((v) => v.id === activeVideoId) ||
+    boardVideos.find((v) => v.fitMode !== 'sticker') ||
+    boardVideos[boardVideos.length - 1] ||
+    null;
+  const boardVideo = activeBoardVideo;
+  const videoFitMode: VideoFitMode = activeBoardVideo?.fitMode || 'contain';
+  const videoBox: StickerBox = activeBoardVideo?.box || { x: 0.04, y: 0.07, w: 0.44, h: 0.48 };
 
   // Multi-page whiteboard & studio widgets
   const [boardTotalPages, setBoardTotalPages] = useState(1);
@@ -830,7 +852,7 @@ export function useLessonPresenter(opts: {
   // PPTX slide audio playback state
   const [slideAudioPlaying, setSlideAudioPlaying] = useState(false);
 
-  // 4-Layer Pipeline: base (slide/bg/pdf/pptx) -> composite (base + stickers/video + text + ink) -> canvas
+  // 4-Layer Pipeline: base (slide/bg/pdf/pptx/docx) -> composite (base + stickers/videos + text + ink) -> canvas
   const stageSizeRef = useRef({ w: STAGE_HD_W, h: STAGE_HD_H });
   const customStageAspectRef = useRef(false);
   const [stageAspect, setStageAspect] = useState({ w: STAGE_HD_W, h: STAGE_HD_H });
@@ -848,18 +870,28 @@ export function useLessonPresenter(opts: {
   const annotationsByPageRef = useRef<Map<number, Array<StrokeAnnotation | ShapeAnnotation>>>(new Map());
   const textItemsByPageRef = useRef<Map<number, TextAnnotation[]>>(new Map());
   const stickersByPageRef = useRef<Map<number, BoardImageSticker[]>>(new Map());
+  const videosByPageRef = useRef<Map<number, BoardVideoItem[]>>(new Map());
   const boardPagesRef = useRef<BoardPageData[]>([]);
   const textItemsRef = useRef<TextAnnotation[]>([]);
   const stickersRef = useRef<BoardImageSticker[]>([]);
+  const boardVideosRef = useRef<BoardVideoItem[]>([]);
+  const activeVideoIdRef = useRef<string | null>(null);
   const draftItemRef = useRef<StrokeAnnotation | ShapeAnnotation | null>(null);
   const lastDrawnPointIdxRef = useRef(0);
 
-  // WebAudio media router + hidden DOM host so mobile browsers never throttle background video audio
+  // WebAudio media router + reusable per-video graph so ANY poster video can replay cleanly without InvalidStateError
   const hiddenMediaHostRef = useRef<HTMLDivElement | null>(null);
-  const mediaAudioCtxRef = useRef<AudioContext | null>(null);
-  const mediaMonitorGainRef = useRef<GainNode | null>(null);
-  const mediaWorkletRef = useRef<PcmCaptureHandle | null>(null);
-  const videoUrlRef = useRef<string | null>(null);
+  const videoAudioGraphsRef = useRef<
+    Map<
+      string,
+      {
+        ctx: AudioContext;
+        monitorGain: GainNode;
+        audioTrack: MediaStreamTrack | null;
+        worklet: PcmCaptureHandle | null;
+      }
+    >
+  >(new Map());
   const slideAudioElRef = useRef<HTMLAudioElement | null>(null);
   const slideAudioCtxRef = useRef<AudioContext | null>(null);
   const slideWorkletRef = useRef<PcmCaptureHandle | null>(null);
@@ -882,7 +914,9 @@ export function useLessonPresenter(opts: {
   pageRef.current = page;
   zoomRef.current = zoom;
   panRef.current = pan;
-  boardVideoRef.current = boardVideo;
+  boardVideosRef.current = boardVideos;
+  activeVideoIdRef.current = activeBoardVideo?.id || null;
+  boardVideoRef.current = activeBoardVideo;
   videoFitModeRef.current = videoFitMode;
   videoBoxRef.current = videoBox;
   spotlightIdRef.current = spotlightStickerId;
@@ -1096,10 +1130,16 @@ export function useLessonPresenter(opts: {
     ctx.scale(z, z);
     ctx.translate(-W / 2 + p.x * W, -H / 2 + p.y * H);
 
-    const vid = boardVideoRef.current;
-    const isFullStageVideo = Boolean(vid && videoFitModeRef.current !== 'sticker' && !spotlightIdRef.current);
+    const allVideos = boardVideosRef.current;
+    const fullStageVideo =
+      !spotlightIdRef.current
+        ? allVideos.find((v) => v.fitMode !== 'sticker' && v.id === activeVideoIdRef.current) ||
+          allVideos.find((v) => v.fitMode !== 'sticker') ||
+          null
+        : null;
+    const isFullStageVideo = Boolean(fullStageVideo);
 
-    // 1. Base backdrop / PDF / PPTX / Text slide (use deep cinema backdrop behind full-stage videos)
+    // 1. Base backdrop / PDF / PPTX / DOCX / Text slide (use deep cinema backdrop behind full-stage videos)
     if (isFullStageVideo) {
       ctx.fillStyle = '#030D14';
       ctx.fillRect(0, 0, W, H);
@@ -1108,86 +1148,134 @@ export function useLessonPresenter(opts: {
     }
 
     // 2. Pinned image stickers (free draggable collage at full sharpness!)
-    for (const st of stickersRef.current) {
-      const sx = st.x * W;
-      const sy = st.y * H;
-      const sw = st.w * W;
-      const sh = st.h * H;
-      const isFullStageSingle =
-        stickersRef.current.length === 1 && st.w >= 0.92 && st.h >= 0.92 && !vid;
+    if (!isFullStageVideo) {
+      for (const st of stickersRef.current) {
+        const sx = st.x * W;
+        const sy = st.y * H;
+        const sw = st.w * W;
+        const sh = st.h * H;
+        const isFullStageSingle =
+          stickersRef.current.length === 1 && st.w >= 0.92 && st.h >= 0.92 && allVideos.length === 0;
 
-      ctx.save();
-      if (isFullStageSingle) {
-        ctx.fillStyle = '#030D14';
-        ctx.fillRect(0, 0, W, H);
-      } else {
-        drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
-        ctx.fillStyle = 'rgba(4,20,30,0.65)';
+        ctx.save();
+        if (isFullStageSingle) {
+          ctx.fillStyle = '#030D14';
+          ctx.fillRect(0, 0, W, H);
+        } else {
+          drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
+          ctx.fillStyle = 'rgba(4,20,30,0.72)';
+          ctx.fill();
+          ctx.clip();
+        }
+        const iw = st.el.naturalWidth || st.el.width || sw;
+        const ih = st.el.naturalHeight || st.el.height || sh;
+        const fit = Math.min(sw / iw, sh / ih);
+        const dw = iw * fit;
+        const dh = ih * fit;
+        ctx.drawImage(st.el, sx + (sw - dw) / 2, sy + (sh - dh) / 2, dw, dh);
+        ctx.restore();
+
+        if (!isFullStageSingle) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(229,185,79,0.58)';
+          ctx.lineWidth = 2 * uiScale;
+          drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // 3a. Pinned Video Posters / Stickers (multiple simultaneous videos arranged on the whiteboard!)
+    if (!isFullStageVideo) {
+      for (const v of allVideos) {
+        if (v.fitMode !== 'sticker') continue;
+        const vb = v.box;
+        const bx = vb.x * W;
+        const by = vb.y * H;
+        const bw = vb.w * W;
+        const bh = vb.h * H;
+        const hasLiveFrame = v.el.readyState >= 2;
+        const drawSrc: CanvasImageSource | null = hasLiveFrame ? v.el : v.posterCanvas || null;
+        const vw = hasLiveFrame
+          ? v.el.videoWidth || STAGE_HD_W
+          : v.posterCanvas?.width || STAGE_HD_W;
+        const vh = hasLiveFrame
+          ? v.el.videoHeight || STAGE_HD_H
+          : v.posterCanvas?.height || STAGE_HD_H;
+
+        ctx.save();
+        ctx.fillStyle = '#020B12';
+        drawRoundedRect(ctx, bx, by, bw, bh, 12 * uiScale);
         ctx.fill();
         ctx.clip();
-      }
-      const iw = st.el.naturalWidth || st.el.width || sw;
-      const ih = st.el.naturalHeight || st.el.height || sh;
-      const fit = Math.min(sw / iw, sh / ih);
-      const dw = iw * fit;
-      const dh = ih * fit;
-      ctx.drawImage(st.el, sx + (sw - dw) / 2, sy + (sh - dh) / 2, dw, dh);
-      ctx.restore();
+        if (drawSrc) {
+          const sc = Math.min(bw / vw, bh / vh);
+          const dw = vw * sc;
+          const dh = vh * sc;
+          ctx.drawImage(drawSrc, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
+        }
+        // Subtle play glyph overlay on paused poster so users know it can be played again
+        if (v.el.paused) {
+          const cx = bx + bw / 2;
+          const cy = by + bh / 2;
+          const r = Math.max(16 * uiScale, Math.min(bw, bh) * 0.14);
+          ctx.fillStyle = 'rgba(3, 19, 29, 0.62)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(62, 242, 223, 0.85)';
+          ctx.lineWidth = 2 * uiScale;
+          ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.moveTo(cx - r * 0.28, cy - r * 0.42);
+          ctx.lineTo(cx + r * 0.46, cy);
+          ctx.lineTo(cx - r * 0.28, cy + r * 0.42);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
 
-      if (!isFullStageSingle) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(229,185,79,0.5)';
-        ctx.lineWidth = 2 * uiScale;
-        drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
+        ctx.strokeStyle =
+          v.id === activeVideoIdRef.current ? 'rgba(62,242,223,0.9)' : 'rgba(62,242,223,0.48)';
+        ctx.lineWidth = (v.id === activeVideoIdRef.current ? 3 : 2) * uiScale;
+        drawRoundedRect(ctx, bx, by, bw, bh, 12 * uiScale);
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 3. Live Video Frame (Fullscreen Fit/Cover OR Resizable Sticker)
-    if (vid && vid.el.readyState >= 2) {
-      const vw = vid.el.videoWidth || STAGE_HD_W;
-      const vh = vid.el.videoHeight || STAGE_HD_H;
-      const fitMode = videoFitModeRef.current;
-      if (fitMode === 'sticker') {
-        const vb = videoBoxRef.current;
-        const bx = vb.x * W;
-        const by = vb.y * H;
-        const bw = vb.w * W;
-        const bh = vb.h * H;
-        ctx.save();
-        ctx.fillStyle = '#020B12';
-        drawRoundedRect(ctx, bx, by, bw, bh, 14 * uiScale);
-        ctx.fill();
-        ctx.clip();
-        const sc = Math.min(bw / vw, bh / vh);
-        const dw = vw * sc;
-        const dh = vh * sc;
-        ctx.drawImage(vid.el, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
-        ctx.restore();
-        ctx.save();
-        ctx.strokeStyle = 'rgba(62,242,223,0.55)';
-        ctx.lineWidth = 2.5 * uiScale;
-        drawRoundedRect(ctx, bx, by, bw, bh, 14 * uiScale);
-        ctx.stroke();
-        ctx.restore();
-      } else if (fitMode === 'cover') {
+    // 3b. Active Full-Stage Video (Fill / Fit edge-to-edge)
+    if (fullStageVideo && (fullStageVideo.el.readyState >= 2 || fullStageVideo.posterCanvas)) {
+      const useLive = fullStageVideo.el.readyState >= 2;
+      const drawSrc: CanvasImageSource = useLive
+        ? fullStageVideo.el
+        : fullStageVideo.posterCanvas!;
+      const vw = useLive
+        ? fullStageVideo.el.videoWidth || STAGE_HD_W
+        : fullStageVideo.posterCanvas!.width || STAGE_HD_W;
+      const vh = useLive
+        ? fullStageVideo.el.videoHeight || STAGE_HD_H
+        : fullStageVideo.posterCanvas!.height || STAGE_HD_H;
+      if (fullStageVideo.fitMode === 'cover') {
         const sc = Math.max(W / vw, H / vh);
         const dw = vw * sc;
         const dh = vh * sc;
-        ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
+        ctx.drawImage(drawSrc, (W - dw) / 2, (H - dh) / 2, dw, dh);
       } else {
         if (Math.abs(vw / vh - W / H) > 0.015) {
           ctx.save();
-          ctx.filter = 'blur(26px) brightness(0.42)';
+          ctx.filter = 'blur(24px) brightness(0.42)';
           const bgSc = Math.max(W / vw, H / vh);
-          ctx.drawImage(vid.el, (W - vw * bgSc) / 2, (H - vh * bgSc) / 2, vw * bgSc, vh * bgSc);
+          ctx.drawImage(drawSrc, (W - vw * bgSc) / 2, (H - vh * bgSc) / 2, vw * bgSc, vh * bgSc);
           ctx.restore();
         }
         const sc = Math.min(W / vw, H / vh);
         const dw = vw * sc;
         const dh = vh * sc;
-        ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
+        ctx.drawImage(drawSrc, (W - dw) / 2, (H - dh) / 2, dw, dh);
       }
     }
 
@@ -1370,12 +1458,12 @@ export function useLessonPresenter(opts: {
   }, [
     source,
     stickers,
+    boardVideos,
+    activeVideoId,
     textItems,
     spotlightStickerId,
     curtainOpen,
     curtainFraction,
-    videoFitMode,
-    videoBox,
     zoom,
     pan,
     redrawInkLayer,
@@ -1420,9 +1508,9 @@ export function useLessonPresenter(opts: {
       const pdfPage = await pdfDoc.getPage(pgNum);
       const vp0 = pdfPage.getViewport({ scale: 1 });
       const isPortraitPage = vp0.height > vp0.width * 1.05;
-      const desiredW = isPortraitPage ? 1760 : STAGE_HD_W;
+      const desiredW = isPortraitPage ? 1920 : STAGE_HD_W;
       const desiredH = isPortraitPage
-        ? Math.min(2640, Math.max(1760, Math.round(1760 * (vp0.height / vp0.width))))
+        ? Math.min(2880, Math.max(1920, Math.round(1920 * (vp0.height / vp0.width))))
         : STAGE_HD_H;
       const W = targetW > 0 ? desiredW : desiredW;
       const H = targetH > 0 ? desiredH : desiredH;
@@ -1437,9 +1525,9 @@ export function useLessonPresenter(opts: {
 
       const fitScale = Math.min(W / vp0.width, H / vp0.height);
       const dprBoost =
-        typeof window !== 'undefined' ? Math.min(2.25, Math.max(1.5, window.devicePixelRatio || 1.5)) : 1.75;
-      const maxBufferScale = 3600 / Math.max(vp0.width, vp0.height);
-      const hiResScale = Math.min(maxBufferScale, Math.max(fitScale * dprBoost, 1.75));
+        typeof window !== 'undefined' ? Math.min(2.25, Math.max(1.75, window.devicePixelRatio || 1.75)) : 1.75;
+      const maxBufferScale = 3840 / Math.max(vp0.width, vp0.height);
+      const hiResScale = Math.min(maxBufferScale, Math.max(fitScale * dprBoost, 2.0));
       const vp = pdfPage.getViewport({ scale: hiResScale });
 
       const pageCanvas = document.createElement('canvas');
@@ -1449,7 +1537,7 @@ export function useLessonPresenter(opts: {
       if (!pgCtx) return null;
       pgCtx.imageSmoothingEnabled = true;
       pgCtx.imageSmoothingQuality = 'high';
-      pgCtx.fillStyle = '#061520';
+      pgCtx.fillStyle = '#FFFFFF';
       pgCtx.fillRect(0, 0, W, H);
 
       const tmp = document.createElement('canvas');
@@ -1491,7 +1579,7 @@ export function useLessonPresenter(opts: {
             if (g) {
               g.imageSmoothingEnabled = true;
               g.imageSmoothingQuality = 'high';
-              g.fillStyle = '#061520';
+              g.fillStyle = '#FFFFFF';
               g.fillRect(0, 0, base.width, base.height);
               g.drawImage(rendered, 0, 0, base.width, base.height);
             }
@@ -1526,6 +1614,17 @@ export function useLessonPresenter(opts: {
             g.textAlign = 'center';
             g.fillText(source.title, base.width / 2, base.height / 2);
           }
+        }
+      } else if (source.kind === 'docx') {
+        const docW = 1654;
+        const docH = 2339;
+        setStageResolution(docW, docH);
+        const { base } = ensureCanvases();
+        const g = base.getContext('2d');
+        if (!g) return;
+        const pgData = source.doc.pages[page - 1] || source.doc.pages[0];
+        if (pgData) {
+          renderDocxPageToCanvas(g, source.title, pgData, source.numPages, base.width, base.height);
         }
       } else {
         if (source.kind !== 'board') {
@@ -1616,9 +1715,10 @@ export function useLessonPresenter(opts: {
   }, [source, page, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
 
   // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
+  const anyVideoPlaying = videoPlaying || boardVideos.some((v) => !v.el.paused);
   useEffect(() => {
     if (!source) return;
-    if (boardVideo && videoPlaying) {
+    if (boardVideo && anyVideoPlaying) {
       let rafId = 0;
       let lastTick = 0;
       const loop = () => {
@@ -1629,7 +1729,9 @@ export function useLessonPresenter(opts: {
           lastTick = now;
           const snapMs = presentationBudgetRef.current?.snapshotIntervalMs || 260;
           flushComposite(false, snapMs);
-          setVideoTime(boardVideo.el.currentTime || 0);
+          if (boardVideoRef.current) {
+            setVideoTime(boardVideoRef.current.el.currentTime || 0);
+          }
         }
         rafId = requestAnimationFrame(loop);
       };
@@ -1649,7 +1751,7 @@ export function useLessonPresenter(opts: {
       }
     }, 140);
     return () => window.clearInterval(timer);
-  }, [source, boardVideo, videoPlaying, flushComposite]);
+  }, [source, boardVideo, anyVideoPlaying, flushComposite]);
 
   const disposeSlideAudio = useCallback(() => {
     try {
@@ -1678,47 +1780,126 @@ export function useLessonPresenter(opts: {
     setSlideAudioPlaying(false);
   }, []);
 
-  const disposeVideoOnly = useCallback(
+  const captureVideoPoster = useCallback((vid: HTMLVideoElement): HTMLCanvasElement | null => {
+    if (vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
+    try {
+      const maxW = 960;
+      const scale = Math.min(1, maxW / Math.max(vid.videoWidth, vid.videoHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(160, Math.round(vid.videoWidth * scale));
+      c.height = Math.max(90, Math.round(vid.videoHeight * scale));
+      const g = c.getContext('2d');
+      if (!g) return null;
+      g.drawImage(vid, 0, 0, c.width, c.height);
+      return c;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const disposeVideoAudioGraph = useCallback((id: string) => {
+    const graph = videoAudioGraphsRef.current.get(id);
+    if (!graph) return;
+    try {
+      graph.worklet?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      void graph.ctx.close();
+    } catch {
+      // ignore
+    }
+    videoAudioGraphsRef.current.delete(id);
+  }, []);
+
+  const teardownSingleVideoElement = useCallback(
+    (v: BoardVideoItem) => {
+      disposeVideoAudioGraph(v.id);
+      try {
+        v.el.pause();
+        v.el.removeAttribute('src');
+        v.el.load();
+        v.el.remove();
+      } catch {
+        // ignore
+      }
+      if (v.url) {
+        try {
+          URL.revokeObjectURL(v.url);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [disposeVideoAudioGraph]
+  );
+
+  const disposeAllVideos = useCallback(
     (clearRemoteAudio = true) => {
       if (clearRemoteAudio) {
         void setMediaAudioTrack(null);
       }
-      try {
-        mediaWorkletRef.current?.dispose();
-      } catch {
-        // ignore
-      }
-      mediaWorkletRef.current = null;
-      if (mediaAudioCtxRef.current) {
-        try {
-          void mediaAudioCtxRef.current.close();
-        } catch {
-          // ignore
-        }
-        mediaAudioCtxRef.current = null;
-        mediaMonitorGainRef.current = null;
-      }
-      if (boardVideoRef.current) {
-        try {
-          boardVideoRef.current.el.pause();
-          boardVideoRef.current.el.removeAttribute('src');
-          boardVideoRef.current.el.load();
-          boardVideoRef.current.el.remove();
-        } catch {
-          // ignore
+      const seen = new Set<string>();
+      const allLists: BoardVideoItem[][] = [boardVideosRef.current, ...Array.from(videosByPageRef.current.values())];
+      for (const list of allLists) {
+        for (const v of list) {
+          if (seen.has(v.id)) continue;
+          seen.add(v.id);
+          teardownSingleVideoElement(v);
         }
       }
-      if (videoUrlRef.current) {
-        URL.revokeObjectURL(videoUrlRef.current);
-        videoUrlRef.current = null;
+      for (const key of Array.from(videoAudioGraphsRef.current.keys())) {
+        disposeVideoAudioGraph(key);
       }
+      videosByPageRef.current.clear();
+      boardVideosRef.current = [];
       boardVideoRef.current = null;
-      setBoardVideo(null);
+      activeVideoIdRef.current = null;
+      setBoardVideos([]);
+      setActiveVideoId(null);
       setVideoPlaying(false);
       setVideoTime(0);
       setVideoDuration(0);
     },
-    [setMediaAudioTrack]
+    [disposeVideoAudioGraph, setMediaAudioTrack, teardownSingleVideoElement]
+  );
+
+  const removeVideoById = useCallback(
+    (id: string) => {
+      const cur = boardVideosRef.current;
+      const target = cur.find((v) => v.id === id);
+      if (!target) return;
+      const wasActive = activeVideoIdRef.current === id;
+      teardownSingleVideoElement(target);
+      const next = cur.filter((v) => v.id !== id);
+      boardVideosRef.current = next;
+      videosByPageRef.current.set(pageRef.current, next);
+      setBoardVideos(next);
+      setSelectedObjectId((sel) => (sel === id ? null : sel));
+      if (wasActive) {
+        void setMediaAudioTrack(null);
+        const fallback = next.find((v) => v.fitMode !== 'sticker') || next[next.length - 1] || null;
+        activeVideoIdRef.current = fallback?.id || null;
+        boardVideoRef.current = fallback;
+        setActiveVideoId(fallback?.id || null);
+        setVideoPlaying(fallback ? !fallback.el.paused : false);
+        setVideoTime(fallback ? fallback.el.currentTime || 0 : 0);
+        setVideoDuration(fallback ? fallback.el.duration || 0 : 0);
+      }
+      if (!next.some((v) => v.fitMode !== 'sticker')) {
+        customStageAspectRef.current = false;
+      }
+      flushComposite(true, 0);
+    },
+    [flushComposite, setMediaAudioTrack, teardownSingleVideoElement]
+  );
+
+  const disposeVideoOnly = useCallback(
+    (clearRemoteAudio = true) => {
+      disposeAllVideos(clearRemoteAudio);
+    },
+    [disposeAllVideos]
   );
 
   // Stop PPTX slide audio cleanly whenever slide changes
@@ -1730,15 +1911,32 @@ export function useLessonPresenter(opts: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
-  // Restore per-page text/stickers/heading/theme when navigating multi-page whiteboard
+  // Restore per-page text/stickers/videos/heading/theme when navigating multi-page whiteboard
   useEffect(() => {
     if (sourceRef.current?.kind !== 'board') return;
+    // Pause any active video from the previous page so audio never bleeds across board pages
+    for (const v of boardVideosRef.current) {
+      if (!v.el.paused) {
+        v.posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+        v.el.pause();
+      }
+    }
     const pgText = textItemsByPageRef.current.get(page) || [];
     const pgStickers = stickersByPageRef.current.get(page) || [];
+    const pgVideos = videosByPageRef.current.get(page) || [];
     textItemsRef.current = pgText;
     setTextItems(pgText);
     stickersRef.current = pgStickers;
     setStickers(pgStickers);
+    boardVideosRef.current = pgVideos;
+    setBoardVideos(pgVideos);
+    const nextActiveVid = pgVideos.find((v) => v.fitMode !== 'sticker') || pgVideos[pgVideos.length - 1] || null;
+    activeVideoIdRef.current = nextActiveVid?.id || null;
+    boardVideoRef.current = nextActiveVid;
+    setActiveVideoId(nextActiveVid?.id || null);
+    setVideoPlaying(false);
+    setVideoTime(nextActiveVid ? nextActiveVid.el.currentTime || 0 : 0);
+    setVideoDuration(nextActiveVid ? nextActiveVid.el.duration || 0 : 0);
     setAnnotationsCount((annotationsByPageRef.current.get(page)?.length || 0) + pgText.length);
     const pgMeta = boardPagesRef.current[page - 1];
     if (pgMeta) {
@@ -1758,7 +1956,7 @@ export function useLessonPresenter(opts: {
           : prev
       );
     }
-  }, [page]);
+  }, [captureVideoPoster, page]);
 
   const beginPresentingSource = useCallback(
     async (src: PresentationSource, initialPage = 1, keepAnnotations = false): Promise<boolean> => {
@@ -1839,7 +2037,7 @@ export function useLessonPresenter(opts: {
     [ensureCanvases, redrawInkLayer, startCustomScreenStream]
   );
 
-  // Append 1 or more images as draggable, resizable stickers (with tap-to-lightbox inspect!)
+  // Append 1 or more images as draggable, resizable stickers (NEVER wipes existing videos or stickers!)
   const addImagesToBoard = useCallback(
     async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean }> => {
       const list = Array.from(files).filter(
@@ -1849,7 +2047,33 @@ export function useLessonPresenter(opts: {
       setLoadingFile(true);
       try {
         const loaded: BoardImageSticker[] = [];
-        const existingCount = stickersRef.current.length;
+        const isAlreadyBoard = sourceRef.current?.kind === 'board' || boardVideosRef.current.length > 0;
+        const existingCount = stickersRef.current.length + boardVideosRef.current.length;
+        // Shrink any fullscreen video into a paused poster so the newly added image poster is visible side-by-side
+        if (boardVideosRef.current.some((v) => v.fitMode !== 'sticker')) {
+          const updatedVids = boardVideosRef.current.map((v, vi) => {
+            if (v.fitMode === 'sticker') return v;
+            const posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+            if (!v.el.paused) v.el.pause();
+            const slotIdx = vi % 4;
+            return {
+              ...v,
+              posterCanvas,
+              fitMode: 'sticker' as VideoFitMode,
+              box: {
+                x: Math.min(0.60, 0.04 + (slotIdx % 2) * 0.40),
+                y: Math.min(0.56, 0.06 + Math.floor(slotIdx / 2) * 0.44),
+                w: 0.36,
+                h: 0.38,
+              },
+            };
+          });
+          boardVideosRef.current = updatedVids;
+          videosByPageRef.current.set(pageRef.current, updatedVids);
+          setBoardVideos(updatedVids);
+          setVideoPlaying(false);
+          customStageAspectRef.current = false;
+        }
         for (let i = 0; i < list.length; i++) {
           const f = list[i];
           const url = URL.createObjectURL(f);
@@ -1864,13 +2088,13 @@ export function useLessonPresenter(opts: {
           }
           URL.revokeObjectURL(url);
           const idx = existingCount + i;
-          // Smart placement: full-frame native aspect for standalone image, grid for collages
+          // Smart non-overlapping poster slot placement
           const col = idx % 2;
           const row = Math.floor(idx / 2) % 2;
-          const isSingle = existingCount === 0 && list.length === 1;
+          const isSingleFresh = !isAlreadyBoard && existingCount === 0 && list.length === 1;
           const nw = img.naturalWidth || img.width || STAGE_HD_W;
           const nh = img.naturalHeight || img.height || STAGE_HD_H;
-          if (isSingle && sourceRef.current?.kind !== 'board') {
+          if (isSingleFresh) {
             const longest = Math.min(2160, Math.max(1440, Math.max(nw, nh)));
             const capW = nw >= nh ? longest : Math.max(720, Math.round((longest * nw) / nh));
             const capH = nh >= nw ? longest : Math.max(540, Math.round((longest * nh) / nw));
@@ -1878,10 +2102,10 @@ export function useLessonPresenter(opts: {
             setStageResolution(capW, capH);
             setPdfFitMode(nh > nw * 1.05 ? 'fit-width' : 'fit-page');
           }
-          const defaultW = isSingle ? 0.98 : 0.38;
-          const defaultH = isSingle ? 0.98 : 0.42;
-          const x = isSingle ? 0.01 : Math.min(0.62, 0.04 + col * 0.42);
-          const y = isSingle ? 0.01 : Math.min(0.55, 0.06 + row * 0.46);
+          const defaultW = isSingleFresh ? 0.98 : 0.36;
+          const defaultH = isSingleFresh ? 0.98 : 0.40;
+          const x = isSingleFresh ? 0.01 : Math.min(0.60, 0.04 + col * 0.42);
+          const y = isSingleFresh ? 0.01 : Math.min(0.56, 0.06 + row * 0.44);
           loaded.push({
             id: nextId(),
             name: f.name,
@@ -1893,7 +2117,6 @@ export function useLessonPresenter(opts: {
           });
         }
 
-        const isAlreadyBoard = sourceRef.current?.kind === 'board';
         const nextStickers = [...(isAlreadyBoard ? stickersRef.current : []), ...loaded];
         stickersRef.current = nextStickers;
         stickersByPageRef.current.set(pageRef.current, nextStickers);
@@ -1912,12 +2135,13 @@ export function useLessonPresenter(opts: {
             1,
             false
           );
-          if (ok && loaded.length === 1) {
+          if (ok) {
             setTool('select');
           }
           return { ok, error: !ok };
         }
         setTool('select');
+        flushComposite(true, 0);
         return { ok: true };
       } catch {
         return { ok: false, error: true };
@@ -1925,10 +2149,11 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [beginPresentingSource]
+    [beginPresentingSource, captureVideoPoster, flushComposite, setStageResolution]
   );
 
-  // Load a video onto the board + wire WebRTC + WS media_pcm audio broadcast to ALL room participants!
+  // Load a video onto the board WITHOUT deleting existing videos or image posters!
+  // Any previously fullscreen video auto-shrinks into a paused poster snapshot.
   const loadVideoToBoard = useCallback(
     async (file: File): Promise<{ ok: boolean; error?: boolean }> => {
       setLoadingFile(true);
@@ -1948,15 +2173,15 @@ export function useLessonPresenter(opts: {
         preUnlockedCtx = null;
       }
 
+      const itemId = nextId();
+      let url = '';
       try {
-        disposeVideoOnly(false);
         disposeSlideAudio();
 
-        const url = URL.createObjectURL(file);
-        videoUrlRef.current = url;
+        url = URL.createObjectURL(file);
         const vid = document.createElement('video');
         vid.playsInline = true;
-        vid.muted = false; // Audio is routed through WebAudio so local speaker monitor & room broadcast share one source
+        vid.muted = false; // Audio is routed through WebAudio so local monitor & room broadcast share one source
         vid.preload = 'auto';
         vid.crossOrigin = 'anonymous';
         vid.src = url;
@@ -1981,36 +2206,86 @@ export function useLessonPresenter(opts: {
           vid.addEventListener('error', onErr);
         });
 
-        vid.addEventListener('ended', () => setVideoPlaying(false));
+        vid.addEventListener('ended', () => {
+          if (activeVideoIdRef.current === itemId) {
+            setVideoPlaying(false);
+          }
+          flushComposite(true, 0);
+        });
         vid.addEventListener('play', () => {
-          if (mediaAudioCtxRef.current?.state === 'suspended') {
-            void mediaAudioCtxRef.current.resume().catch(() => undefined);
+          const g = videoAudioGraphsRef.current.get(itemId);
+          if (g?.ctx.state === 'suspended') {
+            void g.ctx.resume().catch(() => undefined);
           }
         });
-        const vw = vid.videoWidth || STAGE_HD_W;
-        const vh = vid.videoHeight || STAGE_HD_H;
-        const maxSide = 1920;
-        const vScale = Math.min(1, maxSide / Math.max(vw, vh));
-        const capW = Math.max(640, Math.round(vw * vScale));
-        const capH = Math.max(480, Math.round(vh * vScale));
-        customStageAspectRef.current = true;
-        setStageResolution(capW, capH);
-        setPdfFitMode('fit-page');
 
+        const existingVideos = boardVideosRef.current;
+        const isAlreadyBoard = sourceRef.current?.kind === 'board' || existingVideos.length > 0;
+        const hasExistingMedia = existingVideos.length > 0 || stickersRef.current.length > 0;
+
+        // Auto-shrink any previous fullscreen video into a paused poster snapshot & pause other videos
+        const preservedVideos: BoardVideoItem[] = existingVideos.map((prev, idx) => {
+          const posterCanvas = captureVideoPoster(prev.el) || prev.posterCanvas;
+          if (!prev.el.paused) prev.el.pause();
+          if (prev.fitMode !== 'sticker') {
+            const slotIdx = idx % 4;
+            return {
+              ...prev,
+              posterCanvas,
+              fitMode: 'sticker' as VideoFitMode,
+              box: {
+                x: Math.min(0.60, 0.04 + (slotIdx % 2) * 0.42),
+                y: Math.min(0.56, 0.06 + Math.floor(slotIdx / 2) * 0.44),
+                w: 0.34,
+                h: 0.36,
+              },
+            };
+          }
+          return { ...prev, posterCanvas };
+        });
+
+        if (!hasExistingMedia) {
+          const vw = vid.videoWidth || STAGE_HD_W;
+          const vh = vid.videoHeight || STAGE_HD_H;
+          const maxSide = 1920;
+          const vScale = Math.min(1, maxSide / Math.max(vw, vh));
+          const capW = Math.max(640, Math.round(vw * vScale));
+          const capH = Math.max(480, Math.round(vh * vScale));
+          customStageAspectRef.current = true;
+          setStageResolution(capW, capH);
+          setPdfFitMode('fit-page');
+        } else {
+          // Multi-media collage: keep the board filling the screen frame cleanly
+          customStageAspectRef.current = false;
+        }
+
+        const slotCount = preservedVideos.length + stickersRef.current.length;
         const item: BoardVideoItem = {
-          id: 'board-video',
+          id: itemId,
           name: file.name,
           url,
           el: vid,
+          fitMode: hasExistingMedia ? 'sticker' : 'contain',
+          box: {
+            x: Math.min(0.60, 0.04 + (slotCount % 2) * 0.42),
+            y: Math.min(0.56, 0.06 + (Math.floor(slotCount / 2) % 2) * 0.44),
+            w: 0.36,
+            h: 0.38,
+          },
+          posterCanvas: captureVideoPoster(vid) || undefined,
         };
-        setBoardVideo(item);
+        const nextVideos = [...preservedVideos, item];
+        boardVideosRef.current = nextVideos;
+        videosByPageRef.current.set(pageRef.current, nextVideos);
+        setBoardVideos(nextVideos);
+        activeVideoIdRef.current = item.id;
         boardVideoRef.current = item;
+        setActiveVideoId(item.id);
+        setSelectedObjectId(hasExistingMedia ? item.id : null);
         setVideoDuration(vid.duration || 0);
         setVideoTime(0);
-        setVideoFitMode('contain');
         setVideoMuted(false);
 
-        const isAlreadyBoard = sourceRef.current?.kind === 'board';
         if (!isAlreadyBoard) {
           const ok = await beginPresentingSource(
             {
@@ -2026,12 +2301,12 @@ export function useLessonPresenter(opts: {
           );
           if (!ok) {
             if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
-            disposeVideoOnly(true);
+            removeVideoById(item.id);
             return { ok: false, error: true };
           }
         }
 
-        // Route <video> audio into BOTH WebRTC MediaStreamTrack AND direct same-context PCM capture!
+        // Route <video> audio into reusable per-video WebAudio graph (WebRTC track + WS media_pcm tap)
         let audioTrack: MediaStreamTrack | null = null;
         try {
           const AudioCtx =
@@ -2039,14 +2314,12 @@ export function useLessonPresenter(opts: {
             (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           const actx = preUnlockedCtx || (AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null);
           if (actx) {
-            mediaAudioCtxRef.current = actx;
             if (actx.state === 'suspended') {
               await actx.resume().catch(() => undefined);
             }
             const srcNode = actx.createMediaElementSource(vid);
             const monitorGain = actx.createGain();
-            monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42; // Echo-safe local monitor (room receives 100% raw srcNode)
-            mediaMonitorGainRef.current = monitorGain;
+            monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42;
             srcNode.connect(monitorGain);
             monitorGain.connect(actx.destination);
 
@@ -2054,17 +2327,23 @@ export function useLessonPresenter(opts: {
             srcNode.connect(dest);
             audioTrack = dest.stream.getAudioTracks()[0] || null;
 
-            // Off-main-thread AudioWorklet PCM tap (fallback to ScriptProcessorNode if unsupported)
-            mediaWorkletRef.current?.dispose();
-            mediaWorkletRef.current = await createPcmWorkletCapture({
+            const worklet = await createPcmWorkletCapture({
               ctx: actx,
               source: srcNode,
               targetSr: 24000,
               frameSamples: 480,
               highPass: false,
               onFrame: (frame, sr) => {
+                // Only push audio frames from the active video so paused/background videos never bleed
+                if (activeVideoIdRef.current !== itemId) return;
                 pushMediaAudioFrameRef.current?.(frame, null, sr);
               },
+            });
+            videoAudioGraphsRef.current.set(itemId, {
+              ctx: actx,
+              monitorGain,
+              audioTrack,
+              worklet,
             });
           }
         } catch {
@@ -2088,11 +2367,20 @@ export function useLessonPresenter(opts: {
         } catch {
           setVideoPlaying(false);
         }
+        if (hasExistingMedia) {
+          setTool('select');
+        }
         flushComposite(true, 0);
         return { ok: true };
       } catch {
         if (preUnlockedCtx) void preUnlockedCtx.close().catch(() => undefined);
-        disposeVideoOnly(true);
+        if (url) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
+        }
         return { ok: false, error: true };
       } finally {
         setLoadingFile(false);
@@ -2100,11 +2388,13 @@ export function useLessonPresenter(opts: {
     },
     [
       beginPresentingSource,
+      captureVideoPoster,
       disposeSlideAudio,
-      disposeVideoOnly,
       ensureHiddenMediaHost,
       flushComposite,
+      removeVideoById,
       setMediaAudioTrack,
+      setStageResolution,
     ]
   );
 
@@ -2172,7 +2462,9 @@ export function useLessonPresenter(opts: {
   }, [ensureHiddenMediaHost, setMediaAudioTrack]);
 
   const openDeviceFiles = useCallback(
-    async (files: FileList | File[]): Promise<{ ok: boolean; error?: boolean; legacyPpt?: boolean }> => {
+    async (
+      files: FileList | File[]
+    ): Promise<{ ok: boolean; error?: boolean; legacyPpt?: boolean; legacyDoc?: boolean }> => {
       const arr = Array.from(files);
       if (arr.length === 0) return { ok: false, error: true };
       const first = arr[0];
@@ -2180,6 +2472,9 @@ export function useLessonPresenter(opts: {
 
       if (lower.endsWith('.ppt')) {
         return { ok: false, error: true, legacyPpt: true };
+      }
+      if (lower.endsWith('.doc') && !lower.endsWith('.docx')) {
+        return { ok: false, error: true, legacyDoc: true };
       }
 
       if (first.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv)$/i.test(lower)) {
@@ -2192,7 +2487,7 @@ export function useLessonPresenter(opts: {
 
       setLoadingFile(true);
       try {
-        disposeVideoOnly();
+        disposeAllVideos(true);
         disposeSlideAudio();
         setStickers([]);
         stickersRef.current = [];
@@ -2214,6 +2509,24 @@ export function useLessonPresenter(opts: {
           return { ok, error: !ok };
         }
 
+        if (
+          lower.endsWith('.docx') ||
+          first.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ) {
+          const doc = await parseDocxFile(first);
+          customStageAspectRef.current = true;
+          setStageResolution(1654, 2339);
+          setPdfFitMode('fit-width');
+          setTool('select');
+          const ok = await beginPresentingSource({
+            kind: 'docx',
+            title: first.name,
+            doc,
+            numPages: Math.max(1, doc.pages.length),
+          });
+          return { ok, error: !ok };
+        }
+
         if (first.type === 'application/pdf' || lower.endsWith('.pdf')) {
           const pdfjsLib = await import('pdfjs-dist');
           const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
@@ -2228,8 +2541,8 @@ export function useLessonPresenter(opts: {
               portraitDefaultFit = true;
               customStageAspectRef.current = true;
               setStageResolution(
-                1760,
-                Math.min(2640, Math.max(1760, Math.round(1760 * (vp1.height / vp1.width))))
+                1920,
+                Math.min(2880, Math.max(1920, Math.round(1920 * (vp1.height / vp1.width))))
               );
             } else {
               customStageAspectRef.current = true;
@@ -2282,8 +2595,8 @@ export function useLessonPresenter(opts: {
     [
       addImagesToBoard,
       beginPresentingSource,
+      disposeAllVideos,
       disposeSlideAudio,
-      disposeVideoOnly,
       ensureCanvases,
       loadVideoToBoard,
       setStageResolution,
@@ -2560,6 +2873,9 @@ export function useLessonPresenter(opts: {
     const isFull = s.w > 0.85 && s.h > 0.85;
     if (isFull) {
       updateSticker(id, { x: 0.04, y: 0.07, w: 0.36, h: 0.40 });
+      if (!boardVideosRef.current.some((v) => v.fitMode !== 'sticker')) {
+        customStageAspectRef.current = false;
+      }
     } else {
       updateSticker(id, { x: 0.02, y: 0.02, w: 0.96, h: 0.96 });
     }
@@ -2593,36 +2909,164 @@ export function useLessonPresenter(opts: {
     flushComposite(true, 0);
   }, [setPageAnnotations, redrawInkLayer, flushComposite]);
 
-  // Video Controls
+  // Multi-Video Controls (switch active poster, play/pause, shrink/expand, drag/resize)
+  const selectAndActivateVideo = useCallback(
+    async (id: string, opts?: { autoPlay?: boolean; expand?: boolean }) => {
+      const target = boardVideosRef.current.find((v) => v.id === id);
+      if (!target) return;
+
+      const updated = boardVideosRef.current.map((v, idx) => {
+        if (v.id === id) {
+          if (opts?.expand) {
+            return { ...v, fitMode: 'contain' as VideoFitMode };
+          }
+          return v;
+        }
+        // Pause all other videos & snapshot their frame so posters remain crisp
+        const posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+        if (!v.el.paused) v.el.pause();
+        if (opts?.expand && v.fitMode !== 'sticker') {
+          const slotIdx = idx % 4;
+          return {
+            ...v,
+            posterCanvas,
+            fitMode: 'sticker' as VideoFitMode,
+            box: {
+              x: Math.min(0.60, 0.04 + (slotIdx % 2) * 0.42),
+              y: Math.min(0.56, 0.06 + Math.floor(slotIdx / 2) * 0.44),
+              w: 0.34,
+              h: 0.36,
+            },
+          };
+        }
+        return { ...v, posterCanvas };
+      });
+      boardVideosRef.current = updated;
+      videosByPageRef.current.set(pageRef.current, updated);
+      setBoardVideos(updated);
+
+      const nextTarget = updated.find((v) => v.id === id) || target;
+      activeVideoIdRef.current = id;
+      boardVideoRef.current = nextTarget;
+      setActiveVideoId(id);
+      setVideoDuration(nextTarget.el.duration || 0);
+      setVideoTime(nextTarget.el.currentTime || 0);
+
+      // Re-route WebRTC audio track cleanly to this video's reusable WebAudio graph
+      const graph = videoAudioGraphsRef.current.get(id);
+      if (graph) {
+        if (graph.ctx.state === 'suspended') {
+          await graph.ctx.resume().catch(() => undefined);
+        }
+        await setMediaAudioTrack(graph.audioTrack);
+      }
+
+      if (opts?.autoPlay) {
+        try {
+          await nextTarget.el.play();
+          setVideoPlaying(true);
+        } catch {
+          setVideoPlaying(false);
+        }
+      } else {
+        setVideoPlaying(!nextTarget.el.paused);
+      }
+      flushComposite(true, 0);
+    },
+    [captureVideoPoster, flushComposite, setMediaAudioTrack]
+  );
+
+  const setVideoFitMode = useCallback(
+    (next: VideoFitMode) => {
+      const targetId = activeVideoIdRef.current;
+      if (!targetId) return;
+      const updated = boardVideosRef.current.map((v, idx) => {
+        if (v.id === targetId) {
+          const posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+          return { ...v, fitMode: next, posterCanvas };
+        }
+        if (next !== 'sticker' && v.fitMode !== 'sticker') {
+          const posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+          if (!v.el.paused) v.el.pause();
+          const slotIdx = idx % 4;
+          return {
+            ...v,
+            posterCanvas,
+            fitMode: 'sticker' as VideoFitMode,
+            box: {
+              x: Math.min(0.60, 0.04 + (slotIdx % 2) * 0.42),
+              y: Math.min(0.56, 0.06 + Math.floor(slotIdx / 2) * 0.44),
+              w: 0.34,
+              h: 0.36,
+            },
+          };
+        }
+        return v;
+      });
+      boardVideosRef.current = updated;
+      videosByPageRef.current.set(pageRef.current, updated);
+      setBoardVideos(updated);
+      if (next === 'sticker' && !updated.some((v) => v.fitMode !== 'sticker')) {
+        customStageAspectRef.current = false;
+      }
+      flushComposite(true, 0);
+    },
+    [captureVideoPoster, flushComposite]
+  );
+
+  const setVideoBox = useCallback((box: StickerBox) => {
+    const targetId = activeVideoIdRef.current;
+    if (!targetId) return;
+    const updated = boardVideosRef.current.map((v) => (v.id === targetId ? { ...v, box } : v));
+    boardVideosRef.current = updated;
+    videosByPageRef.current.set(pageRef.current, updated);
+    setBoardVideos(updated);
+  }, []);
+
   const toggleVideoPlay = useCallback(async () => {
-    const vid = boardVideoRef.current?.el;
-    if (!vid) return;
-    if (mediaAudioCtxRef.current?.state === 'suspended') {
-      await mediaAudioCtxRef.current.resume().catch(() => undefined);
+    const active = boardVideoRef.current;
+    if (!active) return;
+    const vid = active.el;
+    const graph = videoAudioGraphsRef.current.get(active.id);
+    if (graph?.ctx.state === 'suspended') {
+      await graph.ctx.resume().catch(() => undefined);
     }
     if (vid.paused) {
+      // Pause any other playing video so only one audio source feeds WebRTC
+      for (const v of boardVideosRef.current) {
+        if (v.id !== active.id && !v.el.paused) {
+          v.posterCanvas = captureVideoPoster(v.el) || v.posterCanvas;
+          v.el.pause();
+        }
+      }
+      if (graph) {
+        await setMediaAudioTrack(graph.audioTrack);
+      }
       try {
         await vid.play();
-        if (mediaAudioCtxRef.current?.state === 'suspended') {
-          void mediaAudioCtxRef.current.resume().catch(() => undefined);
+        if (graph?.ctx.state === 'suspended') {
+          void graph.ctx.resume().catch(() => undefined);
         }
         setVideoPlaying(true);
       } catch {
         setVideoPlaying(false);
       }
     } else {
+      active.posterCanvas = captureVideoPoster(vid) || active.posterCanvas;
       vid.pause();
       setVideoPlaying(false);
       flushComposite(true, 0);
     }
-  }, [flushComposite]);
+  }, [captureVideoPoster, flushComposite, setMediaAudioTrack]);
 
   const seekVideo = useCallback(
     (sec: number) => {
-      const vid = boardVideoRef.current?.el;
-      if (!vid) return;
-      if (mediaAudioCtxRef.current?.state === 'suspended') {
-        void mediaAudioCtxRef.current.resume().catch(() => undefined);
+      const active = boardVideoRef.current;
+      if (!active) return;
+      const vid = active.el;
+      const graph = videoAudioGraphsRef.current.get(active.id);
+      if (graph?.ctx.state === 'suspended') {
+        void graph.ctx.resume().catch(() => undefined);
       }
       vid.currentTime = Math.max(0, Math.min(vid.duration || 0, sec));
       setVideoTime(vid.currentTime);
@@ -2634,8 +3078,9 @@ export function useLessonPresenter(opts: {
   const toggleVideoMuteLocal = useCallback(() => {
     setVideoMuted((m) => {
       const next = !m;
-      if (mediaMonitorGainRef.current) {
-        mediaMonitorGainRef.current.gain.value = next ? 0 : audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42;
+      const targetGain = next ? 0 : audioRouteKindRef.current === 'speaker' ? 0.24 : 0.42;
+      for (const g of videoAudioGraphsRef.current.values()) {
+        g.monitorGain.gain.value = targetGain;
       }
       return next;
     });
@@ -2716,11 +3161,13 @@ export function useLessonPresenter(opts: {
       ? source.numPages
       : source?.kind === 'pptx'
         ? source.numPages
-        : source?.kind === 'text'
-          ? source.pages.length
-          : source?.kind === 'board'
-            ? boardTotalPages
-            : 1;
+        : source?.kind === 'docx'
+          ? source.numPages
+          : source?.kind === 'text'
+            ? source.pages.length
+            : source?.kind === 'board'
+              ? boardTotalPages
+              : 1;
 
   const activeSlideNotes =
     source?.kind === 'pptx' ? source.deck.slides[page - 1]?.notes || '' : '';
@@ -2762,6 +3209,12 @@ export function useLessonPresenter(opts: {
     setSelectedObjectId,
     spotlightStickerId,
     setSpotlightStickerId,
+    boardVideos,
+    activeVideoId,
+    setActiveVideoId,
+    selectAndActivateVideo,
+    removeVideoById,
+    disposeAllVideos,
     boardVideo,
     videoFitMode,
     setVideoFitMode,
@@ -2897,6 +3350,11 @@ export const ScreenShareStage: React.FC<{
   onHostToggleLock,
   onOpenBoardEditor,
 }) => {
+  void isHost;
+  void locked;
+  void onStopMine;
+  void onHostForceStop;
+  void onHostToggleLock;
   const t = T_SHARE[lang];
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
@@ -2906,10 +3364,14 @@ export const ScreenShareStage: React.FC<{
   const [textDraft, setTextDraft] = useState('');
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpValue, setJumpValue] = useState('');
+  const [hudHeight, setHudHeight] = useState(420);
+  const [videoControlsVisible, setVideoControlsVisible] = useState(true);
+  const videoHideTimerRef = useRef<number | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const hudLayerRef = useRef<HTMLDivElement | null>(null);
   const localCanvasHostRef = useRef<HTMLDivElement | null>(null);
   const addImageInputRef = useRef<HTMLInputElement | null>(null);
   const addVideoInputRef = useRef<HTMLInputElement | null>(null);
@@ -2955,11 +3417,79 @@ export const ScreenShareStage: React.FC<{
   }, [activeVideoStream, activeShare.startedAt, activeShare.sharerUserId]);
 
   const hasInteractiveBoard = isMine && Boolean(presenter.source);
+  const hasFullStageVideo = presenter.boardVideos.some((v) => v.fitMode !== 'sticker');
   const canFitScroll = Boolean(
     hasInteractiveBoard &&
-      (presenter.source?.kind === 'pdf' || presenter.stageAspect.h > presenter.stageAspect.w * 1.02)
+      (presenter.source?.kind === 'pdf' ||
+        presenter.source?.kind === 'docx' ||
+        presenter.stageAspect.h > presenter.stageAspect.w * 1.02)
   );
   const isScrollableFit = canFitScroll && presenter.pdfFitMode === 'fit-width';
+
+  // Auto-hide video playback controls while playing; reveal smoothly on tap/hover/pause
+  const scheduleVideoControlsHide = useCallback(
+    (delayMs = 2400) => {
+      if (videoHideTimerRef.current !== null) {
+        window.clearTimeout(videoHideTimerRef.current);
+        videoHideTimerRef.current = null;
+      }
+      if (!presenter.videoPlaying) {
+        setVideoControlsVisible(true);
+        return;
+      }
+      videoHideTimerRef.current = window.setTimeout(() => {
+        setVideoControlsVisible(false);
+        videoHideTimerRef.current = null;
+      }, delayMs);
+    },
+    [presenter.videoPlaying]
+  );
+
+  const revealVideoControls = useCallback(
+    (delayMs = 3200) => {
+      setVideoControlsVisible(true);
+      if (presenter.videoPlaying) {
+        scheduleVideoControlsHide(delayMs);
+      }
+    },
+    [presenter.videoPlaying, scheduleVideoControlsHide]
+  );
+
+  useEffect(() => {
+    if (!presenter.boardVideo) {
+      setVideoControlsVisible(true);
+      return;
+    }
+    if (!presenter.videoPlaying) {
+      if (videoHideTimerRef.current !== null) {
+        window.clearTimeout(videoHideTimerRef.current);
+        videoHideTimerRef.current = null;
+      }
+      setVideoControlsVisible(true);
+    } else {
+      scheduleVideoControlsHide(2200);
+    }
+    return () => {
+      if (videoHideTimerRef.current !== null) {
+        window.clearTimeout(videoHideTimerRef.current);
+        videoHideTimerRef.current = null;
+      }
+    };
+  }, [presenter.boardVideo, presenter.videoPlaying, scheduleVideoControlsHide]);
+
+  // Observe non-scrolling HUD height so circular radial menu arcs never clip on short screens
+  useEffect(() => {
+    const el = hudLayerRef.current;
+    if (!el) return;
+    const syncH = () => {
+      if (el.clientHeight > 60) setHudHeight(el.clientHeight);
+    };
+    syncH();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncH);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasInteractiveBoard, expanded]);
 
   // Mount live high-DPI presenter canvas locally with 0-latency feedback & responsive fit mode
   useEffect(() => {
@@ -2985,15 +3515,15 @@ export const ScreenShareStage: React.FC<{
     };
   }, [isMine, presenter.source, presenter.canvasElement, isScrollableFit, presenter.stageAspect, expanded]);
 
-  // Board canvas adopts the anchored screen-frame aspect (unless a video or standalone
+  // Board canvas adopts the anchored screen-frame aspect (unless a fullscreen video or standalone
   // image set its own native aspect), so whiteboards fill the physical cyan frame edge-to-edge.
   useEffect(() => {
     if (
       !isMine ||
       !presenter.source ||
       presenter.source.kind !== 'board' ||
-      presenter.boardVideo ||
-      presenter.stickers.length === 1
+      hasFullStageVideo ||
+      (presenter.stickers.length === 1 && presenter.boardVideos.length === 0)
     ) {
       return;
     }
@@ -3011,7 +3541,7 @@ export const ScreenShareStage: React.FC<{
     ro.observe(vp);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMine, presenter.source?.kind, Boolean(presenter.boardVideo), presenter.stickers.length, expanded]);
+  }, [isMine, presenter.source?.kind, hasFullStageVideo, presenter.stickers.length, presenter.boardVideos.length, expanded]);
 
   // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3085,13 +3615,17 @@ export const ScreenShareStage: React.FC<{
           return;
         }
       }
-      if (presenter.boardVideo && presenter.videoFitMode === 'sticker') {
-        const vb = presenter.videoBox;
+      for (let i = presenter.boardVideos.length - 1; i >= 0; i--) {
+        const v = presenter.boardVideos[i];
+        if (v.fitMode !== 'sticker') continue;
+        const vb = v.box;
         if (pos.x >= vb.x && pos.x <= vb.x + vb.w && pos.y >= vb.y && pos.y <= vb.y + vb.h) {
-          presenter.setSelectedObjectId('board-video');
+          void presenter.selectAndActivateVideo(v.id);
+          presenter.setSelectedObjectId(v.id);
+          revealVideoControls(3800);
           dragOpRef.current = {
             kind: 'move_video',
-            id: 'board-video',
+            id: v.id,
             startSx: scr.sx,
             startSy: scr.sy,
             origX: vb.x,
@@ -3107,6 +3641,9 @@ export const ScreenShareStage: React.FC<{
           }
           return;
         }
+      }
+      if (hasFullStageVideo) {
+        revealVideoControls(3400);
       }
       presenter.setSelectedObjectId(null);
       if (presenter.zoom > 1) {
@@ -3271,18 +3808,15 @@ export const ScreenShareStage: React.FC<{
   const slideLabel = frame?.label || activeShare.lastLabel || activeShare.title;
   const fallbackDataUrl = frame?.dataUrl || activeShare.lastFrame || '';
   const currentTheme = presenter.source?.kind === 'board' ? presenter.source.theme : 'dark';
-  const showDeepMediaBackdrop = Boolean(
-    presenter.boardVideo && presenter.videoFitMode !== 'sticker'
-  ) || (presenter.stickers.length === 1 && !presenter.boardVideo);
+  const showDeepMediaBackdrop = Boolean(hasFullStageVideo) || (presenter.stickers.length === 1 && presenter.boardVideos.length === 0);
 
   const selectedSticker = presenter.stickers.find((s) => s.id === presenter.selectedObjectId) || null;
   const selectedText = presenter.textItems.find((tx) => tx.id === presenter.selectedObjectId) || null;
-  const selectedVideoBox =
-    presenter.boardVideo &&
-    presenter.videoFitMode === 'sticker' &&
-    presenter.selectedObjectId === 'board-video'
-      ? presenter.videoBox
-      : null;
+  const selectedVideoItem =
+    presenter.boardVideos.find(
+      (v) => v.fitMode === 'sticker' && v.id === presenter.selectedObjectId
+    ) || null;
+  const selectedVideoBox = selectedVideoItem ? selectedVideoItem.box : null;
 
   return (
     <div
@@ -3319,7 +3853,7 @@ export const ScreenShareStage: React.FC<{
       <input
         ref={addFileInputRef}
         type="file"
-        accept=".pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/*,.txt,.md"
+        accept=".pptx,.ppt,.docx,.doc,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*,.txt,.md"
         className="hidden"
         onChange={(e) => {
           const files = e.target.files;
@@ -3362,7 +3896,12 @@ export const ScreenShareStage: React.FC<{
               : ''
           }`}
           onPointerDown={handleViewportPointerDown}
-          onPointerMove={handleViewportPointerMove}
+          onPointerMove={(e) => {
+            if (presenter.boardVideo && presenter.videoPlaying && e.pointerType === 'mouse') {
+              revealVideoControls(2800);
+            }
+            handleViewportPointerMove(e);
+          }}
           onPointerUp={handleViewportPointerUp}
           onPointerCancel={handleViewportPointerUp}
         >
@@ -3474,8 +4013,8 @@ export const ScreenShareStage: React.FC<{
                 })()
               ) : null}
 
-              {/* Presenter-Only Selection Overlay for Compact Resizable Video Sticker */}
-              {!presenter.spotlightStickerId && presenter.tool === 'select' && selectedVideoBox ? (
+              {/* Presenter-Only Selection Overlay for Compact Resizable Video Poster (Multi-Video!) */}
+              {!presenter.spotlightStickerId && presenter.tool === 'select' && selectedVideoItem && selectedVideoBox ? (
                 (() => {
                   const tl = boardToScreenPct(selectedVideoBox.x, selectedVideoBox.y, presenter.zoom, presenter.pan);
                   const br = boardToScreenPct(
@@ -3484,6 +4023,7 @@ export const ScreenShareStage: React.FC<{
                     presenter.zoom,
                     presenter.pan
                   );
+                  const isVidPlaying = !selectedVideoItem.el.paused;
                   return (
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
@@ -3495,6 +4035,42 @@ export const ScreenShareStage: React.FC<{
                         height: `${Math.max(8, br.topPct - tl.topPct)}%`,
                       }}
                     >
+                      <div className="pointer-events-auto absolute -top-7 start-0 flex items-center gap-1 rounded-full bg-[#03131D]/92 border border-[#3EF2DF]/55 px-1.5 py-0.5 shadow-lg">
+                        <button
+                          type="button"
+                          title={isVidPlaying ? t.timerStop : selectedVideoItem.name}
+                          onClick={() => {
+                            if (presenter.activeVideoId !== selectedVideoItem.id) {
+                              void presenter.selectAndActivateVideo(selectedVideoItem.id, { autoPlay: true });
+                            } else {
+                              void presenter.toggleVideoPlay();
+                            }
+                            revealVideoControls(2800);
+                          }}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
+                        >
+                          {isVidPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          title={t.layoutFull}
+                          onClick={() => {
+                            void presenter.selectAndActivateVideo(selectedVideoItem.id, { expand: true });
+                            revealVideoControls(3000);
+                          }}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25"
+                        >
+                          <Maximize className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title={t.removeVid}
+                          onClick={() => presenter.removeVideoById(selectedVideoItem.id)}
+                          className="grid h-5 w-5 place-items-center rounded-full bg-red-600/85 text-white"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
                       <button
                         type="button"
                         aria-label="Resize video"
@@ -3510,7 +4086,7 @@ export const ScreenShareStage: React.FC<{
                           if (!scr) return;
                           dragOpRef.current = {
                             kind: 'resize_video',
-                            id: 'board-video',
+                            id: selectedVideoItem.id,
                             startSx: scr.sx,
                             startSy: scr.sy,
                             origX: selectedVideoBox.x,
@@ -3631,7 +4207,7 @@ export const ScreenShareStage: React.FC<{
         </div>
 
         {/* Non-scrolling HUD layer: pinned directly inside screen bounds so Pen Orb + Page/Zoom/Fit NEVER vanish in fit-width or fullscreen */}
-        <div className="pointer-events-none absolute inset-0 z-30">
+        <div ref={hudLayerRef} className="pointer-events-none absolute inset-0 z-30">
         {/* Close Spotlight Lightbox Button */}
         {hasInteractiveBoard && presenter.spotlightStickerId ? (
           <button
@@ -3687,40 +4263,7 @@ export const ScreenShareStage: React.FC<{
             onPointerDown={(e) => e.stopPropagation()}
             className="pointer-events-auto absolute end-2.5 top-1/2 z-30 -translate-y-1/2 flex items-center justify-center"
           >
-            {/* Display controls (expand / lock / stop) — soft translucent beside the pen orb */}
-            <div className="pointer-events-none absolute end-full top-1/2 me-2 flex -translate-y-1/2 flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                aria-label={expanded ? t.collapse : t.expand}
-                title={expanded ? t.collapse : t.expand}
-                className="pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-white/20 bg-[#041824]/55 text-white opacity-70 shadow-lg backdrop-blur-md transition hover:scale-110 hover:opacity-100 hover:bg-[#041824]/92 hover:border-[#3EF2DF] hover:text-[#3EF2DF]"
-              >
-                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </button>
-              {isHost ? (
-                <button
-                  type="button"
-                  onClick={onHostToggleLock}
-                  title={locked ? t.unlockRoom : t.lockRoom}
-                  className={`pointer-events-auto grid h-8 w-8 place-items-center rounded-full border shadow-lg backdrop-blur-md transition hover:scale-110 hover:opacity-100 ${
-                    locked
-                      ? 'border-amber-400/60 bg-amber-400/25 text-amber-200 opacity-90'
-                      : 'border-white/20 bg-[#041824]/55 text-white opacity-70 hover:bg-[#041824]/92 hover:border-[#3EF2DF]'
-                  }`}
-                >
-                  {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={isMine ? onStopMine : onHostForceStop}
-                title={isMine ? t.stopShare : t.hostStop}
-                className="pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-red-400/35 bg-[#041824]/55 text-red-200 opacity-70 shadow-lg backdrop-blur-md transition hover:scale-110 hover:opacity-100 hover:bg-red-600/85 hover:text-white"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </button>
-            </div>
+            {/* Pen orb sits directly inside the glowing stage frame with no side buttons (expand/lock/stop live in Room header/dock) */}
             {/* Radial Double-Arc Ring Tools when Orb is Open */}
             {radialOpen
               ? (() => {
@@ -3923,6 +4466,16 @@ export const ScreenShareStage: React.FC<{
                       },
                     },
                     {
+                      key: 'docs',
+                      title: t.toolPptPdf,
+                      icon: <FileText className="h-3.5 w-3.5" />,
+                      onClick: () => {
+                        setOpenFlyout(null);
+                        setRadialOpen(false);
+                        addFileInputRef.current?.click();
+                      },
+                    },
+                    {
                       key: 'download',
                       title: t.toolDownload,
                       icon: <Download className="h-3.5 w-3.5" />,
@@ -3933,13 +4486,16 @@ export const ScreenShareStage: React.FC<{
                     },
                   ];
 
+                  const innerRadius = Math.max(42, Math.min(54, Math.round(hudHeight * 0.21)));
+                  const outerRadius = Math.max(74, Math.min(104, Math.round(hudHeight * 0.36)));
+
                   const renderArcItem = (
                     item: (typeof innerTools)[number] & { disabled?: boolean; danger?: boolean },
                     idx: number,
                     total: number,
                     radiusPx: number
                   ) => {
-                    const degSpan = total <= 6 ? 136 : 164;
+                    const degSpan = total <= 6 ? 132 : 162;
                     const deg = -degSpan / 2 + (idx / Math.max(1, total - 1)) * degSpan;
                     const rad = (deg * Math.PI) / 180;
                     const dx = Math.round(dirSign * Math.cos(rad) * radiusPx);
@@ -3952,7 +4508,7 @@ export const ScreenShareStage: React.FC<{
                         title={item.title}
                         onClick={item.onClick}
                         style={{ transform: `translate(${dx}px, ${dy}px)` }}
-                        className={`absolute grid h-8 w-8 place-items-center rounded-full border backdrop-blur-md shadow-xl transition hover:scale-110 disabled:opacity-25 ${
+                        className={`absolute grid h-7 w-7 sm:h-8 sm:w-8 place-items-center rounded-full border backdrop-blur-md shadow-xl transition hover:scale-110 disabled:opacity-25 ${
                           item.active
                             ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
                             : item.danger
@@ -3973,8 +4529,8 @@ export const ScreenShareStage: React.FC<{
 
                   return (
                     <>
-                      {innerTools.map((it, idx) => renderArcItem(it, idx, innerTools.length, 54))}
-                      {outerTools.map((it, idx) => renderArcItem(it, idx, outerTools.length, 102))}
+                      {innerTools.map((it, idx) => renderArcItem(it, idx, innerTools.length, innerRadius))}
+                      {outerTools.map((it, idx) => renderArcItem(it, idx, outerTools.length, outerRadius))}
                     </>
                   );
                 })()
@@ -4200,13 +4756,14 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav + PDF/Image Fit/Zoom) */}
+        {/* Bottom-Start Unified Pills Bar (Stickers + Video Posters + Multi-Page / Slide Nav + PDF/DOCX/Image Fit/Zoom) */}
         {hasInteractiveBoard &&
         (presenter.stickers.length > 0 ||
-          presenter.boardVideo ||
+          presenter.boardVideos.length > 0 ||
           presenter.totalPages > 1 ||
           presenter.source?.kind === 'board' ||
           presenter.source?.kind === 'pdf' ||
+          presenter.source?.kind === 'docx' ||
           presenter.source?.kind === 'pptx' ||
           canFitScroll) ? (
           <div
@@ -4381,19 +4938,61 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Video Playback & Full/Fill/Sticker Bar */}
+            {/* Quick Video Poster Switcher Pills when multiple videos share the whiteboard */}
+            {presenter.boardVideos.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-1 rounded-full border border-[#3EF2DF]/30 bg-[#03131D]/78 px-2 py-0.5 text-[10px] text-white/90 backdrop-blur-md">
+                {presenter.boardVideos.map((v, idx) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    title={v.name}
+                    onClick={() => {
+                      void presenter.selectAndActivateVideo(v.id);
+                      presenter.setSelectedObjectId(v.id);
+                      revealVideoControls(3800);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold transition ${
+                      presenter.activeVideoId === v.id
+                        ? 'bg-[#3EF2DF] text-[#041B18]'
+                        : 'bg-white/12 text-white hover:bg-[#3EF2DF]/25'
+                    }`}
+                  >
+                    <Film className="h-2.5 w-2.5" /> {idx + 1}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Video Playback & Full/Fill/Sticker Bar — auto-hides while playing; tap/hover reveals */}
             {presenter.boardVideo ? (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/78 px-2.5 py-1 text-[10px] text-white backdrop-blur-md">
+              <div
+                onMouseEnter={() => revealVideoControls(4000)}
+                onMouseLeave={() => {
+                  if (presenter.videoPlaying) scheduleVideoControlsHide(1800);
+                }}
+                onPointerDown={() => revealVideoControls(3800)}
+                className={`flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/82 px-2.5 py-1 text-[10px] text-white backdrop-blur-md transition-all duration-200 ${
+                  !presenter.videoPlaying || videoControlsVisible
+                    ? 'opacity-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 translate-y-2 pointer-events-none'
+                }`}
+              >
                 <button
                   type="button"
-                  onClick={() => void presenter.toggleVideoPlay()}
+                  onClick={() => {
+                    void presenter.toggleVideoPlay();
+                    revealVideoControls(2200);
+                  }}
                   className="grid h-6 w-6 place-items-center rounded-full bg-[#3EF2DF] text-[#041B18]"
                 >
                   {presenter.videoPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                 </button>
                 <button
                   type="button"
-                  onClick={() => presenter.seekVideo(0)}
+                  onClick={() => {
+                    presenter.seekVideo(0);
+                    revealVideoControls(2800);
+                  }}
                   className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -4404,7 +5003,10 @@ export const ScreenShareStage: React.FC<{
                   max={Math.max(1, presenter.videoDuration)}
                   step={0.2}
                   value={Math.min(presenter.videoTime, presenter.videoDuration || 1)}
-                  onChange={(e) => presenter.seekVideo(Number(e.target.value))}
+                  onChange={(e) => {
+                    presenter.seekVideo(Number(e.target.value));
+                    revealVideoControls(3200);
+                  }}
                   className="w-16 sm:w-24 accent-[#3EF2DF] h-1"
                 />
                 <span className="text-[9px] font-bold text-white/75 tabular-nums">
@@ -4412,7 +5014,10 @@ export const ScreenShareStage: React.FC<{
                 </span>
                 <button
                   type="button"
-                  onClick={() => presenter.toggleVideoMuteLocal()}
+                  onClick={() => {
+                    presenter.toggleVideoMuteLocal();
+                    revealVideoControls(2800);
+                  }}
                   className="grid h-5 w-5 place-items-center rounded-full text-white/75 hover:bg-white/10"
                 >
                   {presenter.videoMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
@@ -4427,10 +5032,11 @@ export const ScreenShareStage: React.FC<{
                           ? 'sticker'
                           : 'contain';
                     presenter.setVideoFitMode(next);
-                    if (next === 'sticker') {
-                      presenter.setSelectedObjectId('board-video');
+                    if (next === 'sticker' && presenter.boardVideo) {
+                      presenter.setSelectedObjectId(presenter.boardVideo.id);
                       presenter.setTool('select');
                     }
+                    revealVideoControls(3000);
                   }}
                   className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68] hover:bg-white/20"
                 >
@@ -4451,7 +5057,7 @@ export const ScreenShareStage: React.FC<{
                 <button
                   type="button"
                   title={t.removeVid}
-                  onClick={() => presenter.disposeVideoOnly(true)}
+                  onClick={() => presenter.removeVideoById(presenter.boardVideo!.id)}
                   className="grid h-5 w-5 place-items-center rounded-full text-red-300 hover:bg-red-500/20"
                 >
                   <X className="h-3 w-3" />
@@ -4459,6 +5065,25 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
           </div>
+        ) : null}
+
+        {/* Subtle bottom-center wake handle so user can summon hidden video controls even while drawing */}
+        {hasInteractiveBoard && presenter.boardVideo && presenter.videoPlaying && !videoControlsVisible ? (
+          <button
+            type="button"
+            aria-label="Show video controls"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              revealVideoControls(3800);
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              revealVideoControls(3800);
+            }}
+            className="pointer-events-auto absolute bottom-0 inset-x-1/4 z-20 flex h-6 items-end justify-center pb-1"
+          >
+            <span className="h-1 w-14 rounded-full bg-white/35 backdrop-blur-sm transition hover:bg-[#3EF2DF]" />
+          </button>
         ) : null}
         </div>
       </div>
@@ -4550,6 +5175,8 @@ export const ScreenSharePickerModal: React.FC<{
       onClose();
     } else if (res.legacyPpt) {
       setErrMsg(t.pptLegacyHint);
+    } else if (res.legacyDoc) {
+      setErrMsg(t.docLegacyHint);
     } else {
       setErrMsg(t.fileErr);
     }
@@ -4607,7 +5234,7 @@ export const ScreenSharePickerModal: React.FC<{
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pptx,.ppt,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,image/*,.txt,.md"
+          accept=".pptx,.ppt,.docx,.doc,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/*,.txt,.md"
           multiple
           className="hidden"
           onChange={(e) => void handleFilesChange(e)}
