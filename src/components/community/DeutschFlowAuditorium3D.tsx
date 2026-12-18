@@ -1,10 +1,12 @@
 // DeutschFlow Virtual Auditorium — Three.js / React Three Fiber 3D Environment.
 // Renders the enclosed 3D German-learning conference auditorium matching the visual reference:
-// - Dark teal beveled architectural walls, ceiling soffit, glowing cyan & brushed gold outlines
+// - Dark teal beveled architectural walls, ceiling soffit with recessed linear lights, glowing cyan & brushed gold outlines
 // - 3 overhead stage spotlights & luminous beams
 // - Framed left & right Berlin scenic skyline windows (local /assets/illustrations/*.webp)
 // - Raised illuminated stage apron & 4 potted indoor trees
 // - Tiered conference desks, sculpted dark-teal theater chairs, and complete 3D seated upper-body personas
+// - variant="full-scene": ONE unified camera captures walls + ceiling + stage + audience together,
+//   so the room reads as a single continuous physical space (never two stacked halves).
 // - Pure procedural RoomEnvironment PMREM lighting (zero remote HDRI network calls)
 // - Hardware/WebGL capability probe, context-loss handling, and ErrorBoundary -> clean 2.5D fallback
 //
@@ -15,6 +17,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { Hand, Mic, MicOff } from 'lucide-react';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
 import { resolvePersona } from './AuditoriumPersonas';
 import { probeWebGLSupport } from './webglProbe';
@@ -26,8 +29,8 @@ const CHAIR_LEATHER = '#0b4a52';
 const DESK_TOP = '#0c2732';
 
 export interface DeutschFlowAuditorium3DProps {
-  /** Upper architectural canvas mode renders ceiling, side scenic windows, trees & stage apron. */
-  variant?: 'upper-shell' | 'seating-arena';
+  /** "full-scene" = unified room (architecture + audience in one camera). "upper-shell" = legacy backdrop-only canvas. */
+  variant?: 'full-scene' | 'upper-shell' | 'seating-arena';
   seats?: Array<{
     seatNumber: number;
     peer: LivePeerInfo | null;
@@ -230,10 +233,11 @@ function ScenicWallWindow({
         {tex ? (
           <meshStandardMaterial
             map={tex}
-            emissive="#ffffff"
+            color="#8ea6bd"
+            emissive="#cfe3f4"
             emissiveMap={tex}
-            emissiveIntensity={0.62}
-            roughness={0.22}
+            emissiveIntensity={0.34}
+            roughness={0.24}
             metalness={0.12}
           />
         ) : (
@@ -482,17 +486,19 @@ function AuditoriumSeatWithPersona3D({
             className={`df-seat-pill ${isMe ? 'df-seat-pill--me' : ''}`}
             title={`${peer.name}${isMe && youLabel ? ` (${youLabel})` : ''}`}
           >
-            <span
-              className={
-                waitingSpeak
-                  ? 'df-mic-dot-hand'
-                  : !micMuted
-                    ? 'df-mic-dot-live'
-                    : 'df-mic-dot-muted'
-              }
-            >
-              {waitingSpeak ? '✋' : !micMuted ? '●' : '✕'}
-            </span>
+            {waitingSpeak ? (
+              <span className="df-seat-status df-seat-status--hand" aria-label="requested to speak">
+                <Hand className="h-3 w-3" />
+              </span>
+            ) : micMuted ? (
+              <span className="df-seat-status df-seat-status--muted" aria-label="muted">
+                <MicOff className="h-3 w-3" />
+              </span>
+            ) : (
+              <span className="df-seat-status df-seat-status--live" aria-label="unmuted">
+                <Mic className="h-3 w-3" />
+              </span>
+            )}
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {peer.name}
               {isMe && youLabel ? ` (${youLabel})` : ''}
@@ -537,6 +543,18 @@ function UpperAuditoriumArchitecture() {
         <boxGeometry args={[0.35, 9.0, 14]} />
         <meshStandardMaterial color="#042630" metalness={0.45} roughness={0.34} />
       </mesh>
+
+      {/* Enclosed Ceiling Soffit with recessed linear light channels */}
+      <mesh position={[0, 7.62, -1.2]} rotation={[Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[24, 13.5]} />
+        <meshStandardMaterial color="#03151d" metalness={0.4} roughness={0.42} side={THREE.DoubleSide} />
+      </mesh>
+      {[-6.2, -3.1, 0, 3.1, 6.2].map((cx) => (
+        <mesh key={cx} position={[cx, 7.44, -1.1]}>
+          <boxGeometry args={[1.15, 0.045, 10.5]} />
+          <meshStandardMaterial color={cx === 0 ? GOLD : CYAN} emissive={cx === 0 ? GOLD : CYAN} emissiveIntensity={1.15} toneMapped={false} />
+        </mesh>
+      ))}
 
       {/* Luminous Cyan & Gold Wall Architectural Outlines */}
       <NeonStrip position={[-7.8, 3.6, -4.35]} length={7.6} radius={0.024} color={CYAN} />
@@ -735,6 +753,18 @@ export const DeutschFlowAuditorium3D: React.FC<DeutschFlowAuditorium3DProps> = (
 
   const dprMax = probe.isSoftware ? 1 : 1.5;
   const isUpper = variant === 'upper-shell';
+  const isFull = variant === 'full-scene';
+  const seatingProps = {
+    seats,
+    myUserId,
+    myPersonaId,
+    emptySeatLabel,
+    youLabel,
+    micMutedPeers,
+    reducedMotion,
+    onSelectParticipant,
+    onOpenPersonaPicker,
+  };
 
   return (
     <AuditoriumErrorBoundary
@@ -744,7 +774,7 @@ export const DeutschFlowAuditorium3D: React.FC<DeutschFlowAuditorium3DProps> = (
       }}
     >
       <div
-        className={`${isUpper ? 'df-auditorium-backdrop-canvas' : 'df-auditorium-3d-layer'} ${className}`}
+        className={`${isUpper ? 'df-auditorium-backdrop-canvas' : isFull ? 'df-auditorium-fullcanvas' : 'df-auditorium-3d-layer'} ${className}`}
         aria-hidden={isUpper ? 'true' : undefined}
       >
         <Canvas
@@ -753,11 +783,15 @@ export const DeutschFlowAuditorium3D: React.FC<DeutschFlowAuditorium3DProps> = (
           camera={
             isUpper
               ? { position: [0, 3.6, 10.6], fov: 44, near: 0.1, far: 60 }
-              : { position: [0, 2.75, 8.85], fov: 42, near: 0.1, far: 45 }
+              : isFull
+                ? { position: [0, 4.35, 12.6], fov: 47, near: 0.1, far: 70 }
+                : { position: [0, 2.75, 8.85], fov: 42, near: 0.1, far: 45 }
           }
           onCreated={({ gl, camera }) => {
             if (isUpper) {
               camera.lookAt(0, 3.1, -3.2);
+            } else if (isFull) {
+              camera.lookAt(0, 2.35, -2.3);
             } else {
               camera.lookAt(0, 0.72, 3.8);
             }
@@ -771,7 +805,7 @@ export const DeutschFlowAuditorium3D: React.FC<DeutschFlowAuditorium3DProps> = (
           }}
           gl={{ antialias: !probe.isSoftware, alpha: true, powerPreference: 'high-performance' }}
         >
-          <ProceduralRoomIBL intensity={isUpper ? 0.65 : 0.78} />
+          <ProceduralRoomIBL intensity={isUpper ? 0.65 : isFull ? 0.74 : 0.78} />
           <ambientLight intensity={0.72} />
           <hemisphereLight args={['#a9f4ef', '#041219', 0.88]} />
           <directionalLight
@@ -786,18 +820,14 @@ export const DeutschFlowAuditorium3D: React.FC<DeutschFlowAuditorium3DProps> = (
           <Suspense fallback={null}>
             {isUpper ? (
               <UpperAuditoriumArchitecture />
+            ) : isFull ? (
+              <group>
+                {/* ONE continuous physical space: architecture + audience in the same camera frustum */}
+                <UpperAuditoriumArchitecture />
+                <SeatingArenaScene3D {...seatingProps} />
+              </group>
             ) : (
-              <SeatingArenaScene3D
-                seats={seats}
-                myUserId={myUserId}
-                myPersonaId={myPersonaId}
-                emptySeatLabel={emptySeatLabel}
-                youLabel={youLabel}
-                micMutedPeers={micMutedPeers}
-                reducedMotion={reducedMotion}
-                onSelectParticipant={onSelectParticipant}
-                onOpenPersonaPicker={onOpenPersonaPicker}
-              />
+              <SeatingArenaScene3D {...seatingProps} />
             )}
           </Suspense>
         </Canvas>
