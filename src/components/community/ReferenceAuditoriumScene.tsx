@@ -22,6 +22,27 @@ const IMAGE_ASPECT = 2;
 /** Screen surface of the giant display, measured on the cleaned reference (percent of image). */
 const SCREEN = { left: 16.6, top: 9.6, width: 69.0, height: 50.6 };
 
+/**
+ * Occupied-seat span across the image (percent of image width). Outermost front-row
+ * figures span x 3.3% … 97.2% (center ± figure half-width). Keeping this span inside
+ * the viewport guarantees every seat (and its nameplate) stays visible.
+ */
+const SEAT_SPAN = { left: 3.3, right: 97.2 };
+
+/**
+ * Smart fit scale for the 2:1 room image inside the available area:
+ * - Cover (max of width/height fit) whenever it does not clip the interactive content.
+ * - Otherwise capped so the occupied seat span never leaves the viewport. On tall /
+ *   portrait containers this letterboxes the room top & bottom (filled with ambient
+ *   glow) instead of cropping the giant screen or the audience seats — the room keeps
+ *   the exact desktop composition on tablets in every orientation.
+ */
+function computeFitScale(areaW: number, areaH: number): number {
+  const coverScale = Math.max(areaW / IMAGE_ASPECT, areaH);
+  const seatSafeScale = areaW / ((SEAT_SPAN.right - SEAT_SPAN.left) / 100 * IMAGE_ASPECT);
+  return Math.min(coverScale, seatSafeScale);
+}
+
 interface SeatAnchor {
   /** horizontal center of the chair, percent of image width */
   x: number;
@@ -86,15 +107,16 @@ export const ReferenceAuditoriumScene: React.FC<{
   const wrapRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0, left: 0, top: 0 });
 
-  // Cover-fit the 2:1 reference room into the available area, keeping every
-  // percentage anchor glued to the image's physical features.
+  // Smart-fit the 2:1 reference room into the available area (cover on landscape
+  // desktops; seat-safe capped fit with ambient letterbox on portrait/tablet sizes),
+  // keeping every percentage anchor glued to the image's physical features.
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const compute = () => {
       const r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) return;
-      const scale = Math.max(r.width / IMAGE_ASPECT, r.height);
+      const scale = computeFitScale(r.width, r.height);
       const w = scale * IMAGE_ASPECT;
       const h = scale;
       setBox({ w, h, left: (r.width - w) / 2, top: (r.height - h) / 2 });
@@ -172,7 +194,7 @@ export const ReferenceAuditoriumScene: React.FC<{
                 ? 'border-[#F3CF68]/70 bg-[#041B18]/92 text-[#FCE188]'
                 : 'border-[#3EF2DF]/35 bg-[#021417]/88 text-white group-hover:border-[#3EF2DF]/70'
             }`}
-            style={{ fontSize: `clamp(9px, ${0.62 * anchor.size}vw, 15px)` }}
+            style={{ fontSize: `clamp(10px, ${0.62 * anchor.size}vw, 15px)` }}
           >
             {waitingSpeak ? (
               <Hand className="h-[1em] w-[1em] shrink-0 text-[#F3CF68]" aria-label="requesting to speak" />
@@ -190,9 +212,44 @@ export const ReferenceAuditoriumScene: React.FC<{
   };
 
   const scale = box.w ? box.w / 1440 : 1;
+  // When the smart fit letterboxes the room (portrait/tablet), the gaps above and
+  // below the image are filled with ambient ceiling/floor glow so the composition
+  // looks intentional instead of cropped.
+  const letterboxGap = Math.max(0, box.top);
 
   return (
     <div ref={wrapRef} className="absolute inset-0 overflow-hidden bg-[#010B0F]">
+      {/* Ambient letterbox fills (visible only when the room is height-capped) */}
+      {letterboxGap > 4 ? (
+        <>
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0"
+            style={{
+              height: letterboxGap,
+              background:
+                'linear-gradient(to bottom, rgba(4,37,43,0.85), rgba(2,20,24,0.45) 55%, rgba(1,11,15,0.1))',
+            }}
+          >
+            <div
+              className="absolute left-1/2 top-1 h-[86%] w-[46%] -translate-x-1/2 rounded-full blur-2xl"
+              style={{ background: 'radial-gradient(ellipse, rgba(62,242,223,0.13), transparent 68%)' }}
+            />
+          </div>
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-0"
+            style={{
+              height: letterboxGap,
+              background:
+                'linear-gradient(to top, rgba(1,11,15,0.92), rgba(2,20,24,0.4) 60%, rgba(1,11,15,0.08))',
+            }}
+          >
+            <div
+              className="absolute bottom-0 left-1/2 h-[70%] w-[58%] -translate-x-1/2 rounded-full blur-2xl"
+              style={{ background: 'radial-gradient(ellipse, rgba(243,207,104,0.08), transparent 70%)' }}
+            />
+          </div>
+        </>
+      ) : null}
       <div
         className="absolute"
         style={{ left: box.left, top: box.top, width: box.w || '100%', height: box.h || '100%' }}

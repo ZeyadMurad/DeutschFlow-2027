@@ -30,7 +30,6 @@ import {
   Monitor,
   MonitorUp,
   MoreHorizontal,
-  PenTool,
   PhoneOff,
   Plus,
   Radio,
@@ -653,15 +652,22 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     },
     []
   );
-  // lg+ landscape viewport → unified full-scene auditorium composition; smaller/portrait → simplified stacked layout
+  // Unified full-scene auditorium composition from tablet size upward (≥720px covers
+  // tablets in BOTH orientations: portrait ~768/800px and landscape ≥1024px) so the
+  // room always looks identical to desktop — backdrop, anchored stage screen, seated
+  // audience on the image's chair rows. Only small phones (<720px) use the stacked layout.
   const [mdUpViewport, setMdUpViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 720 : true
   );
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onResize = () => setMdUpViewport(window.innerWidth >= 1024);
+    const onResize = () => setMdUpViewport(window.innerWidth >= 720);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   const [settingsDraft, setSettingsDraft] = useState({
@@ -925,29 +931,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     if (isHost || ctx.screenShareApproved) {
       setShareBoardEditMode(false);
       setSharePickerOpen(true);
-      return;
-    }
-    if (ctx.screenShareLocked) return;
-    if (ctx.screenRequestState === 'pending') {
-      ctx.cancelScreenShareRequest();
-      return;
-    }
-    ctx.requestScreenShare();
-  };
-
-  const handleOpenWhiteboardQuick = () => {
-    if (isMyScreenShare && presenter.source?.kind === 'board') {
-      setShareBoardEditMode(true);
-      setSharePickerOpen(true);
-      return;
-    }
-    if (isHost || ctx.screenShareApproved) {
-      if (!ctx.activeScreenShare || isMyScreenShare) {
-        void presenter.openLessonBoard({ heading: '', body: '', theme: 'dark' });
-      } else {
-        setShareBoardEditMode(true);
-        setSharePickerOpen(true);
-      }
       return;
     }
     if (ctx.screenShareLocked) return;
@@ -2061,22 +2044,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 <span className="text-[9.5px] font-bold">{t.vocab}</span>
               </button>
 
-              {/* Single Whiteboard Control in Bottom Dock (replaces removed duplicate side & in-stage buttons) */}
-              {isHost || ctx.screenShareApproved ? (
-                <button
-                  type="button"
-                  onClick={handleOpenWhiteboardQuick}
-                  className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition ${
-                    isMyScreenShare && presenter.source?.kind === 'board'
-                      ? 'bg-[#074441] text-[#3EF2DF] ring-1 ring-[#3EF2DF]/50'
-                      : 'text-white/85 hover:bg-white/8 hover:text-[#3EF2DF]'
-                  }`}
-                  title={t.startWhiteboard}
-                >
-                  <PenTool className="h-4 w-4" />
-                  <span className="text-[9.5px] font-bold">{t.whiteboardShort}</span>
-                </button>
-              ) : null}
+              {/* Whiteboard lives ONLY inside the Share Screen picker (single entry point, no duplicate dock icon) */}
 
               {/* Share Screen (Gold-framed primary presentation button matching reference) */}
               <button

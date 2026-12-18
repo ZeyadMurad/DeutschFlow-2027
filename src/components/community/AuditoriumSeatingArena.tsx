@@ -173,18 +173,24 @@ export const AuditoriumSeatingArena: React.FC<{
     [listeners, seatCount]
   );
 
-  // Detect desktop width + WebGL availability cleanly (2.5D perspective fallback on small mobile or if WebGL fails)
+  // Detect tablet/desktop width + WebGL availability cleanly (2.5D perspective fallback on small mobile or if WebGL fails).
+  // Threshold matches RoomScreen's unified-scene gate (720px) so tablets in portrait
+  // and landscape BOTH use the one unified reference room — never double-rendered seats.
   const [isDesktopWidth, setIsDesktopWidth] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+    typeof window !== 'undefined' ? window.innerWidth >= 720 : true
   );
   const [webglActive, setWebglActive] = useState<boolean>(() => probeWebGLSupport().supported);
   const [seatPage, setSeatPage] = useState(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onResize = () => setIsDesktopWidth(window.innerWidth >= 768);
+    const onResize = () => setIsDesktopWidth(window.innerWidth >= 720);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
   const totalSeatPages = Math.max(1, Math.ceil(seats.length / SEATS_PER_3D_PAGE));
@@ -270,11 +276,12 @@ export const AuditoriumSeatingArena: React.FC<{
         }`}
       >
         <div className={`relative flex ${compact ? 'h-[64px] w-full' : 'h-[96px] w-full flex-col items-center justify-end sm:h-[112px]'}`}>
-          {/* Full Upper-Body Seated Human Persona clearly rising above chair back */}
-          <div className={`pointer-events-none relative z-10 ${compact ? '-mb-[26px] h-[52px] w-[58px]' : '-mb-[30px] h-[86px] w-[94px] sm:-mb-[34px] sm:h-[96px] sm:w-[104px]'}`}>
+          {/* Full Upper-Body Seated Human Persona clearly rising above chair back (chairless variant — the card below IS the chair) */}
+          <div className={`pointer-events-none relative z-10 ${compact ? '-mb-[10px] h-[36px] w-[76px]' : '-mb-[14px] h-[52px] w-[108px] sm:h-[58px] sm:w-[118px]'}`}>
             <AuditoriumPersonaFigure
               personaId={personaId}
               fallbackUserId={peer.userId}
+              showChair={false}
               className="h-full w-full drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
             />
           </div>
