@@ -1597,7 +1597,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     width: audScreenRect.width,
                     height: audScreenRect.height,
                     margin: 0,
-                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height - 8))}px`,
+                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height))}px`,
                   } as React.CSSProperties)
                 : undefined
             }
@@ -1660,7 +1660,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               ) : null}
 
               {/* Main display column — the stage screen content fills the luminous blue-cyan wall edge to edge */}
-              <div className="min-h-0 min-w-0 flex-1 flex flex-col justify-between">
+              <div className="relative h-full min-h-0 min-w-0 flex-1 flex flex-col justify-between overflow-hidden">
                   {/* Keep ScreenShareStage mounted whenever ctx.activeScreenShare exists so switching layoutMode NEVER resets whiteboard state */}
                   {ctx.activeScreenShare ? (
                     <div className={effectiveLayoutMode === 'presentation' ? 'min-h-0 w-full flex-1 flex flex-col' : 'hidden'}>
@@ -1796,18 +1796,17 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                       </button>
                     </div>
                   ) : null}
+                  {/* Collapsible Presentation Sidebar (PDF / PPTX / Word .docx / Text / Multi-page Board) — 100% overlay inside the screen so collapsing returns ALL width */}
+                  {hasShare && effectiveLayoutMode === 'presentation' ? (
+                    <AuditoriumRightRail
+                      lang={lang}
+                      presenter={presenter}
+                      isMyShare={isMyScreenShare}
+                      collapsed={rightRailCollapsed}
+                      onToggleCollapse={() => setRightRailCollapsed((v) => !v)}
+                    />
+                  ) : null}
                 </div>
-
-                {/* Collapsible Presentation Sidebar (PDF / PPTX / Word .docx / Text / Multi-page Board) inside the glowing frame */}
-                {hasShare && effectiveLayoutMode === 'presentation' ? (
-                  <AuditoriumRightRail
-                    lang={lang}
-                    presenter={presenter}
-                    isMyShare={isMyScreenShare}
-                    collapsed={rightRailCollapsed}
-                    onToggleCollapse={() => setRightRailCollapsed((v) => !v)}
-                  />
-                ) : null}
               </div>
             </div>
 

@@ -15,6 +15,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Shield,
+  Trash2,
   Users,
 } from 'lucide-react';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
@@ -76,6 +77,7 @@ const T_RAIL = {
     page: 'صفحة',
     collapseRail: 'إخفاء قائمة الشرائح',
     expandRail: 'إظهار قائمة الشرائح',
+    deletePage: 'حذف الصفحة',
   },
   en: {
     host: 'Host',
@@ -88,6 +90,7 @@ const T_RAIL = {
     page: 'Page',
     collapseRail: 'Collapse presentation sidebar',
     expandRail: 'Expand presentation sidebar',
+    deletePage: 'Delete page',
   },
   de: {
     host: 'Gastgeber',
@@ -100,6 +103,7 @@ const T_RAIL = {
     page: 'Seite',
     collapseRail: 'Präsentationsleiste einklappen',
     expandRail: 'Präsentationsleiste ausklappen',
+    deletePage: 'Seite löschen',
   },
 } as const;
 
@@ -533,31 +537,30 @@ export const AuditoriumRightRail: React.FC<{
   const allPages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
 
   if (collapsed) {
+    // 100% collapsed: takes ZERO flex layout width so the whiteboard/presentation fills 100% edge-to-edge!
     return (
-      <div className="flex h-full shrink-0 flex-col items-center justify-start border-s border-[#3EF2DF]/25 bg-[#03161B]/90 px-0.5 py-1.5">
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          title={t.expandRail}
-          aria-label={t.expandRail}
-          className="flex flex-col items-center gap-1.5 rounded-lg border border-[#3EF2DF]/35 bg-[#06242C]/90 px-1 py-2 text-[#3EF2DF] shadow transition hover:border-[#F3CF68] hover:text-[#F3CF68]"
+      <button
+        type="button"
+        onClick={onToggleCollapse}
+        title={t.expandRail}
+        aria-label={t.expandRail}
+        className="pointer-events-auto absolute end-1.5 top-2 z-40 inline-flex items-center gap-1 rounded-full border border-[#3EF2DF]/45 bg-[#03161B]/65 px-2 py-1 text-[#3EF2DF] opacity-45 shadow-lg backdrop-blur-md transition-all hover:opacity-100 hover:border-[#F3CF68] hover:text-[#F3CF68]"
+      >
+        <PanelRightOpen className="h-3.5 w-3.5" />
+        <span
+          dir="ltr"
+          className="font-mono-num text-[9px] font-extrabold text-[#F3CF68] leading-none"
         >
-          <PanelRightOpen className="h-3.5 w-3.5" />
-          <span
-            dir="ltr"
-            className="font-mono-num text-[8.5px] font-extrabold text-[#F3CF68] leading-none"
-          >
-            {presenter.page}/{totalPages}
-          </span>
-        </button>
-      </div>
+          {presenter.page}/{totalPages}
+        </span>
+      </button>
     );
   }
 
   return (
     <aside
       aria-label={t.presentation}
-      className="flex h-full w-[88px] sm:w-[112px] md:w-[126px] lg:w-[144px] xl:w-[158px] min-h-0 shrink-0 flex-col border-s border-[#3EF2DF]/30 bg-[#041B20]/94 p-1.5"
+      className="pointer-events-auto absolute inset-y-0 end-0 z-40 flex h-full w-[112px] sm:w-[132px] md:w-[144px] lg:w-[162px] min-h-0 flex-col border-s border-[#3EF2DF]/40 bg-[#041B20]/94 p-1.5 shadow-[-12px_0_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
     >
       {/* Header with accurate LTR count badge and explicit collapse button */}
       <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1 border-b border-white/10 pb-1">
@@ -667,26 +670,45 @@ export const AuditoriumRightRail: React.FC<{
                 })
               : allPages.map((num) => {
                   const active = presenter.page === num;
+                  const canDelete = src.kind === 'board' && totalPages > 1;
                   return (
-                    <button
+                    <div
                       key={num}
-                      ref={active ? activeBtnRef : undefined}
-                      type="button"
-                      onClick={() => presenter.setPage(num)}
-                      aria-current={active ? 'page' : undefined}
-                      className={`flex w-full items-center justify-between rounded-lg border px-2 py-1.5 text-[10px] font-bold transition ${
+                      className={`flex w-full items-center gap-1 rounded-lg border px-1.5 py-1 text-[10px] font-bold transition ${
                         active
                           ? 'border-[#F3CF68] bg-[#F3CF68]/20 text-[#F3CF68]'
                           : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45 hover:text-white'
                       }`}
                     >
-                      <span>
-                        {t.page} {num}
-                      </span>
-                      <span dir="ltr" className="font-mono-num text-[9px] opacity-75">
-                        /{totalPages}
-                      </span>
-                    </button>
+                      <button
+                        ref={active ? activeBtnRef : undefined}
+                        type="button"
+                        onClick={() => presenter.setPage(num)}
+                        aria-current={active ? 'page' : undefined}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-1 text-start"
+                      >
+                        <span className="truncate">
+                          {t.page} {num}
+                        </span>
+                        <span dir="ltr" className="font-mono-num text-[9px] opacity-75">
+                          /{totalPages}
+                        </span>
+                      </button>
+                      {canDelete ? (
+                        <button
+                          type="button"
+                          title={t.deletePage}
+                          aria-label={t.deletePage}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            presenter.deleteBoardPage(num);
+                          }}
+                          className="grid h-5 w-5 shrink-0 place-items-center rounded text-red-300/85 hover:bg-red-600/75 hover:text-white"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                    </div>
                   );
                 })}
       </div>

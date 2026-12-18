@@ -163,6 +163,7 @@ const T_SHARE = {
     close: 'إغلاق',
     toolRadial: 'أدوات السبورة',
     toolAddPage: 'إضافة صفحة جديدة',
+    toolDeletePage: 'حذف هذه الصفحة',
     toolCurtain: 'ستارة الشرح',
     toolTimer: 'مؤقت الحصة',
     toolDownload: 'حفظ لقطة PNG',
@@ -256,6 +257,7 @@ const T_SHARE = {
     close: 'Close',
     toolRadial: 'Studio Tools',
     toolAddPage: 'Add New Page',
+    toolDeletePage: 'Delete This Page',
     toolCurtain: 'Reveal Curtain',
     toolTimer: 'Lesson Timer',
     toolDownload: 'Save PNG Snapshot',
@@ -349,6 +351,7 @@ const T_SHARE = {
     close: 'Schließen',
     toolRadial: 'Tafel-Werkzeuge',
     toolAddPage: 'Neue Seite',
+    toolDeletePage: 'Diese Seite löschen',
     toolCurtain: 'Abdeckvorhang',
     toolTimer: 'Unterrichts-Timer',
     toolDownload: 'PNG speichern',
@@ -2092,20 +2095,16 @@ export function useLessonPresenter(opts: {
           const col = idx % 2;
           const row = Math.floor(idx / 2) % 2;
           const isSingleFresh = !isAlreadyBoard && existingCount === 0 && list.length === 1;
-          const nw = img.naturalWidth || img.width || STAGE_HD_W;
-          const nh = img.naturalHeight || img.height || STAGE_HD_H;
+          // Keep the board canvas synced to the FULL screen-frame aspect ratio so the entire area
+          // from speaker rail to glowing edge is drawable/interactive; image draws crisp & centered!
           if (isSingleFresh) {
-            const longest = Math.min(2160, Math.max(1440, Math.max(nw, nh)));
-            const capW = nw >= nh ? longest : Math.max(720, Math.round((longest * nw) / nh));
-            const capH = nh >= nw ? longest : Math.max(540, Math.round((longest * nh) / nw));
-            customStageAspectRef.current = true;
-            setStageResolution(capW, capH);
-            setPdfFitMode(nh > nw * 1.05 ? 'fit-width' : 'fit-page');
+            customStageAspectRef.current = false;
+            setPdfFitMode('fit-page');
           }
-          const defaultW = isSingleFresh ? 0.98 : 0.36;
-          const defaultH = isSingleFresh ? 0.98 : 0.40;
-          const x = isSingleFresh ? 0.01 : Math.min(0.60, 0.04 + col * 0.42);
-          const y = isSingleFresh ? 0.01 : Math.min(0.56, 0.06 + row * 0.44);
+          const defaultW = isSingleFresh ? 1 : 0.36;
+          const defaultH = isSingleFresh ? 1 : 0.40;
+          const x = isSingleFresh ? 0 : Math.min(0.60, 0.04 + col * 0.42);
+          const y = isSingleFresh ? 0 : Math.min(0.56, 0.06 + row * 0.44);
           loaded.push({
             id: nextId(),
             name: f.name,
@@ -2244,20 +2243,10 @@ export function useLessonPresenter(opts: {
           return { ...prev, posterCanvas };
         });
 
-        if (!hasExistingMedia) {
-          const vw = vid.videoWidth || STAGE_HD_W;
-          const vh = vid.videoHeight || STAGE_HD_H;
-          const maxSide = 1920;
-          const vScale = Math.min(1, maxSide / Math.max(vw, vh));
-          const capW = Math.max(640, Math.round(vw * vScale));
-          const capH = Math.max(480, Math.round(vh * vScale));
-          customStageAspectRef.current = true;
-          setStageResolution(capW, capH);
-          setPdfFitMode('fit-page');
-        } else {
-          // Multi-media collage: keep the board filling the screen frame cleanly
-          customStageAspectRef.current = false;
-        }
+        // Always keep board canvas filling 100% of the stage frame edge-to-edge so annotations
+        // and video cover the full width from the speaker rail to the far cyan border (no dead strips).
+        customStageAspectRef.current = false;
+        setPdfFitMode('fit-page');
 
         const slotCount = preservedVideos.length + stickersRef.current.length;
         const item: BoardVideoItem = {
@@ -2665,6 +2654,98 @@ export function useLessonPresenter(opts: {
     setBoardTotalPages(nextPages.length);
     setPage(nextPages.length);
   }, []);
+
+  // Delete any specific whiteboard page/copy, disposing videos on that page and shifting subsequent pages cleanly
+  const deleteBoardPage = useCallback(
+    (targetPageNum?: number) => {
+      if (sourceRef.current?.kind !== 'board') return;
+      const curPages = boardPagesRef.current;
+      if (curPages.length <= 1) return;
+      const target = Math.max(1, Math.min(curPages.length, targetPageNum ?? pageRef.current));
+
+      // Dispose video elements that lived exclusively on the deleted page
+      const doomedVideos = videosByPageRef.current.get(target) || [];
+      let killedActiveAudio = false;
+      for (const v of doomedVideos) {
+        if (activeVideoIdRef.current === v.id) {
+          killedActiveAudio = true;
+        }
+        teardownSingleVideoElement(v);
+      }
+      if (killedActiveAudio) {
+        void setMediaAudioTrack(null);
+      }
+
+      const shiftMap = <T,>(map: Map<number, T>) => {
+        const entries = Array.from(map.entries());
+        map.clear();
+        for (const [k, val] of entries) {
+          if (k < target) map.set(k, val);
+          else if (k > target) map.set(k - 1, val);
+        }
+      };
+      shiftMap(annotationsByPageRef.current);
+      shiftMap(textItemsByPageRef.current);
+      shiftMap(stickersByPageRef.current);
+      shiftMap(videosByPageRef.current);
+
+      const nextPages = curPages.filter((_, idx) => idx !== target - 1);
+      boardPagesRef.current = nextPages;
+      const nextActivePage = Math.max(
+        1,
+        Math.min(
+          nextPages.length,
+          pageRef.current > target
+            ? pageRef.current - 1
+            : pageRef.current === target
+              ? Math.min(target, nextPages.length)
+              : pageRef.current
+        )
+      );
+
+      pageRef.current = nextActivePage;
+      setBoardTotalPages(nextPages.length);
+      setPage(nextActivePage);
+
+      const pgText = textItemsByPageRef.current.get(nextActivePage) || [];
+      const pgStickers = stickersByPageRef.current.get(nextActivePage) || [];
+      const pgVideos = videosByPageRef.current.get(nextActivePage) || [];
+      textItemsRef.current = pgText;
+      setTextItems(pgText);
+      stickersRef.current = pgStickers;
+      setStickers(pgStickers);
+      boardVideosRef.current = pgVideos;
+      setBoardVideos(pgVideos);
+      const nextActiveVid = pgVideos.find((v) => v.fitMode !== 'sticker') || pgVideos[pgVideos.length - 1] || null;
+      activeVideoIdRef.current = nextActiveVid?.id || null;
+      boardVideoRef.current = nextActiveVid;
+      setActiveVideoId(nextActiveVid?.id || null);
+      setVideoPlaying(false);
+      setVideoTime(nextActiveVid ? nextActiveVid.el.currentTime || 0 : 0);
+      setVideoDuration(nextActiveVid ? nextActiveVid.el.duration || 0 : 0);
+      setAnnotationsCount((annotationsByPageRef.current.get(nextActivePage)?.length || 0) + pgText.length);
+      setSelectedObjectId(null);
+      setSpotlightStickerId(null);
+
+      const pgMeta = nextPages[nextActivePage - 1];
+      if (pgMeta) {
+        setSource((prev) =>
+          prev?.kind === 'board'
+            ? {
+                ...prev,
+                heading: pgMeta.heading,
+                body: pgMeta.body,
+                theme: pgMeta.theme,
+                template: pgMeta.template,
+              }
+            : prev
+        );
+      }
+      redrawInkLayer();
+      flushComposite(true, 0);
+    },
+    [flushComposite, redrawInkLayer, setMediaAudioTrack, teardownSingleVideoElement]
+  );
 
   const startLessonTimer = useCallback((seconds: number) => {
     if (seconds <= 0) {
@@ -3242,6 +3323,7 @@ export function useLessonPresenter(opts: {
     updateBoardTheme,
     updateBoardTemplate,
     addBoardPage,
+    deleteBoardPage,
     curtainOpen,
     setCurtainOpen,
     curtainFraction,
@@ -3366,7 +3448,10 @@ export const ScreenShareStage: React.FC<{
   const [jumpValue, setJumpValue] = useState('');
   const [hudHeight, setHudHeight] = useState(420);
   const [videoControlsVisible, setVideoControlsVisible] = useState(true);
+  const [pageTurnToast, setPageTurnToast] = useState<string | null>(null);
   const videoHideTimerRef = useRef<number | null>(null);
+  const pageToastTimerRef = useRef<number | null>(null);
+  const tapStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
@@ -3426,14 +3511,15 @@ export const ScreenShareStage: React.FC<{
   );
   const isScrollableFit = canFitScroll && presenter.pdfFitMode === 'fit-width';
 
-  // Auto-hide video playback controls while playing; reveal smoothly on tap/hover/pause
+  // Auto-hide ALL floating overlay bars (page nav, +1, delete page, stickers, fit/zoom, video bar)
+  // so the stage stays 100% clean; tapping the screen, mouse movement, or wake pill reveals them!
   const scheduleVideoControlsHide = useCallback(
-    (delayMs = 2400) => {
+    (delayMs = 2600) => {
       if (videoHideTimerRef.current !== null) {
         window.clearTimeout(videoHideTimerRef.current);
         videoHideTimerRef.current = null;
       }
-      if (!presenter.videoPlaying) {
+      if (radialOpen || jumpOpen || textDraftPos || openFlyout) {
         setVideoControlsVisible(true);
         return;
       }
@@ -3442,40 +3528,65 @@ export const ScreenShareStage: React.FC<{
         videoHideTimerRef.current = null;
       }, delayMs);
     },
-    [presenter.videoPlaying]
+    [radialOpen, jumpOpen, textDraftPos, openFlyout]
   );
 
   const revealVideoControls = useCallback(
-    (delayMs = 3200) => {
+    (delayMs = 3400) => {
       setVideoControlsVisible(true);
-      if (presenter.videoPlaying) {
-        scheduleVideoControlsHide(delayMs);
-      }
+      scheduleVideoControlsHide(delayMs);
     },
-    [presenter.videoPlaying, scheduleVideoControlsHide]
+    [scheduleVideoControlsHide]
   );
 
+  const showTurnToast = useCallback((label: string) => {
+    setPageTurnToast(label);
+    if (pageToastTimerRef.current !== null) {
+      window.clearTimeout(pageToastTimerRef.current);
+    }
+    pageToastTimerRef.current = window.setTimeout(() => {
+      setPageTurnToast(null);
+      pageToastTimerRef.current = null;
+    }, 900);
+  }, []);
+
+  const turnPage = useCallback(
+    (delta: -1 | 1) => {
+      if (presenter.totalPages <= 1) return;
+      const next = Math.max(1, Math.min(presenter.totalPages, presenter.page + delta));
+      if (next === presenter.page) return;
+      presenter.setPage(next);
+      showTurnToast(`${next} / ${presenter.totalPages}`);
+    },
+    [presenter, showTurnToast]
+  );
+
+  // Brief reveal on source change, then auto-hide cleanly so presentation fills the screen unobstructed
   useEffect(() => {
-    if (!presenter.boardVideo) {
-      setVideoControlsVisible(true);
+    if (!hasInteractiveBoard) {
+      setVideoControlsVisible(false);
       return;
     }
-    if (!presenter.videoPlaying) {
-      if (videoHideTimerRef.current !== null) {
-        window.clearTimeout(videoHideTimerRef.current);
-        videoHideTimerRef.current = null;
-      }
-      setVideoControlsVisible(true);
-    } else {
-      scheduleVideoControlsHide(2200);
-    }
+    setVideoControlsVisible(true);
+    scheduleVideoControlsHide(2600);
     return () => {
       if (videoHideTimerRef.current !== null) {
         window.clearTimeout(videoHideTimerRef.current);
         videoHideTimerRef.current = null;
       }
     };
-  }, [presenter.boardVideo, presenter.videoPlaying, scheduleVideoControlsHide]);
+  }, [hasInteractiveBoard, presenter.source?.kind, scheduleVideoControlsHide]);
+
+  // Keep controls visible while radial menu / flyout / jump input / text input are open
+  useEffect(() => {
+    if (radialOpen || jumpOpen || textDraftPos || openFlyout) {
+      if (videoHideTimerRef.current !== null) {
+        window.clearTimeout(videoHideTimerRef.current);
+        videoHideTimerRef.current = null;
+      }
+      setVideoControlsVisible(true);
+    }
+  }, [radialOpen, jumpOpen, textDraftPos, openFlyout]);
 
   // Observe non-scrolling HUD height so circular radial menu arcs never clip on short screens
   useEffect(() => {
@@ -3491,20 +3602,18 @@ export const ScreenShareStage: React.FC<{
     return () => ro.disconnect();
   }, [hasInteractiveBoard, expanded]);
 
-  // Mount live high-DPI presenter canvas locally with 0-latency feedback & responsive fit mode
+  // Mount live high-DPI presenter canvas locally filling 100% edge-to-edge on whiteboards/videos/images
   useEffect(() => {
     if (!isMine || !presenter.source || !presenter.canvasElement || !localCanvasHostRef.current) return;
     const host = localCanvasHostRef.current;
     const cvs = presenter.canvasElement;
     if (isScrollableFit) {
       cvs.className = 'block w-full h-auto select-none';
+    } else if (presenter.source.kind === 'board') {
+      // Board canvas matches viewportRef's exact aspect ratio -> ZERO dead margins, 100% drawable edge-to-edge!
+      cvs.className = 'block w-full h-full select-none';
     } else {
-      // Max height comes from the anchored stage-screen box (--df-stage-max-h set by
-      // RoomScreen) so the board NEVER spills outside the giant screen frame; falls
-      // back to viewport units only when unanchored or fullscreen-expanded.
-      cvs.className = expanded
-        ? 'block max-h-[calc(100vh-24px)] max-w-full w-auto h-auto object-contain select-none'
-        : 'block max-h-[var(--df-stage-max-h,68vh)] max-w-full w-auto h-auto object-contain select-none';
+      cvs.className = 'block w-full h-full object-contain select-none';
     }
     host.innerHTML = '';
     host.appendChild(cvs);
@@ -3515,24 +3624,19 @@ export const ScreenShareStage: React.FC<{
     };
   }, [isMine, presenter.source, presenter.canvasElement, isScrollableFit, presenter.stageAspect, expanded]);
 
-  // Board canvas adopts the anchored screen-frame aspect (unless a fullscreen video or standalone
-  // image set its own native aspect), so whiteboards fill the physical cyan frame edge-to-edge.
+  // ALWAYS sync board canvas resolution to the EXACT viewport pixel ratio (no Math.max(480,h) clamp!)
+  // This completely eliminates the dead left/right strips on ultrawide tablets/desktops for boards, images, and videos!
   useEffect(() => {
-    if (
-      !isMine ||
-      !presenter.source ||
-      presenter.source.kind !== 'board' ||
-      hasFullStageVideo ||
-      (presenter.stickers.length === 1 && presenter.boardVideos.length === 0)
-    ) {
+    if (!isMine || !presenter.source || presenter.source.kind !== 'board') {
       return;
     }
     const vp = viewportRef.current;
     if (!vp) return;
     const syncBoardToFrame = () => {
       if (vp.clientWidth < 80 || vp.clientHeight < 60) return;
-      const w = Math.min(2048, Math.max(800, Math.round(vp.clientWidth)));
-      const h = Math.min(1536, Math.max(480, Math.round((vp.clientHeight / vp.clientWidth) * w)));
+      const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+      const w = Math.min(2048, Math.max(960, Math.round(vp.clientWidth * dpr)));
+      const h = Math.max(240, Math.round((vp.clientHeight / vp.clientWidth) * w));
       presenter.setStageResolution(w, h);
     };
     syncBoardToFrame();
@@ -3541,7 +3645,7 @@ export const ScreenShareStage: React.FC<{
     ro.observe(vp);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMine, presenter.source?.kind, hasFullStageVideo, presenter.stickers.length, presenter.boardVideos.length, expanded]);
+  }, [isMine, presenter.source?.kind, expanded]);
 
   // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3567,6 +3671,7 @@ export const ScreenShareStage: React.FC<{
     }
 
     if (presenter.tool === 'select') {
+      tapStartRef.current = { x: e.clientX, y: e.clientY, t: Date.now() };
       // Hit-test text items first (on top), then stickers, then compact video, else pan if zoomed
       for (let i = presenter.textItems.length - 1; i >= 0; i--) {
         const tx = presenter.textItems[i];
@@ -3761,20 +3866,64 @@ export const ScreenShareStage: React.FC<{
     }
   };
 
-  const handleViewportPointerUp = () => {
+  const handleViewportPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source) return;
     if (draggingCurtainRef.current) {
       draggingCurtainRef.current = false;
+      tapStartRef.current = null;
       return;
     }
     const drag = dragOpRef.current;
     if (drag) {
       dragOpRef.current = null;
+      tapStartRef.current = null;
       // Clean single tap on a sticker opens Spotlight Popup Lightbox!
       if (drag.kind === 'move_sticker' && !drag.moved) {
         presenter.setSpotlightStickerId(drag.id);
       }
       return;
+    }
+    if (presenter.tool === 'select' && tapStartRef.current && viewportRef.current) {
+      const start = tapStartRef.current;
+      tapStartRef.current = null;
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      const dist = Math.hypot(dx, dy);
+      const elapsed = Date.now() - start.t;
+      const vpRect = viewportRef.current.getBoundingClientRect();
+
+      // Horizontal swipe page turn when zoomed out (natural RTL/LTR reading direction)
+      if (presenter.totalPages > 1 && presenter.zoom <= 1.05 && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        const swipeNext = isRtl ? dx > 0 : dx < 0;
+        turnPage(swipeNext ? 1 : -1);
+        return;
+      }
+
+      // Clean quick tap: outer 14% edges turn pages, center reveals/toggles floating HUD controls!
+      if (dist < 14 && elapsed < 450 && vpRect.width > 80) {
+        const fromLeft = e.clientX - vpRect.left;
+        const fromRight = vpRect.right - e.clientX;
+        if (presenter.totalPages > 1 && presenter.zoom <= 1.05 && fromLeft < vpRect.width * 0.14) {
+          turnPage(isRtl ? 1 : -1);
+          return;
+        }
+        if (presenter.totalPages > 1 && presenter.zoom <= 1.05 && fromRight < vpRect.width * 0.14) {
+          turnPage(isRtl ? -1 : 1);
+          return;
+        }
+        // Center tap toggles / reveals floating bars cleanly
+        setVideoControlsVisible((prev) => {
+          const next = !prev;
+          if (next) {
+            scheduleVideoControlsHide(3600);
+          } else if (videoHideTimerRef.current !== null) {
+            window.clearTimeout(videoHideTimerRef.current);
+            videoHideTimerRef.current = null;
+          }
+          return next;
+        });
+        return;
+      }
     }
     if (isDrawingRef.current || presenter.tool === 'laser') {
       isDrawingRef.current = false;
@@ -3897,24 +4046,33 @@ export const ScreenShareStage: React.FC<{
           }`}
           onPointerDown={handleViewportPointerDown}
           onPointerMove={(e) => {
-            if (presenter.boardVideo && presenter.videoPlaying && e.pointerType === 'mouse') {
-              revealVideoControls(2800);
+            if (e.pointerType === 'mouse' && presenter.tool === 'select') {
+              revealVideoControls(3000);
             }
             handleViewportPointerMove(e);
           }}
           onPointerUp={handleViewportPointerUp}
-          onPointerCancel={handleViewportPointerUp}
+          onPointerCancel={() => {
+            tapStartRef.current = null;
+            isDrawingRef.current = false;
+            dragOpRef.current = null;
+            draggingCurtainRef.current = false;
+          }}
         >
           {hasInteractiveBoard ? (
             <div
-              className={`relative inline-flex items-center justify-center leading-none ${
-                isScrollableFit ? 'w-full' : 'max-w-full'
+              className={`relative flex items-center justify-center leading-none ${
+                isScrollableFit ? 'w-full' : 'h-full w-full'
               }`}
             >
               <div
                 ref={localCanvasHostRef}
                 className={`leading-none ${
-                  isScrollableFit && presenter.tool === 'select' ? 'touch-pan-y w-full' : isScrollableFit ? 'touch-none w-full' : 'touch-none'
+                  isScrollableFit
+                    ? presenter.tool === 'select'
+                      ? 'touch-pan-y w-full'
+                      : 'touch-none w-full'
+                    : 'touch-none h-full w-full'
                 }`}
               />
 
@@ -4742,7 +4900,7 @@ export const ScreenShareStage: React.FC<{
               className={`relative grid h-10 w-10 place-items-center rounded-full border shadow-xl backdrop-blur-md transition-all ${
                 radialOpen
                   ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18] opacity-100 scale-105'
-                  : 'border-white/20 bg-[#03131D]/45 text-white/90 opacity-50 hover:opacity-100 hover:bg-[#03131D]/85 hover:border-[#3EF2DF]'
+                  : 'border-white/20 bg-[#03131D]/35 text-white/85 opacity-35 hover:opacity-100 hover:bg-[#03131D]/85 hover:border-[#3EF2DF]'
               }`}
             >
               {radialOpen ? <X className="h-4 w-4" /> : <Pen className="h-4 w-4" />}
@@ -4756,7 +4914,50 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Bottom-Start Unified Pills Bar (Stickers + Video Posters + Multi-Page / Slide Nav + PDF/DOCX/Image Fit/Zoom) */}
+        {/* Subtle Edge Page-Turn Arrows (visible only when controls are revealed & totalPages > 1) */}
+        {hasInteractiveBoard && presenter.totalPages > 1 ? (
+          <>
+            <button
+              type="button"
+              aria-label="Prev page"
+              disabled={presenter.page <= 1}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                turnPage(-1);
+                revealVideoControls(3000);
+              }}
+              className={`pointer-events-auto absolute start-2 top-1/2 -translate-y-1/2 z-20 grid h-9 w-9 place-items-center rounded-full border border-white/20 bg-[#03131D]/55 text-white backdrop-blur-md shadow-lg transition-all duration-200 disabled:opacity-0 hover:bg-[#03131D]/90 hover:border-[#3EF2DF] ${
+                videoControlsVisible ? 'opacity-75' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next page"
+              disabled={presenter.page >= presenter.totalPages}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                turnPage(1);
+                revealVideoControls(3000);
+              }}
+              className={`pointer-events-auto absolute end-14 top-1/2 -translate-y-1/2 z-20 grid h-9 w-9 place-items-center rounded-full border border-white/20 bg-[#03131D]/55 text-white backdrop-blur-md shadow-lg transition-all duration-200 disabled:opacity-0 hover:bg-[#03131D]/90 hover:border-[#3EF2DF] ${
+                videoControlsVisible ? 'opacity-75' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              <ChevronRight className="h-4 w-4 rtl:rotate-180" />
+            </button>
+          </>
+        ) : null}
+
+        {/* Brief Floating Page-Turn Toast */}
+        {hasInteractiveBoard && pageTurnToast ? (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full border border-[#3EF2DF]/45 bg-[#03131D]/82 px-3 py-1 font-mono-num text-xs font-extrabold text-[#F3CF68] shadow-xl backdrop-blur-md">
+            <span dir="ltr">{pageTurnToast}</span>
+          </div>
+        ) : null}
+
+        {/* Bottom-Start Floating Auto-Hiding Pills Bar (ALL bars: +1, Delete Page, Page Nav, Stickers, Fit/Zoom, Video Controls) */}
         {hasInteractiveBoard &&
         (presenter.stickers.length > 0 ||
           presenter.boardVideos.length > 0 ||
@@ -4767,8 +4968,17 @@ export const ScreenShareStage: React.FC<{
           presenter.source?.kind === 'pptx' ||
           canFitScroll) ? (
           <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="pointer-events-auto absolute bottom-2 start-2 z-30 flex flex-wrap items-center gap-1.5 max-w-[85%]"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              revealVideoControls(3800);
+            }}
+            onMouseEnter={() => revealVideoControls(4200)}
+            onMouseLeave={() => scheduleVideoControlsHide(1800)}
+            className={`absolute bottom-2 start-2 z-30 flex flex-wrap items-center gap-1.5 max-w-[92%] transition-all duration-200 ${
+              videoControlsVisible
+                ? 'opacity-100 translate-y-0 pointer-events-auto'
+                : 'opacity-0 translate-y-2 pointer-events-none'
+            }`}
           >
             {/* Multi-Page / PDF / PPTX Navigation + Direct Page Jump + Embedded Audio */}
             {presenter.totalPages > 1 || presenter.source?.kind === 'board' ? (
@@ -4838,14 +5048,33 @@ export const ScreenShareStage: React.FC<{
                 ) : null}
 
                 {presenter.source?.kind === 'board' ? (
-                  <button
-                    type="button"
-                    title={t.toolAddPage}
-                    onClick={() => presenter.addBoardPage()}
-                    className="inline-flex items-center gap-0.5 rounded-full bg-[#3EF2DF]/20 px-2 py-0.5 text-[9px] font-extrabold text-[#3EF2DF] hover:bg-[#3EF2DF]/30"
-                  >
-                    <Plus className="h-2.5 w-2.5" /> {presenter.totalPages === 1 ? '1' : ''}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      title={t.toolAddPage}
+                      onClick={() => {
+                        presenter.addBoardPage();
+                        revealVideoControls(3200);
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded-full bg-[#3EF2DF]/20 px-2 py-0.5 text-[9px] font-extrabold text-[#3EF2DF] hover:bg-[#3EF2DF]/30"
+                    >
+                      <Plus className="h-2.5 w-2.5" /> {presenter.totalPages === 1 ? '1' : ''}
+                    </button>
+                    {presenter.totalPages > 1 ? (
+                      <button
+                        type="button"
+                        title={t.toolDeletePage}
+                        aria-label={t.toolDeletePage}
+                        onClick={() => {
+                          presenter.deleteBoardPage(presenter.page);
+                          revealVideoControls(3200);
+                        }}
+                        className="grid h-5 w-5 place-items-center rounded-full bg-red-600/25 text-red-300 hover:bg-red-600/80 hover:text-white"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    ) : null}
+                  </>
                 ) : null}
 
                 {presenter.activeSlideHasAudio ? (
@@ -4963,19 +5192,11 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Video Playback & Full/Fill/Sticker Bar — auto-hides while playing; tap/hover reveals */}
+            {/* Video Playback & Full/Fill/Sticker Bar (follows unified auto-hiding floating HUD) */}
             {presenter.boardVideo ? (
               <div
-                onMouseEnter={() => revealVideoControls(4000)}
-                onMouseLeave={() => {
-                  if (presenter.videoPlaying) scheduleVideoControlsHide(1800);
-                }}
                 onPointerDown={() => revealVideoControls(3800)}
-                className={`flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/82 px-2.5 py-1 text-[10px] text-white backdrop-blur-md transition-all duration-200 ${
-                  !presenter.videoPlaying || videoControlsVisible
-                    ? 'opacity-100 translate-y-0 pointer-events-auto'
-                    : 'opacity-0 translate-y-2 pointer-events-none'
-                }`}
+                className="flex flex-wrap items-center gap-1.5 rounded-full border border-white/15 bg-[#03131D]/82 px-2.5 py-1 text-[10px] text-white backdrop-blur-md"
               >
                 <button
                   type="button"
@@ -5067,18 +5288,18 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Subtle bottom-center wake handle so user can summon hidden video controls even while drawing */}
-        {hasInteractiveBoard && presenter.boardVideo && presenter.videoPlaying && !videoControlsVisible ? (
+        {/* Subtle bottom-center wake handle so user can summon hidden floating bars even while Pen tool is active */}
+        {hasInteractiveBoard && !videoControlsVisible ? (
           <button
             type="button"
-            aria-label="Show video controls"
+            aria-label="Show controls"
             onPointerDown={(e) => {
               e.stopPropagation();
-              revealVideoControls(3800);
+              revealVideoControls(4000);
             }}
             onClick={(e) => {
               e.stopPropagation();
-              revealVideoControls(3800);
+              revealVideoControls(4000);
             }}
             className="pointer-events-auto absolute bottom-0 inset-x-1/4 z-20 flex h-6 items-end justify-center pb-1"
           >
