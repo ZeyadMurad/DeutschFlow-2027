@@ -35,24 +35,24 @@ interface SeatAnchor {
 
 /** Page 1 (seats 1-7): front row chairs behind the foreground desk. */
 const FRONT_ROW: SeatAnchor[] = [
-  { x: 8.5, headTop: 66.5, labelTop: 76.2, size: 1 },
-  { x: 22.5, headTop: 65.8, labelTop: 75.6, size: 1 },
-  { x: 36.5, headTop: 65.5, labelTop: 75.3, size: 1 },
-  { x: 50.5, headTop: 65.5, labelTop: 75.3, size: 1 },
-  { x: 64.5, headTop: 65.8, labelTop: 75.6, size: 1 },
-  { x: 78.5, headTop: 65.8, labelTop: 75.6, size: 1 },
-  { x: 92, headTop: 66.5, labelTop: 76.2, size: 1 },
+  { x: 8.5, headTop: 68.8, labelTop: 78.6, size: 1 },
+  { x: 22.5, headTop: 68.2, labelTop: 78.0, size: 1 },
+  { x: 36.5, headTop: 67.9, labelTop: 77.7, size: 1 },
+  { x: 50.5, headTop: 67.9, labelTop: 77.7, size: 1 },
+  { x: 64.5, headTop: 68.2, labelTop: 78.0, size: 1 },
+  { x: 78.5, headTop: 68.2, labelTop: 78.0, size: 1 },
+  { x: 92, headTop: 68.8, labelTop: 78.6, size: 1 },
 ];
 
 /** Page 2 (seats 8-14): mid row chairs behind the riser desk (smaller, deeper). */
 const MID_ROW: SeatAnchor[] = [
-  { x: 16, headTop: 62.2, labelTop: 69.4, size: 0.78 },
-  { x: 27, headTop: 61.6, labelTop: 68.8, size: 0.78 },
-  { x: 38, headTop: 61.3, labelTop: 68.5, size: 0.78 },
-  { x: 49.5, headTop: 61.3, labelTop: 68.5, size: 0.78 },
-  { x: 61, headTop: 61.6, labelTop: 68.8, size: 0.78 },
-  { x: 72, headTop: 61.6, labelTop: 68.8, size: 0.78 },
-  { x: 83, headTop: 62.2, labelTop: 69.4, size: 0.78 },
+  { x: 16, headTop: 64.0, labelTop: 71.9, size: 0.78 },
+  { x: 27, headTop: 63.4, labelTop: 71.2, size: 0.78 },
+  { x: 38, headTop: 63.1, labelTop: 70.9, size: 0.78 },
+  { x: 49.5, headTop: 63.1, labelTop: 70.9, size: 0.78 },
+  { x: 61, headTop: 63.4, labelTop: 71.2, size: 0.78 },
+  { x: 72, headTop: 63.4, labelTop: 71.2, size: 0.78 },
+  { x: 83, headTop: 64.0, labelTop: 71.9, size: 0.78 },
 ];
 
 export interface ReferenceSeatSlot {
