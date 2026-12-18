@@ -11,7 +11,10 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        // Auto-update: the new service worker activates immediately (skipWaiting +
+        // clientsClaim) so layout/screen fixes reach every device on the next visit
+        // instead of waiting for a manual prompt.
+        registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
           'favicon-16x16.png',
@@ -55,6 +58,8 @@ export default defineConfig(() => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

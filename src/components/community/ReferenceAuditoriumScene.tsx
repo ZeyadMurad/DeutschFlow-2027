@@ -13,11 +13,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Hand, Mic, MicOff } from 'lucide-react';
 import type { LivePeerInfo } from '../../services/liveAudioClient';
-import { AuditoriumPersonaFigure } from './AuditoriumPersonas';
+import { resolvePersona } from './AuditoriumPersonas';
 
 const ROOM_IMG = '/assets/illustrations/auditorium-room-empty.webp';
 /** Reference render is 1440x720 (2:1). The deployed asset is the 2400x1200 sharpened upscale. */
 const IMAGE_ASPECT = 2;
+const IMAGE_W = 2400;
+const IMAGE_H = 1200;
 
 /** Screen surface of the giant display, measured on the cleaned reference (percent of image). */
 const SCREEN = { left: 16.6, top: 9.6, width: 69.0, height: 50.6 };
@@ -43,11 +45,47 @@ function computeFitScale(areaW: number, areaH: number): number {
   return Math.min(coverScale, seatSafeScale);
 }
 
+/** Reference audience figures extracted from the reference hall render (person cutouts). */
+const PERSONA_SCALE = 1.83;
+const PERSONA_DIMS: Record<string, { w: number; h: number }> = {
+  ahmed: { w: 124, h: 130 },
+  aisha: { w: 120, h: 130 },
+  david: { w: 146, h: 130 },
+  maria: { w: 160, h: 138 },
+  ali: { w: 137, h: 124 },
+  sara: { w: 125, h: 124 },
+  yusuf: { w: 141, h: 126 },
+};
+
+/** Seated figure image with deterministic persona fallback (persona → ahmed → hidden). */
+const PersonaFigureImg: React.FC<{ personaId: string; className?: string; style?: React.CSSProperties }> = ({
+  personaId,
+  className,
+  style,
+}) => {
+  const [src, setSrc] = useState(`/assets/illustrations/personas/person-${personaId}.png`);
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <img
+      src={src}
+      alt=""
+      draggable={false}
+      className={className}
+      style={style}
+      onError={() => {
+        if (!src.endsWith('person-ahmed.png')) setSrc('/assets/illustrations/personas/person-ahmed.png');
+        else setFailed(true);
+      }}
+    />
+  );
+};
+
 interface SeatAnchor {
-  /** horizontal center of the chair, percent of image width */
+  /** horizontal center of the seat (chair + persona), percent of image width */
   x: number;
-  /** top of the persona figure, percent of image height */
-  headTop: number;
+  /** torso bottom line — where the chair back occludes the seated person, percent of image height */
+  torsoBottom: number;
   /** top of the nameplate chip (chair-back line), percent of image height */
   labelTop: number;
   /** relative size multiplier for this row (front row is bigger) */
@@ -56,24 +94,24 @@ interface SeatAnchor {
 
 /** Page 1 (seats 1-7): front row chairs behind the foreground desk. */
 const FRONT_ROW: SeatAnchor[] = [
-  { x: 8.5, headTop: 68.8, labelTop: 78.6, size: 1 },
-  { x: 22.5, headTop: 68.2, labelTop: 78.0, size: 1 },
-  { x: 36.5, headTop: 67.9, labelTop: 77.7, size: 1 },
-  { x: 50.5, headTop: 67.9, labelTop: 77.7, size: 1 },
-  { x: 64.5, headTop: 68.2, labelTop: 78.0, size: 1 },
-  { x: 78.5, headTop: 68.2, labelTop: 78.0, size: 1 },
-  { x: 92, headTop: 68.8, labelTop: 78.6, size: 1 },
+  { x: 8.5, torsoBottom: 75.8, labelTop: 78.6, size: 1 },
+  { x: 22.5, torsoBottom: 75.6, labelTop: 78.0, size: 1 },
+  { x: 36.5, torsoBottom: 75.4, labelTop: 77.7, size: 1 },
+  { x: 50.5, torsoBottom: 75.4, labelTop: 77.7, size: 1 },
+  { x: 64.5, torsoBottom: 75.6, labelTop: 78.0, size: 1 },
+  { x: 78.5, torsoBottom: 75.6, labelTop: 78.0, size: 1 },
+  { x: 92, torsoBottom: 75.8, labelTop: 78.6, size: 1 },
 ];
 
 /** Page 2 (seats 8-14): mid row chairs behind the riser desk (smaller, deeper). */
 const MID_ROW: SeatAnchor[] = [
-  { x: 16, headTop: 64.0, labelTop: 71.9, size: 0.78 },
-  { x: 27, headTop: 63.4, labelTop: 71.2, size: 0.78 },
-  { x: 38, headTop: 63.1, labelTop: 70.9, size: 0.78 },
-  { x: 49.5, headTop: 63.1, labelTop: 70.9, size: 0.78 },
-  { x: 61, headTop: 63.4, labelTop: 71.2, size: 0.78 },
-  { x: 72, headTop: 63.4, labelTop: 71.2, size: 0.78 },
-  { x: 83, headTop: 64.0, labelTop: 71.9, size: 0.78 },
+  { x: 16, torsoBottom: 65.1, labelTop: 71.9, size: 0.78 },
+  { x: 27, torsoBottom: 64.8, labelTop: 71.2, size: 0.78 },
+  { x: 38, torsoBottom: 64.6, labelTop: 70.9, size: 0.78 },
+  { x: 49.5, torsoBottom: 64.6, labelTop: 70.9, size: 0.78 },
+  { x: 61, torsoBottom: 64.8, labelTop: 71.2, size: 0.78 },
+  { x: 72, torsoBottom: 64.8, labelTop: 71.2, size: 0.78 },
+  { x: 83, torsoBottom: 65.1, labelTop: 71.9, size: 0.78 },
 ];
 
 export interface ReferenceSeatSlot {
@@ -153,13 +191,19 @@ export const ReferenceAuditoriumScene: React.FC<{
       );
     }
     const isMe = peer.userId === myUserId;
-    const personaId = peer.personaId || (isMe ? myPersonaId : undefined);
+    const persona = resolvePersona(peer.personaId || (isMe ? myPersonaId : null), peer.userId);
     const micOpen = micMutedPeers[peer.userId] === false;
-    // Button spans from the top of the head to just below the nameplate; children
-    // are positioned in percent of THIS button, which itself is a percent of the box.
+    // Button spans from above the seated figure down past the nameplate; children are
+    // positioned in percent of THIS button, which itself is a percent of the room box.
+    const dims = PERSONA_DIMS[persona.id] ?? PERSONA_DIMS.ahmed;
+    const figWpx = dims.w * PERSONA_SCALE * anchor.size;
+    const figWpct = (figWpx / IMAGE_W) * 100;
+    const figHpct = ((figWpx * dims.h) / dims.w / IMAGE_H) * 100;
     const chipH = 4.4 * anchor.size;
-    const btnH = (anchor.labelTop - anchor.headTop) + chipH;
-    const headFrac = ((anchor.labelTop - anchor.headTop) / btnH) * 100;
+    const btnTop = anchor.torsoBottom - figHpct;
+    const btnH = anchor.labelTop + chipH - btnTop;
+    const figBottomPct = (chipH / btnH) * 100;
+    const chipTopPct = ((anchor.labelTop - btnTop) / btnH) * 100;
     return (
       <button
         key={peer.userId}
@@ -170,23 +214,18 @@ export const ReferenceAuditoriumScene: React.FC<{
         }}
         title={`${peer.name}${isMe ? ` (${youLabel})` : ''}`}
         className="group absolute -translate-x-1/2 text-center focus:outline-none"
-        style={{ left: `${anchor.x}%`, top: `${anchor.headTop}%`, width: `${10.4 * anchor.size}%`, height: `${btnH}%` }}
+        style={{ left: `${anchor.x}%`, top: `${btnTop}%`, width: `${figWpct}%`, height: `${btnH}%` }}
       >
-        {/* Seated persona rising behind the chair back */}
-        <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2"
-          style={{ top: 0, height: `${headFrac}%`, width: '92%' }}
-        >
-          <AuditoriumPersonaFigure
-            personaId={personaId}
-            fallbackUserId={peer.userId}
-            className="h-full w-full drop-shadow-[0_5px_10px_rgba(0,0,0,0.7)]"
-          />
-        </div>
+        {/* Seated reference persona sinking into the room's own chair */}
+        <PersonaFigureImg
+          personaId={persona.id}
+          className="pointer-events-none absolute left-1/2 w-full -translate-x-1/2 select-none drop-shadow-[0_5px_10px_rgba(0,0,0,0.7)]"
+          style={{ bottom: `${figBottomPct}%` }}
+        />
         {/* Live nameplate on the chair back (never an X, never a floating icon) */}
         <div
           className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap"
-          style={{ top: `${headFrac}%` }}
+          style={{ top: `${chipTopPct}%` }}
         >
           <span
             className={`inline-flex max-w-full items-center gap-[0.25em] rounded-full border px-[0.7em] py-[0.16em] font-bold shadow-[0_4px_12px_rgba(0,0,0,0.6)] ${

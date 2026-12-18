@@ -2911,9 +2911,12 @@ export const ScreenShareStage: React.FC<{
     if (presenter.source.kind === 'pdf' && presenter.pdfFitMode === 'fit-width') {
       cvs.className = 'block w-full h-auto select-none';
     } else {
+      // Max height comes from the anchored stage-screen box (--df-stage-max-h set by
+      // RoomScreen) so the board NEVER spills outside the giant screen frame; falls
+      // back to viewport units only when unanchored or fullscreen-expanded.
       cvs.className = expanded
         ? 'block max-h-[calc(100vh-120px)] max-w-full w-auto h-auto object-contain select-none'
-        : 'block max-h-[68vh] sm:max-h-[72vh] max-w-full w-auto h-auto object-contain select-none';
+        : 'block max-h-[var(--df-stage-max-h,68vh)] max-w-full w-auto h-auto object-contain select-none';
     }
     host.innerHTML = '';
     host.appendChild(cvs);
@@ -3319,7 +3322,7 @@ export const ScreenShareStage: React.FC<{
           } ${
             expanded
               ? 'flex-1 rounded-b-xl'
-              : 'w-full min-h-[300px] sm:min-h-[420px] lg:min-h-[520px] max-h-[72vh]'
+              : 'w-full max-h-[var(--df-stage-max-h,72vh)]'
           } ${
             hasInteractiveBoard
               ? presenter.tool === 'select'
@@ -3583,7 +3586,7 @@ export const ScreenShareStage: React.FC<{
                 <img
                   src={fallbackDataUrl}
                   alt={slideLabel || activeShare.title}
-                  className="h-full w-full max-h-[72vh] object-contain"
+                  className="h-full w-full max-h-[var(--df-stage-max-h,72vh)] object-contain"
                 />
               ) : null}
               {!videoReady && !fallbackDataUrl ? (

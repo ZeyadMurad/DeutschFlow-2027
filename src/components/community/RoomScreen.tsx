@@ -652,23 +652,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     },
     []
   );
-  // Unified full-scene auditorium composition from tablet size upward (≥720px covers
-  // tablets in BOTH orientations: portrait ~768/800px and landscape ≥1024px) so the
-  // room always looks identical to desktop — backdrop, anchored stage screen, seated
-  // audience on the image's chair rows. Only small phones (<720px) use the stacked layout.
-  const [mdUpViewport, setMdUpViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 720 : true
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onResize = () => setMdUpViewport(window.innerWidth >= 720);
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
-    };
-  }, []);
+  // ONE unified full-scene auditorium composition on EVERY viewport size — desktop,
+  // tablet (portrait & landscape) and phones — so the room always looks identical to
+  // the reference hall: backdrop, stage screen, seated audience. The scene re-fits
+  // itself on resize/orientation changes via its own ResizeObserver; the smart fit
+  // keeps the whole room visible on narrow/portrait containers (ambient letterbox).
 
   const [settingsDraft, setSettingsDraft] = useState({
     title: '',
@@ -1584,28 +1572,28 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             {/* Single full-scene 3D canvas: walls + ceiling + stage architecture + seated audience in ONE camera */}
             {/* Reference auditorium room: the supplied image IS the physical room.
                 Live stage display + seated personas are anchored onto its measured surfaces. */}
-            {mdUpViewport ? (
-              <div className="absolute inset-0">
-                <ReferenceAuditoriumScene
-                  seats={unified3DSeats}
-                  myUserId={ctx.myUserId}
-                  myPersonaId={myPersonaId}
-                  micMutedPeers={ctx.micMutedPeers}
-                  onSelectParticipant={(p) => setSelectedPeer(p)}
-                  onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-                  youLabel={lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you'}
-                  emptySeatLabel={(n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`)}
-                  onScreenRect={setAudScreenRect}
-                />
-              </div>
-            ) : null}
+            {/* Reference auditorium room: the supplied image IS the physical room.
+                Live stage display + seated personas are anchored onto its measured surfaces. */}
+            <div className="absolute inset-0">
+              <ReferenceAuditoriumScene
+                seats={unified3DSeats}
+                myUserId={ctx.myUserId}
+                myPersonaId={myPersonaId}
+                micMutedPeers={ctx.micMutedPeers}
+                onSelectParticipant={(p) => setSelectedPeer(p)}
+                onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
+                youLabel={lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you'}
+                emptySeatLabel={(n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`)}
+                onScreenRect={setAudScreenRect}
+              />
+            </div>
 
-          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL — mobile: in flow · lg+: pixel-anchored onto the reference room's giant screen ======== */}
+          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL — pixel-anchored onto the reference room's giant screen on every device ======== */}
           <div
             className="relative z-10 mx-1.5 mt-2 flex min-h-0 flex-1 flex-col sm:mx-4 md:mt-0 md:flex-none"
             style={
-              mdUpViewport && audScreenRect
-                ? {
+              audScreenRect
+                ? ({
                     position: 'absolute',
                     inset: 'auto',
                     left: audScreenRect.left,
@@ -1613,11 +1601,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     width: audScreenRect.width,
                     height: audScreenRect.height,
                     margin: 0,
-                  }
+                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height - 72))}px`,
+                  } as React.CSSProperties)
                 : undefined
             }
           >
-            <div className="relative flex min-h-0 flex-1 flex-col rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
               {/* Outer 3-Zone Display Composition: Left Speaker Rail + Main Content + Right Präsentation & Quick Action Rail */}
               <div className="flex min-h-0 flex-1 flex-col gap-2.5 md:flex-row md:items-stretch">
                 {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
@@ -1791,7 +1780,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
 
             {/* ======== FOREGROUND AUDIENCE SEATING — seated people in the SAME unified room (never a second page) ======== */}
             <AuditoriumSeatingArena
-              layout={mdUpViewport ? 'unified' : 'panel'}
+              layout="unified"
               lang={lang}
               roomId={room.id}
               roomCapacity={room.capacity || 12}

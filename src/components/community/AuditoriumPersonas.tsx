@@ -100,29 +100,11 @@ export const AUDITORIUM_PERSONAS: AuditoriumPersonaSpec[] = [
     outfitAccent: '#E2E8F0',
     glasses: true,
   },
-  {
-    id: 'elena',
-    label: { ar: 'إيلينا · شعر أشقر ناعم', en: 'Elena · Blonde waves & teal knit', de: 'Elena · Blondes Haar & Strick' },
-    hairType: 'blonde-bob',
-    skinTone: '#EAC3AC',
-    skinShadow: '#C7997E',
-    hairColor: '#B88D48',
-    hairHighlight: '#E6C67D',
-    outfitMain: '#1B4947',
-    outfitAccent: '#3EF2DF',
-  },
-  {
-    id: 'tariq',
-    label: { ar: 'طارق · شعر مجعد وسترة دافئة', en: 'Tariq · Textured curls & jacket', de: 'Tariq · Lockiges Haar & Jacke' },
-    hairType: 'curly-afro',
-    skinTone: '#8C583A',
-    skinShadow: '#643A22',
-    hairColor: '#141316',
-    hairHighlight: '#36343D',
-    outfitMain: '#28363D',
-    outfitAccent: '#E5B94F',
-  },
 ];
+
+// NOTE: The adopted default listener figures are EXACTLY the seven reference-hall
+// characters (Ahmed, Aisha, David, Maria, Ali, Sara, Yusuf) extracted from the
+// reference auditorium render — one person + their theatre chair per option.
 
 const PERSONA_STORAGE_PREFIX = 'df_auditorium_persona_v1:';
 
@@ -488,11 +470,16 @@ export const AuditoriumPersonaPickerModal: React.FC<{
           </button>
         </div>
 
-        {/* Live Chair Preview */}
+        {/* Live Chair Preview — the actual person + chair unit as seated in the hall */}
         <div className="mx-5 mt-4 flex items-center gap-4 rounded-2xl border border-[#3EF2DF]/20 bg-[#031617]/80 px-4 py-3">
-          <div className="relative h-[54px] w-24 shrink-0 overflow-hidden rounded-xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#072B2E] to-[#031417]">
-            <AuditoriumPersonaFigure personaId={draft} className="h-full w-full" />
-            <div className="inset-x-1.5 bottom-1 rounded-md border border-[#3EF2DF]/35 bg-[#041E22]/90 px-1.5 py-0.5 text-center text-[10px] font-bold text-white shadow">
+          <div className="relative h-[64px] w-24 shrink-0 overflow-hidden rounded-xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#072B2E] to-[#031417]">
+            <img
+              src={`/assets/illustrations/personas/seat-${draft}.png`}
+              alt=""
+              draggable={false}
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+            <div className="inset-x-1 bottom-1 rounded-md border border-[#F3CF68]/60 bg-[#041B18]/90 px-1 py-0.5 text-center text-[9.5px] font-bold text-[#FCE188] shadow">
               {userName}
             </div>
           </div>
@@ -524,8 +511,13 @@ export const AuditoriumPersonaPickerModal: React.FC<{
                     <Check className="h-3 w-3 stroke-[3]" />
                   </span>
                 )}
-                <div className="h-11 w-20 overflow-hidden rounded-xl bg-gradient-to-b from-[#072729] to-[#041618]">
-                  <AuditoriumPersonaFigure personaId={persona.id} className="h-full w-full" />
+                <div className="h-14 w-20 overflow-hidden rounded-xl bg-[#04161A]">
+                  <img
+                    src={`/assets/illustrations/personas/seat-${persona.id}.png`}
+                    alt=""
+                    draggable={false}
+                    className="h-full w-full object-cover"
+                  />
                 </div>
                 <span className="mt-1.5 line-clamp-2 text-[10.5px] font-bold leading-snug text-white/90">
                   {persona.label[lang]}

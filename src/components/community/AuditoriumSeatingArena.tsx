@@ -223,12 +223,13 @@ export const AuditoriumSeatingArena: React.FC<{
   const isAtCapacity = totalParticipants >= capacity;
   const use3D = isDesktopWidth && webglActive;
 
-  // Unified mode: keep the owner of the reference-room scene in sync with the current seat page.
+  // Unified mode: keep the owner of the reference-room scene in sync (ALL viewport
+  // sizes use the unified scene now, phones included).
   useEffect(() => {
-    if (layout === 'unified' && isDesktopWidth) {
+    if (layout === 'unified') {
       onVisible3DSeatsRef.current?.(visible3DSeats);
     }
-  }, [layout, isDesktopWidth, visible3DSeats]);
+  }, [layout, visible3DSeats]);
 
   /** One seated audience member (or empty chair) as polished 2.5D markup — reused by panel + unified fallback. */
   const renderSeat25D = (peer: LivePeerInfo | null, seatNumber: number, compact = false) => {
@@ -342,22 +343,9 @@ export const AuditoriumSeatingArena: React.FC<{
   if (layout === 'unified') {
     return (
       <>
-        {!isDesktopWidth ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-[8px] top-[56%] z-[12] overflow-hidden">
-            <div className="pointer-events-auto flex h-full flex-col items-center justify-end gap-0.5 px-4 pb-1">
-              {rows25D.slice(seatPage, seatPage + 2).map((row, rowIdx) => (
-                <div
-                  key={row.startIdx}
-                  className={`flex w-full max-w-4xl items-end justify-center gap-1 sm:gap-2 ${
-                    rowIdx === 1 ? 'scale-[0.86] opacity-90' : ''
-                  }`}
-                >
-                  {row.items.map((peer, localIdx) => renderSeat25D(peer, row.startIdx + localIdx + 1, true))}
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
+        {/* The audience lives INSIDE the unified reference-room scene (seated reference
+            figures on the image's own chair rows) — no secondary 2.5D overlay here,
+            which previously stacked chairs on top of the whiteboard on small screens. */}
 
         {/* Floating slim audience chips — never a dashboard strip */}
         <div className="pointer-events-none absolute inset-x-0 bottom-2 z-[15] flex justify-center px-4">
@@ -373,7 +361,7 @@ export const AuditoriumSeatingArena: React.FC<{
                 {t.roomFull}
               </span>
             )}
-            {isDesktopWidth && totalSeatPages > 1 ? (
+            {totalSeatPages > 1 ? (
               <div className="flex shrink-0 items-center gap-1 border-s border-white/12 ps-2 text-[10px] font-bold text-white/85">
                 <button
                   type="button"
