@@ -41,7 +41,6 @@ import {
   Play,
   Plus,
   Presentation,
-  Radio,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -2847,7 +2846,6 @@ export const ScreenShareStage: React.FC<{
   onOpenBoardEditor,
 }) => {
   const t = T_SHARE[lang];
-  const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [radialOpen, setRadialOpen] = useState(false);
@@ -3201,7 +3199,7 @@ export const ScreenShareStage: React.FC<{
       className={
         expanded
           ? 'fixed inset-0 z-[95] flex flex-col bg-[#03131D] text-white p-2 sm:p-4'
-          : 'mx-2 sm:mx-3 mt-2 overflow-hidden rounded-2xl border border-[#3EF2DF]/35 bg-[#041621]/95 shadow-[0_14px_38px_rgba(0,0,0,0.45)]'
+          : 'h-full w-full overflow-hidden rounded-xl border border-[#3EF2DF]/35 bg-[#041621]/95 shadow-[0_14px_38px_rgba(0,0,0,0.45)]'
       }
     >
       {/* Hidden device file inputs */}
@@ -3240,76 +3238,9 @@ export const ScreenShareStage: React.FC<{
         }}
       />
 
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#06222E]/90 px-3 py-1.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/40 px-2 py-0.5 text-[10px] font-extrabold text-[#3EF2DF]">
-            <Radio className="h-3 w-3 animate-pulse" />
-            {activeShare.mode === 'file' ? t.modeFile : t.modeScreen}
-          </span>
-          <p className="truncate text-xs font-extrabold text-white">
-            {isMine ? t.presentingYou : activeShare.sharerName ? `${t.presentingBy} ${activeShare.sharerName}` : t.sharingActive}
-          </p>
-          {slideLabel ? (
-            <span className="hidden sm:inline-block max-w-[170px] truncate rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/75">
-              {slideLabel}
-            </span>
-          ) : null}
-          {hasPresentationAudio ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/35 px-2 py-0.5 text-[10px] font-bold text-[#3EF2DF]">
-              <Volume2 className="h-3 w-3" />
-              <span className="hidden sm:inline">{t.presAudioBadge}</span>
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {isHost ? (
-            <>
-              <button
-                type="button"
-                onClick={onHostToggleLock}
-                title={locked ? t.unlockRoom : t.lockRoom}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold transition ${
-                  locked
-                    ? 'bg-amber-400/20 text-amber-200 border border-amber-400/45'
-                    : 'bg-white/10 text-white/80 hover:bg-white/15'
-                }`}
-              >
-                {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                <span className="hidden sm:inline">{locked ? t.unlockRoom : t.lockRoom}</span>
-              </button>
-              <button
-                type="button"
-                onClick={isMine ? onStopMine : onHostForceStop}
-                className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-extrabold text-white shadow hover:bg-red-700"
-              >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                <span>{t.hostStop}</span>
-              </button>
-            </>
-          ) : isMine ? (
-            <button
-              type="button"
-              onClick={onStopMine}
-              className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-extrabold text-white shadow hover:bg-red-700"
-            >
-              <Square className="h-2.5 w-2.5 fill-current" />
-              <span>{t.stopShare}</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="grid h-7 w-7 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
-            aria-label={expanded ? t.collapse : t.expand}
-            title={expanded ? t.collapse : t.expand}
-          >
-            {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </div>
+      {/* NO top bar — the anchored stage screen is pure display. All controls live in
+          the docked side toolbar (expand / lock / stop) and the room dock, so the
+          presentation fills the physical screen frame edge to edge. */}
 
       {/* Main High-DPI Studio Viewport (Adaptive Landscape / Portrait PDF / Fit-Width Scroll) */}
       <div className="relative flex-1 flex flex-col min-h-0">
@@ -3322,7 +3253,7 @@ export const ScreenShareStage: React.FC<{
           } ${
             expanded
               ? 'flex-1 rounded-b-xl'
-              : 'w-full max-h-[var(--df-stage-max-h,72vh)]'
+              : 'w-full flex-1'
           } ${
             hasInteractiveBoard
               ? presenter.tool === 'select'
@@ -3652,12 +3583,11 @@ export const ScreenShareStage: React.FC<{
         {hasInteractiveBoard ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute end-2.5 top-1/2 z-30 -translate-y-1/2 flex items-center justify-center"
+            className="absolute end-2.5 top-1/2 z-30 flex max-h-[calc(100%-20px)] -translate-y-1/2 items-center justify-center"
           >
-            {/* Radial Double-Arc Ring Tools when Orb is Open */}
+            {/* Docked Vertical Studio Toolbar (edge-docked, never covers board content) */}
             {radialOpen
               ? (() => {
-                  const dirSign = isRtl ? 1 : -1;
                   const innerTools: Array<{
                     key: string;
                     title: string;
@@ -3866,49 +3796,76 @@ export const ScreenShareStage: React.FC<{
                     },
                   ];
 
-                  const renderArcItem = (
-                    item: (typeof innerTools)[number] & { disabled?: boolean; danger?: boolean },
-                    idx: number,
-                    total: number,
-                    radiusPx: number
-                  ) => {
-                    const degSpan = total <= 6 ? 136 : 164;
-                    const deg = -degSpan / 2 + (idx / Math.max(1, total - 1)) * degSpan;
-                    const rad = (deg * Math.PI) / 180;
-                    const dx = Math.round(dirSign * Math.cos(rad) * radiusPx);
-                    const dy = Math.round(Math.sin(rad) * radiusPx);
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        disabled={item.disabled}
-                        title={item.title}
-                        onClick={item.onClick}
-                        style={{ transform: `translate(${dx}px, ${dy}px)` }}
-                        className={`absolute grid h-8 w-8 place-items-center rounded-full border backdrop-blur-md shadow-xl transition hover:scale-110 disabled:opacity-25 ${
-                          item.active
-                            ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
-                            : item.danger
-                              ? 'border-red-400/40 bg-[#041824]/92 text-red-200 hover:bg-red-600/80'
-                              : 'border-white/25 bg-[#041824]/92 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
-                        }`}
-                      >
-                        {item.icon}
-                        {item.dot ? (
-                          <span
-                            className="absolute bottom-0.5 end-0.5 h-2 w-2 rounded-full border border-black/50"
-                            style={{ backgroundColor: item.dot }}
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  };
+                  const renderStripItem = (
+                    item: (typeof innerTools)[number] & { disabled?: boolean; danger?: boolean }
+                  ) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={item.disabled}
+                      title={item.title}
+                      onClick={item.onClick}
+                      className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-lg border shadow-lg transition disabled:opacity-25 ${
+                        item.active
+                          ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
+                          : item.danger
+                            ? 'border-red-400/40 bg-[#041824]/92 text-red-200 hover:bg-red-600/80'
+                            : 'border-white/20 bg-[#041824]/92 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
+                      }`}
+                    >
+                      {item.icon}
+                      {item.dot ? (
+                        <span
+                          className="absolute bottom-0 end-0.5 h-1.5 w-1.5 rounded-full border border-black/50"
+                          style={{ backgroundColor: item.dot }}
+                        />
+                      ) : null}
+                    </button>
+                  );
 
                   return (
-                    <>
-                      {innerTools.map((it, idx) => renderArcItem(it, idx, innerTools.length, 54))}
-                      {outerTools.map((it, idx) => renderArcItem(it, idx, outerTools.length, 102))}
-                    </>
+                    <div className="flex max-h-full flex-col items-stretch">
+                      {/* Display controls (moved from the removed top bar) */}
+                      <div className="flex items-center justify-center gap-1 pb-1">
+                        <button
+                          type="button"
+                          onClick={() => setExpanded((v) => !v)}
+                          aria-label={expanded ? t.collapse : t.expand}
+                          title={expanded ? t.collapse : t.expand}
+                          className="grid h-7 w-7 place-items-center rounded-lg border border-white/20 bg-[#041824]/92 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]"
+                        >
+                          {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                        </button>
+                        {isHost ? (
+                          <button
+                            type="button"
+                            onClick={onHostToggleLock}
+                            title={locked ? t.unlockRoom : t.lockRoom}
+                            className={`grid h-7 w-7 place-items-center rounded-lg border shadow-lg transition ${
+                              locked
+                                ? 'border-amber-400/60 bg-amber-400/25 text-amber-200'
+                                : 'border-white/20 bg-[#041824]/92 text-white hover:border-[#3EF2DF]'
+                            }`}
+                          >
+                            {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={isMine ? onStopMine : onHostForceStop}
+                          title={isMine ? t.stopShare : t.hostStop}
+                          className="grid h-7 w-7 place-items-center rounded-lg border border-red-400/40 bg-[#041824]/92 text-red-200 shadow-lg transition hover:bg-red-600/80 hover:text-white"
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                        </button>
+                      </div>
+                      <div className="h-px w-full bg-white/12" />
+                      <div className="flex flex-col items-center gap-1 overflow-y-auto py-1 [scrollbar-width:thin]">
+                        {innerTools.map((it) => renderStripItem(it))}
+                        <div className="my-0.5 h-px w-6 bg-white/12" />
+                        {outerTools.map((it) => renderStripItem(it))}
+                      </div>
+                    </div>
                   );
                 })()
               : null}

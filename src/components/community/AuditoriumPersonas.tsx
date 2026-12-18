@@ -474,7 +474,7 @@ export const AuditoriumPersonaPickerModal: React.FC<{
         <div className="mx-5 mt-4 flex items-center gap-4 rounded-2xl border border-[#3EF2DF]/20 bg-[#031617]/80 px-4 py-3">
           <div className="relative h-[64px] w-24 shrink-0 overflow-hidden rounded-xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#072B2E] to-[#031417]">
             <img
-              src={`/assets/illustrations/personas/seat-${draft}.png`}
+              src={`/assets/illustrations/personas/hall-${draft}.png`}
               alt=""
               draggable={false}
               className="absolute inset-0 h-full w-full object-cover"
@@ -513,7 +513,7 @@ export const AuditoriumPersonaPickerModal: React.FC<{
                 )}
                 <div className="h-14 w-20 overflow-hidden rounded-xl bg-[#04161A]">
                   <img
-                    src={`/assets/illustrations/personas/seat-${persona.id}.png`}
+                    src={`/assets/illustrations/personas/hall-${persona.id}.png`}
                     alt=""
                     draggable={false}
                     className="h-full w-full object-cover"

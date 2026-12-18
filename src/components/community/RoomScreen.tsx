@@ -74,11 +74,7 @@ import {
   savePersona,
 } from './AuditoriumPersonas';
 import { AuditoriumSeatingArena } from './AuditoriumSeatingArena';
-import {
-  AuditoriumLeftSpeakerRail,
-  AuditoriumRightRail,
-  sortSpeakersWithPriority,
-} from './AuditoriumStageRails';
+import { sortSpeakersWithPriority } from './AuditoriumStageRails';
 // Reference image room scene (photorealistic auditorium backdrop + live anchors)
 import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
 import './auditorium-3d.css';
@@ -636,7 +632,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [presentationRailOpen, setPresentationRailOpen] = useState(true);
   // Reference-room scene: pixel rect (in room-area coordinates) of the giant screen surface,
   // computed by <ReferenceAuditoriumScene> so the live display wall mounts exactly onto it.
   const [audScreenRect, setAudScreenRect] = useState<{
@@ -1601,35 +1596,64 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     width: audScreenRect.width,
                     height: audScreenRect.height,
                     margin: 0,
-                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height - 72))}px`,
+                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height - 16))}px`,
                   } as React.CSSProperties)
                 : undefined
             }
           >
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
-              {/* Outer 3-Zone Display Composition: Left Speaker Rail + Main Content + Right Präsentation & Quick Action Rail */}
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 md:flex-row md:items-stretch">
-                {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
-                {hasShare && effectiveLayoutMode === 'presentation' ? (
-                  <AuditoriumLeftSpeakerRail
-                    lang={lang}
-                    speakers={speakers}
-                    myUserId={ctx.myUserId}
-                    myMicOn={ctx.micState === 'on'}
-                    speakingPulse={speakingPulse}
-                    micMutedPeers={ctx.micMutedPeers}
-                    localCameraStream={ctx.localCameraStream}
-                    remoteCameraStreams={ctx.remoteCameraStreams}
-                    cameraEnabledPeers={ctx.cameraEnabledPeers}
-                    onSelectPeer={(p) => setSelectedPeer(p)}
-                  />
-                ) : null}
+              {/* Floating slim speaker stack — tiny round live tiles in the corner so the
+                  stage screen itself stays 100% display (replaces the wide left rail) */}
+              {hasShare && effectiveLayoutMode === 'presentation' && speakers.length > 0 ? (
+                <div className="pointer-events-none absolute start-2 top-2 z-20 flex flex-col items-center gap-1.5">
+                  {speakers.slice(0, 3).map((peer) => {
+                    const isMe = peer.userId === ctx.myUserId;
+                    const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
+                    const camOn = isMe ? Boolean(ctx.localCameraStream) : Boolean(ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
+                    const micOpen = isMe ? ctx.micState === 'on' : ctx.micMutedPeers[peer.userId] === false;
+                    return (
+                      <button
+                        key={peer.userId}
+                        type="button"
+                        onClick={() => setSelectedPeer(peer)}
+                        title={peer.name}
+                        className="pointer-events-auto relative h-10 w-10 overflow-hidden rounded-full border border-[#3EF2DF]/50 bg-[#04211F] shadow-[0_4px_14px_rgba(0,0,0,0.55)] transition hover:scale-105"
+                      >
+                        {camStream && camOn ? (
+                          <video
+                            autoPlay
+                            playsInline
+                            muted
+                            disableRemotePlayback
+                            ref={(el) => {
+                              if (el && el.srcObject !== camStream) el.srcObject = camStream;
+                            }}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span className="grid h-full w-full place-items-center">
+                            <RoomAvatar src={avatarFor(peer)} name={peer.name} fallbackClass="text-[11px] font-bold text-[#F3CF68]" />
+                          </span>
+                        )}
+                        {!micOpen ? (
+                          <MicOff className="absolute bottom-0 end-0 h-3.5 w-3.5 rounded-full bg-red-600/90 p-0.5 text-white" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                  {speakers.length > 3 ? (
+                    <span className="pointer-events-auto grid h-7 w-7 place-items-center rounded-full border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
+                      +{speakers.length - 3}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
 
-                {/* 2. CENTER DISPLAY CONTENT (Whiteboard/ScreenShare OR Speaker Spotlight/Video Grid) */}
-                <div className="min-h-0 min-w-0 flex-1 flex flex-col justify-between">
+              {/* Main display column — the stage screen content fills the wall edge to edge */}
+              <div className="min-h-0 min-w-0 flex-1 flex flex-col justify-between">
                   {/* Keep ScreenShareStage mounted whenever ctx.activeScreenShare exists so switching layoutMode NEVER resets whiteboard state */}
                   {ctx.activeScreenShare ? (
-                    <div className={effectiveLayoutMode === 'presentation' ? 'w-full' : 'hidden'}>
+                    <div className={effectiveLayoutMode === 'presentation' ? 'min-h-0 w-full flex-1' : 'hidden'}>
                       <ScreenShareStage
                         lang={lang}
                         activeShare={ctx.activeScreenShare}
@@ -1763,20 +1787,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     </div>
                   ) : null}
                 </div>
-
-                {/* 3. RIGHT COLLAPSIBLE PRÄSENTATION RAIL (Desktop slide/page navigator without duplicate action strip) */}
-                {effectiveLayoutMode === 'presentation' || !hasShare ? (
-                  <AuditoriumRightRail
-                    lang={lang}
-                    presenter={presenter}
-                    isMyShare={isMyScreenShare}
-                    collapsed={!presentationRailOpen}
-                    onToggleCollapse={() => setPresentationRailOpen((v) => !v)}
-                  />
-                ) : null}
               </div>
             </div>
-          </div>
 
             {/* ======== FOREGROUND AUDIENCE SEATING — seated people in the SAME unified room (never a second page) ======== */}
             <AuditoriumSeatingArena
