@@ -217,12 +217,12 @@ export const AuditoriumSeatingArena: React.FC<{
   const isAtCapacity = totalParticipants >= capacity;
   const use3D = isDesktopWidth && webglActive;
 
-  // Unified mode: keep the owner of the single full-scene canvas in sync with the current seat page.
+  // Unified mode: keep the owner of the reference-room scene in sync with the current seat page.
   useEffect(() => {
-    if (layout === 'unified' && use3D) {
+    if (layout === 'unified' && isDesktopWidth) {
       onVisible3DSeatsRef.current?.(visible3DSeats);
     }
-  }, [layout, use3D, visible3DSeats]);
+  }, [layout, isDesktopWidth, visible3DSeats]);
 
   /** One seated audience member (or empty chair) as polished 2.5D markup — reused by panel + unified fallback. */
   const renderSeat25D = (peer: LivePeerInfo | null, seatNumber: number, compact = false) => {
@@ -335,7 +335,7 @@ export const AuditoriumSeatingArena: React.FC<{
   if (layout === 'unified') {
     return (
       <>
-        {!use3D ? (
+        {!isDesktopWidth ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-[8px] top-[56%] z-[12] overflow-hidden">
             <div className="pointer-events-auto flex h-full flex-col items-center justify-end gap-0.5 px-4 pb-1">
               {rows25D.slice(seatPage, seatPage + 2).map((row, rowIdx) => (
@@ -366,7 +366,7 @@ export const AuditoriumSeatingArena: React.FC<{
                 {t.roomFull}
               </span>
             )}
-            {use3D && totalSeatPages > 1 ? (
+            {isDesktopWidth && totalSeatPages > 1 ? (
               <div className="flex shrink-0 items-center gap-1 border-s border-white/12 ps-2 text-[10px] font-bold text-white/85">
                 <button
                   type="button"

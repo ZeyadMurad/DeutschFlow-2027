@@ -112,6 +112,7 @@ const T_SHARE = {
     themeLight: 'ورقي فاتح',
     presentingYou: 'أنت تشارك الآن',
     presentingBy: 'مشاركة شاشة:',
+    sharingActive: 'مشاركة نشطة',
     modeScreen: 'شاشة حية',
     modeFile: 'سبورة / عرض',
     stopShare: 'إيقاف المشاركة',
@@ -203,6 +204,7 @@ const T_SHARE = {
     themeLight: 'Ivory',
     presentingYou: 'You are presenting',
     presentingBy: 'Presenting:',
+    sharingActive: 'Sharing active',
     modeScreen: 'Live Screen',
     modeFile: 'Whiteboard',
     stopShare: 'Stop Sharing',
@@ -294,6 +296,7 @@ const T_SHARE = {
     themeLight: 'Elfenbein',
     presentingYou: 'Du teilst gerade',
     presentingBy: 'Geteilt von:',
+    sharingActive: 'Aktive Freigabe',
     modeScreen: 'Live-Bildschirm',
     modeFile: 'Whiteboard',
     stopShare: 'Teilen beenden',
@@ -3242,7 +3245,7 @@ export const ScreenShareStage: React.FC<{
             {activeShare.mode === 'file' ? t.modeFile : t.modeScreen}
           </span>
           <p className="truncate text-xs font-extrabold text-white">
-            {isMine ? t.presentingYou : `${t.presentingBy} ${activeShare.sharerName}`}
+            {isMine ? t.presentingYou : activeShare.sharerName ? `${t.presentingBy} ${activeShare.sharerName}` : t.sharingActive}
           </p>
           {slideLabel ? (
             <span className="hidden sm:inline-block max-w-[170px] truncate rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/75">

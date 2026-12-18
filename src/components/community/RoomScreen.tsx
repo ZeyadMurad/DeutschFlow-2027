@@ -6,7 +6,7 @@
 //   recording, shareable room links, room vocabulary, chat, and the exact
 //   floating radial whiteboard toolbar inside ScreenShareStage.
 
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -80,11 +80,11 @@ import {
   AuditoriumRightRail,
   sortSpeakersWithPriority,
 } from './AuditoriumStageRails';
-import { probeWebGLSupport } from './webglProbe';
+// Reference image room scene (photorealistic auditorium backdrop + live anchors)
+import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
 import './auditorium-3d.css';
 import type { UILanguage } from '../../types/media';
 
-const LazyDeutschFlowAuditorium3D = React.lazy(() => import('./DeutschFlowAuditorium3D'));
 
 const T = {
   ar: {
@@ -638,10 +638,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [presentationRailOpen, setPresentationRailOpen] = useState(true);
-  const [webglUpperOk, setWebglUpperOk] = useState<boolean>(() => {
-    const p = probeWebGLSupport();
-    return p.supported && !p.isSoftware;
-  });
+  // Reference-room scene: pixel rect (in room-area coordinates) of the giant screen surface,
+  // computed by <ReferenceAuditoriumScene> so the live display wall mounts exactly onto it.
+  const [audScreenRect, setAudScreenRect] = useState<{
+    left: number; top: number; width: number; height: number;
+  } | null>(null);
   // Unified full-scene 3D auditorium: current page of seated audience slots rendered inside the ONE room canvas
   const [unified3DSeats, setUnified3DSeats] = useState<
     Array<{ seatNumber: number; peer: LivePeerInfo | null; waitingSpeak: boolean }>
@@ -1598,32 +1599,42 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           {/* ======== UNIFIED AUDITORIUM SCENE — ONE continuous physical room (stage + audience together) ======== */}
           <div className="relative flex min-h-0 flex-1 flex-col md:block">
             {/* Single full-scene 3D canvas: walls + ceiling + stage architecture + seated audience in ONE camera */}
-            {webglUpperOk ? (
-              <div className="absolute inset-0 hidden md:block">
-                <Suspense fallback={null}>
-                  <LazyDeutschFlowAuditorium3D
-                    variant="full-scene"
-                    seats={unified3DSeats}
-                    myUserId={ctx.myUserId}
-                    myPersonaId={myPersonaId}
-                    micMutedPeers={ctx.micMutedPeers}
-                    onSelectParticipant={(p) => setSelectedPeer(p)}
-                    onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-                    onWebglUnavailable={() => setWebglUpperOk(false)}
-                  />
-                </Suspense>
+            {/* Reference auditorium room: the supplied image IS the physical room.
+                Live stage display + seated personas are anchored onto its measured surfaces. */}
+            {mdUpViewport ? (
+              <div className="absolute inset-0">
+                <ReferenceAuditoriumScene
+                  seats={unified3DSeats}
+                  myUserId={ctx.myUserId}
+                  myPersonaId={myPersonaId}
+                  micMutedPeers={ctx.micMutedPeers}
+                  onSelectParticipant={(p) => setSelectedPeer(p)}
+                  onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
+                  youLabel={lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you'}
+                  emptySeatLabel={(n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`)}
+                  onScreenRect={setAudScreenRect}
+                />
               </div>
-            ) : (
-              <div className="absolute inset-0 hidden md:block bg-[radial-gradient(ellipse_at_50%_16%,#0A3540_0%,#04202A_55%,#020F0D_100%)]" />
-            )}
+            ) : null}
 
-          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL — physically mounted into the stage architecture ======== */}
+          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL — mobile: in flow · lg+: pixel-anchored onto the reference room's giant screen ======== */}
           <div
-            className={`relative z-10 mx-1.5 mt-2 flex min-h-0 flex-1 flex-col sm:mx-4 md:absolute md:bottom-[43%] md:top-[2.5%] md:mt-0 md:flex-none ${
-              hasShare && effectiveLayoutMode === 'presentation' ? 'md:inset-x-[2%]' : 'md:inset-x-[3%]'
-            }`}
+            className="relative z-10 mx-1.5 mt-2 flex min-h-0 flex-1 flex-col sm:mx-4 md:mt-0 md:flex-none"
+            style={
+              mdUpViewport && audScreenRect
+                ? {
+                    position: 'absolute',
+                    inset: 'auto',
+                    left: audScreenRect.left,
+                    top: audScreenRect.top,
+                    width: audScreenRect.width,
+                    height: audScreenRect.height,
+                    margin: 0,
+                  }
+                : undefined
+            }
           >
-            <div className="relative flex min-h-0 flex-1 flex-col rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[20px] md:border-2 md:border-[#3EF2DF]/60 md:bg-[#02141A]/88 md:shadow-[0_0_70px_rgba(62,242,223,0.24),0_30px_80px_rgba(0,0,0,0.68)] md:backdrop-blur-[3px]">
+            <div className="relative flex min-h-0 flex-1 flex-col rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
               {/* Outer 3-Zone Display Composition: Left Speaker Rail + Main Content + Right Präsentation & Quick Action Rail */}
               <div className="flex min-h-0 flex-1 flex-col gap-2.5 md:flex-row md:items-stretch">
                 {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
