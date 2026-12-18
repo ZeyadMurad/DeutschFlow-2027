@@ -1601,12 +1601,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 : undefined
             }
           >
-            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
-              {/* Floating slim speaker stack — tiny round live tiles in the corner so the
-                  stage screen itself stays 100% display (replaces the wide left rail) */}
+            <div className="relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
+              {/* Side speaker rail — reference-photo sized live video tiles with name
+                  pills; everything beside it on the stage screen is the board/display */}
               {hasShare && effectiveLayoutMode === 'presentation' && speakers.length > 0 ? (
-                <div className="pointer-events-none absolute start-2 top-2 z-20 flex flex-col items-center gap-1.5">
-                  {speakers.slice(0, 3).map((peer) => {
+                <div className="flex w-[92px] shrink-0 flex-col gap-2 sm:w-[116px] lg:w-[150px]">
+                  {speakers.slice(0, 2).map((peer) => {
                     const isMe = peer.userId === ctx.myUserId;
                     const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
                     const camOn = isMe ? Boolean(ctx.localCameraStream) : Boolean(ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
@@ -1617,33 +1617,43 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         type="button"
                         onClick={() => setSelectedPeer(peer)}
                         title={peer.name}
-                        className="pointer-events-auto relative h-10 w-10 overflow-hidden rounded-full border border-[#3EF2DF]/50 bg-[#04211F] shadow-[0_4px_14px_rgba(0,0,0,0.55)] transition hover:scale-105"
+                        className="pointer-events-auto relative overflow-hidden rounded-xl border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
                       >
-                        {camStream && camOn ? (
-                          <video
-                            autoPlay
-                            playsInline
-                            muted
-                            disableRemotePlayback
-                            ref={(el) => {
-                              if (el && el.srcObject !== camStream) el.srcObject = camStream;
-                            }}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <span className="grid h-full w-full place-items-center">
-                            <RoomAvatar src={avatarFor(peer)} name={peer.name} fallbackClass="text-[11px] font-bold text-[#F3CF68]" />
+                        <span className="block aspect-video w-full">
+                          {camStream && camOn ? (
+                            <video
+                              autoPlay
+                              playsInline
+                              muted
+                              disableRemotePlayback
+                              ref={(el) => {
+                                if (el && el.srcObject !== camStream) el.srcObject = camStream;
+                              }}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <span className="grid h-full w-full place-items-center bg-[#06231F]">
+                              <RoomAvatar src={avatarFor(peer)} name={peer.name} fallbackClass="text-lg font-extrabold text-[#F3CF68]" />
+                            </span>
+                          )}
+                        </span>
+                        <span className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-full bg-[#021417]/88 px-1.5 py-0.5 shadow">
+                          {micOpen ? (
+                            <Mic className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                          ) : (
+                            <MicOff className="h-2.5 w-2.5 shrink-0 text-red-400" />
+                          )}
+                          <span className="truncate text-[9px] font-extrabold text-white lg:text-[10px]">
+                            {peer.name}
+                            {isMe ? (lang === 'ar' ? ' (أنت)' : lang === 'de' ? ' (du)' : ' (you)') : ''}
                           </span>
-                        )}
-                        {!micOpen ? (
-                          <MicOff className="absolute bottom-0 end-0 h-3.5 w-3.5 rounded-full bg-red-600/90 p-0.5 text-white" />
-                        ) : null}
+                        </span>
                       </button>
                     );
                   })}
-                  {speakers.length > 3 ? (
-                    <span className="pointer-events-auto grid h-7 w-7 place-items-center rounded-full border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
-                      +{speakers.length - 3}
+                  {speakers.length > 2 ? (
+                    <span className="pointer-events-auto grid h-7 w-full place-items-center rounded-full border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
+                      +{speakers.length - 2}
                     </span>
                   ) : null}
                 </div>
