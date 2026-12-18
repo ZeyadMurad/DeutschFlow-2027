@@ -6,7 +6,7 @@
 //   recording, shareable room links, room vocabulary, chat, and the exact
 //   floating radial whiteboard toolbar inside ScreenShareStage.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,6 +30,7 @@ import {
   Monitor,
   MonitorUp,
   MoreHorizontal,
+  PenTool,
   PhoneOff,
   Plus,
   Radio,
@@ -74,12 +75,16 @@ import {
   savePersona,
 } from './AuditoriumPersonas';
 import { AuditoriumSeatingArena } from './AuditoriumSeatingArena';
-import { sortSpeakersWithPriority } from './AuditoriumStageRails';
-// Reference image room scene (photorealistic auditorium backdrop + live anchors)
-import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
+import {
+  AuditoriumLeftSpeakerRail,
+  AuditoriumRightRail,
+  sortSpeakersWithPriority,
+} from './AuditoriumStageRails';
+import { probeWebGLSupport } from './webglProbe';
 import './auditorium-3d.css';
 import type { UILanguage } from '../../types/media';
 
+const LazyDeutschFlowAuditorium3D = React.lazy(() => import('./DeutschFlowAuditorium3D'));
 
 const T = {
   ar: {
@@ -632,26 +637,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
-  // Reference-room scene: pixel rect (in room-area coordinates) of the giant screen surface,
-  // computed by <ReferenceAuditoriumScene> so the live display wall mounts exactly onto it.
-  const [audScreenRect, setAudScreenRect] = useState<{
-    left: number; top: number; width: number; height: number;
-  } | null>(null);
-  // Unified full-scene 3D auditorium: current page of seated audience slots rendered inside the ONE room canvas
-  const [unified3DSeats, setUnified3DSeats] = useState<
-    Array<{ seatNumber: number; peer: LivePeerInfo | null; waitingSpeak: boolean }>
-  >([]);
-  const handleVisible3DSeats = useCallback(
-    (slots: Array<{ seatNumber: number; peer: LivePeerInfo | null; waitingSpeak: boolean }>) => {
-      setUnified3DSeats(slots);
-    },
-    []
-  );
-  // ONE unified full-scene auditorium composition on EVERY viewport size — desktop,
-  // tablet (portrait & landscape) and phones — so the room always looks identical to
-  // the reference hall: backdrop, stage screen, seated audience. The scene re-fits
-  // itself on resize/orientation changes via its own ResizeObserver; the smart fit
-  // keeps the whole room visible on narrow/portrait containers (ambient letterbox).
+  const [presentationRailOpen, setPresentationRailOpen] = useState(true);
+  const [webglUpperOk, setWebglUpperOk] = useState<boolean>(() => {
+    const p = probeWebGLSupport();
+    return p.supported && !p.isSoftware;
+  });
 
   const [settingsDraft, setSettingsDraft] = useState({
     title: '',
@@ -914,6 +904,29 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     if (isHost || ctx.screenShareApproved) {
       setShareBoardEditMode(false);
       setSharePickerOpen(true);
+      return;
+    }
+    if (ctx.screenShareLocked) return;
+    if (ctx.screenRequestState === 'pending') {
+      ctx.cancelScreenShareRequest();
+      return;
+    }
+    ctx.requestScreenShare();
+  };
+
+  const handleOpenWhiteboardQuick = () => {
+    if (isMyScreenShare && presenter.source?.kind === 'board') {
+      setShareBoardEditMode(true);
+      setSharePickerOpen(true);
+      return;
+    }
+    if (isHost || ctx.screenShareApproved) {
+      if (!ctx.activeScreenShare || isMyScreenShare) {
+        void presenter.openLessonBoard({ heading: '', body: '', theme: 'dark' });
+      } else {
+        setShareBoardEditMode(true);
+        setSharePickerOpen(true);
+      }
       return;
     }
     if (ctx.screenShareLocked) return;
@@ -1266,19 +1279,42 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   return (
     <div
       ref={auditoriumRootRef}
-      className={`fixed inset-0 z-[70] flex flex-col select-none bg-[#010B0E] ${isFullscreen ? 'p-1.5' : 'p-0 lg:p-2'}`}
+      className={`relative select-none ${isFullscreen ? 'bg-[#021114] p-2 overflow-y-auto' : ''}`}
       onClickCapture={() => {
         if (ctx.audioBlocked) void ctx.enableAudioPlayback();
       }}
     >
       {/* Desktop optional Chat/Vocab/Queue drawer side-by-side when opened, otherwise FULL WIDESCREEN Virtual Auditorium */}
-      <div
-        className={`min-h-0 flex-1 ${
-          desktopSidebarOpen ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-3' : 'flex flex-col'
-        }`}
-      >
-        {/* ======== VIRTUAL AUDITORIUM SHELL — ONE unified viewport-fitting room (Exact Reference Composition) ======== */}
-        <div className="df-auditorium-shell relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-none border-0 bg-gradient-to-b from-[#04181C] via-[#032325] to-[#021215] text-white shadow-[0_24px_80px_rgba(0,0,0,0.72)] lg:rounded-[28px] lg:border lg:border-[#3EF2DF]/30">
+      <div className={desktopSidebarOpen ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4' : ''}>
+        {/* ======== VIRTUAL AUDITORIUM SHELL (Exact Reference Composition) ======== */}
+        <div className="df-auditorium-shell relative flex flex-col overflow-hidden rounded-[28px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#04181C] via-[#032325] to-[#021215] text-white shadow-[0_24px_80px_rgba(0,0,0,0.72)]">
+          {/* Enclosed 3D Auditorium Architecture (ceiling, spotlights, Berlin scenic side walls, raised apron, plants) */}
+          <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+            {webglUpperOk ? (
+              <div className="hidden lg:block absolute inset-0">
+                <Suspense fallback={null}>
+                  <LazyDeutschFlowAuditorium3D
+                    variant="upper-shell"
+                    onWebglUnavailable={() => setWebglUpperOk(false)}
+                  />
+                </Suspense>
+              </div>
+            ) : null}
+            <img
+              src="/assets/illustrations/hero-left.webp"
+              alt=""
+              className="hidden lg:block absolute inset-y-0 start-0 w-44 object-cover opacity-22 mix-blend-screen [mask-image:linear-gradient(to_right,black,transparent)]"
+            />
+            <img
+              src="/assets/illustrations/hero-right.webp"
+              alt=""
+              className="hidden lg:block absolute inset-y-0 end-0 w-44 object-cover opacity-18 mix-blend-screen [mask-image:linear-gradient(to_left,black,transparent)]"
+            />
+            <div className="absolute -top-12 left-[22%] h-24 w-44 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.28),transparent_70%)] blur-md" />
+            <div className="absolute -top-12 left-1/2 -translate-x-1/2 h-24 w-56 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.34),transparent_70%)] blur-md" />
+            <div className="absolute -top-12 right-[22%] h-24 w-44 rounded-full bg-[radial-gradient(ellipse,rgba(243,207,104,0.28),transparent_70%)] blur-md" />
+            <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#3EF2DF]/55 to-transparent" />
+          </div>
 
           {/* ======== TOP AUDITORIUM BAR (Matches 1000456481.png header) ======== */}
           <header className="relative z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#3EF2DF]/18 bg-[#03161A]/90 px-3 py-2.5 backdrop-blur-md sm:px-5">
@@ -1453,11 +1489,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             </div>
           </header>
 
-          {/* Floating room alerts — overlay only, never shifts the unified auditorium layout */}
-          <div className="pointer-events-none absolute inset-x-0 top-[66px] z-[45] mx-auto flex max-w-2xl flex-col gap-1.5 px-3">
           {/* ======== STAGE ALERTS / REAL-TIME REQUESTS / AUDIO UNBLOCK ======== */}
           {isHost && ctx.screenRequests.length > 0 ? (
-            <div className="pointer-events-auto relative mx-3 space-y-1.5">
+            <div className="relative z-20 mx-3 mt-2 space-y-1.5">
               {ctx.screenRequests.map((req) => (
                 <div
                   key={req.userId}
@@ -1493,7 +1527,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           ) : null}
 
           {!isHost && ctx.screenRequestState === 'pending' ? (
-            <div className="pointer-events-auto relative mx-3 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/45 bg-amber-950/75 px-3.5 py-2 text-xs font-bold text-amber-200">
+            <div className="relative z-20 mx-3 mt-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-400/45 bg-amber-950/75 px-3.5 py-2 text-xs font-bold text-amber-200">
               <span className="flex items-center gap-2 truncate">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                 <span className="truncate">{t.sharePending}</span>
@@ -1510,7 +1544,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
 
           {ctx.screenPermissionToast ? (
             <div
-              className={`pointer-events-auto relative mx-3 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs font-bold shadow-lg ${
+              className={`relative z-20 mx-3 mt-2 flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs font-bold shadow-lg ${
                 ctx.screenPermissionToast.kind === 'approved'
                   ? 'border-[#3EF2DF]/55 bg-[#063A35]/95 text-[#3EF2DF]'
                   : 'border-amber-400/50 bg-[#2A190C]/95 text-amber-200'
@@ -1554,116 +1588,43 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             <button
               type="button"
               onClick={() => void ctx.enableAudioPlayback()}
-              className="pointer-events-auto relative mx-4 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-4 py-2 text-xs font-extrabold text-[#041B18] shadow-lg animate-pulse"
+              className="relative z-20 mx-4 mt-2 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-4 py-2 text-xs font-extrabold text-[#041B18] shadow-lg animate-pulse"
             >
               <Volume2 className="h-4 w-4" />
               <span>{t.enableAudio}</span>
             </button>
           ) : null}
-          </div>
 
-          {/* ======== UNIFIED AUDITORIUM SCENE — ONE continuous physical room (stage + audience together) ======== */}
-          <div className="relative flex min-h-0 flex-1 flex-col md:block">
-            {/* Single full-scene 3D canvas: walls + ceiling + stage architecture + seated audience in ONE camera */}
-            {/* Reference auditorium room: the supplied image IS the physical room.
-                Live stage display + seated personas are anchored onto its measured surfaces. */}
-            {/* Reference auditorium room: the supplied image IS the physical room.
-                Live stage display + seated personas are anchored onto its measured surfaces. */}
-            <div className="absolute inset-0">
-              <ReferenceAuditoriumScene
-                seats={unified3DSeats}
-                myUserId={ctx.myUserId}
-                myPersonaId={myPersonaId}
-                micMutedPeers={ctx.micMutedPeers}
-                onSelectParticipant={(p) => setSelectedPeer(p)}
-                onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-                youLabel={lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you'}
-                emptySeatLabel={(n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`)}
-                onScreenRect={setAudScreenRect}
-              />
-            </div>
-
-          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL — pixel-anchored onto the reference room's giant screen on every device ======== */}
+          {/* ======== CENTRAL LUMINOUS INTERACTIVE DISPLAY WALL (Matches Reference Stage) ======== */}
           <div
-            className="relative z-10 mx-1.5 mt-2 flex min-h-0 flex-1 flex-col sm:mx-4 md:mt-0 md:flex-none"
-            style={
-              audScreenRect
-                ? ({
-                    position: 'absolute',
-                    inset: 'auto',
-                    left: audScreenRect.left,
-                    top: audScreenRect.top,
-                    width: audScreenRect.width,
-                    height: audScreenRect.height,
-                    margin: 0,
-                    '--df-stage-max-h': `${Math.max(56, Math.round(audScreenRect.height - 16))}px`,
-                  } as React.CSSProperties)
-                : undefined
-            }
+            className={`relative z-10 px-1.5 pt-2.5 pb-2 sm:px-4 sm:pt-3.5 ${
+              hasShare && effectiveLayoutMode === 'presentation' ? 'lg:px-8 xl:px-10' : 'lg:px-12 xl:px-16'
+            }`}
           >
-            <div className="relative flex min-h-0 flex-1 flex-row gap-2 overflow-hidden rounded-[18px] border border-[#3EF2DF]/50 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-2 shadow-[0_0_40px_rgba(62,242,223,0.20),inset_0_1px_0_rgba(127,249,235,0.32)] md:rounded-[14px] md:border md:border-[#3EF2DF]/45 md:bg-[#02141A]/62 md:p-2 md:shadow-[inset_0_1px_0_rgba(127,249,235,0.2),0_18px_50px_rgba(0,0,0,0.45)]">
-              {/* Side speaker rail — reference-photo sized live video tiles with name
-                  pills; everything beside it on the stage screen is the board/display */}
-              {hasShare && effectiveLayoutMode === 'presentation' && speakers.length > 0 ? (
-                <div className="flex w-[92px] shrink-0 flex-col gap-2 sm:w-[116px] lg:w-[150px]">
-                  {speakers.slice(0, 2).map((peer) => {
-                    const isMe = peer.userId === ctx.myUserId;
-                    const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
-                    const camOn = isMe ? Boolean(ctx.localCameraStream) : Boolean(ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
-                    const micOpen = isMe ? ctx.micState === 'on' : ctx.micMutedPeers[peer.userId] === false;
-                    return (
-                      <button
-                        key={peer.userId}
-                        type="button"
-                        onClick={() => setSelectedPeer(peer)}
-                        title={peer.name}
-                        className="pointer-events-auto relative overflow-hidden rounded-xl border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
-                      >
-                        <span className="block aspect-video w-full">
-                          {camStream && camOn ? (
-                            <video
-                              autoPlay
-                              playsInline
-                              muted
-                              disableRemotePlayback
-                              ref={(el) => {
-                                if (el && el.srcObject !== camStream) el.srcObject = camStream;
-                              }}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <span className="grid h-full w-full place-items-center bg-[#06231F]">
-                              <RoomAvatar src={avatarFor(peer)} name={peer.name} fallbackClass="text-lg font-extrabold text-[#F3CF68]" />
-                            </span>
-                          )}
-                        </span>
-                        <span className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-full bg-[#021417]/88 px-1.5 py-0.5 shadow">
-                          {micOpen ? (
-                            <Mic className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
-                          ) : (
-                            <MicOff className="h-2.5 w-2.5 shrink-0 text-red-400" />
-                          )}
-                          <span className="truncate text-[9px] font-extrabold text-white lg:text-[10px]">
-                            {peer.name}
-                            {isMe ? (lang === 'ar' ? ' (أنت)' : lang === 'de' ? ' (du)' : ' (you)') : ''}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {speakers.length > 2 ? (
-                    <span className="pointer-events-auto grid h-7 w-full place-items-center rounded-full border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
-                      +{speakers.length - 2}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
+            <div className="relative rounded-[22px] border-2 border-[#3EF2DF]/70 bg-gradient-to-b from-[#042327]/95 via-[#031B1F]/98 to-[#021417] p-1.5 shadow-[0_0_46px_rgba(62,242,223,0.30),inset_0_1px_0_rgba(127,249,235,0.38)] sm:p-2">
+              {/* Outer 3-Zone Display Composition: Left Speaker Rail + Full-Bleed Display Stage + Collapsible Präsentation Rail */}
+              <div className="flex flex-col gap-2 md:flex-row md:items-stretch">
+                {/* 1. LEFT SPEAKER RAIL (2 Primary Slots when sharing/presentation active) */}
+                {hasShare && effectiveLayoutMode === 'presentation' ? (
+                  <AuditoriumLeftSpeakerRail
+                    lang={lang}
+                    speakers={speakers}
+                    myUserId={ctx.myUserId}
+                    myMicOn={ctx.micState === 'on'}
+                    speakingPulse={speakingPulse}
+                    micMutedPeers={ctx.micMutedPeers}
+                    localCameraStream={ctx.localCameraStream}
+                    remoteCameraStreams={ctx.remoteCameraStreams}
+                    cameraEnabledPeers={ctx.cameraEnabledPeers}
+                    onSelectPeer={(p) => setSelectedPeer(p)}
+                  />
+                ) : null}
 
-              {/* Main display column — the stage screen content fills the wall edge to edge */}
-              <div className="min-h-0 min-w-0 flex-1 flex flex-col justify-between">
+                {/* 2. CENTER DISPLAY CONTENT (Full-Bleed Whiteboard/ScreenShare OR Speaker Spotlight/Video Grid) */}
+                <div className="min-w-0 flex-1 flex flex-col justify-between">
                   {/* Keep ScreenShareStage mounted whenever ctx.activeScreenShare exists so switching layoutMode NEVER resets whiteboard state */}
                   {ctx.activeScreenShare ? (
-                    <div className={effectiveLayoutMode === 'presentation' ? 'min-h-0 w-full flex-1' : 'hidden'}>
+                    <div className={effectiveLayoutMode === 'presentation' ? 'w-full flex-1 flex flex-col min-h-0' : 'hidden'}>
                       <ScreenShareStage
                         lang={lang}
                         activeShare={ctx.activeScreenShare}
@@ -1797,12 +1758,24 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     </div>
                   ) : null}
                 </div>
+
+                {/* 3. RIGHT COLLAPSIBLE PRÄSENTATION RAIL (Desktop slide/page navigator without duplicate action strip) */}
+                {effectiveLayoutMode === 'presentation' || !hasShare ? (
+                  <AuditoriumRightRail
+                    lang={lang}
+                    presenter={presenter}
+                    isMyShare={isMyScreenShare}
+                    collapsed={!presentationRailOpen}
+                    onToggleCollapse={() => setPresentationRailOpen((v) => !v)}
+                  />
+                ) : null}
               </div>
             </div>
+          </div>
 
-            {/* ======== FOREGROUND AUDIENCE SEATING — seated people in the SAME unified room (never a second page) ======== */}
+          {/* ======== FOREGROUND AUDIENCE SEATING ARENA (Matches Reference 3D/2.5D Theater Rows) ======== */}
+          <div className="relative z-10">
             <AuditoriumSeatingArena
-              layout="unified"
               lang={lang}
               roomId={room.id}
               roomCapacity={room.capacity || 12}
@@ -1815,7 +1788,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               micMutedPeers={ctx.micMutedPeers}
               onSelectParticipant={(p) => setSelectedPeer(p)}
               onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-              onVisible3DSeats={handleVisible3DSeats}
             />
           </div>
 
@@ -2055,7 +2027,22 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 <span className="text-[9.5px] font-bold">{t.vocab}</span>
               </button>
 
-              {/* Whiteboard lives ONLY inside the Share Screen picker (single entry point, no duplicate dock icon) */}
+              {/* Single Whiteboard Control in Bottom Dock (replaces removed duplicate side & in-stage buttons) */}
+              {isHost || ctx.screenShareApproved ? (
+                <button
+                  type="button"
+                  onClick={handleOpenWhiteboardQuick}
+                  className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 transition ${
+                    isMyScreenShare && presenter.source?.kind === 'board'
+                      ? 'bg-[#074441] text-[#3EF2DF] ring-1 ring-[#3EF2DF]/50'
+                      : 'text-white/85 hover:bg-white/8 hover:text-[#3EF2DF]'
+                  }`}
+                  title={t.startWhiteboard}
+                >
+                  <PenTool className="h-4 w-4" />
+                  <span className="text-[9.5px] font-bold">{t.whiteboardShort}</span>
+                </button>
+              ) : null}
 
               {/* Share Screen (Gold-framed primary presentation button matching reference) */}
               <button

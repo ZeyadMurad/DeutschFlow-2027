@@ -41,6 +41,7 @@ import {
   Play,
   Plus,
   Presentation,
+  Radio,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -111,7 +112,6 @@ const T_SHARE = {
     themeLight: 'ورقي فاتح',
     presentingYou: 'أنت تشارك الآن',
     presentingBy: 'مشاركة شاشة:',
-    sharingActive: 'مشاركة نشطة',
     modeScreen: 'شاشة حية',
     modeFile: 'سبورة / عرض',
     stopShare: 'إيقاف المشاركة',
@@ -203,7 +203,6 @@ const T_SHARE = {
     themeLight: 'Ivory',
     presentingYou: 'You are presenting',
     presentingBy: 'Presenting:',
-    sharingActive: 'Sharing active',
     modeScreen: 'Live Screen',
     modeFile: 'Whiteboard',
     stopShare: 'Stop Sharing',
@@ -295,7 +294,6 @@ const T_SHARE = {
     themeLight: 'Elfenbein',
     presentingYou: 'Du teilst gerade',
     presentingBy: 'Geteilt von:',
-    sharingActive: 'Aktive Freigabe',
     modeScreen: 'Live-Bildschirm',
     modeFile: 'Whiteboard',
     stopShare: 'Teilen beenden',
@@ -1117,12 +1115,14 @@ export function useLessonPresenter(opts: {
       ctx.drawImage(st.el, sx + (sw - dw) / 2, sy + (sh - dh) / 2, dw, dh);
       ctx.restore();
 
-      ctx.save();
-      ctx.strokeStyle = 'rgba(229,185,79,0.5)';
-      ctx.lineWidth = 2 * uiScale;
-      drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
-      ctx.stroke();
-      ctx.restore();
+      if (sw < W * 0.92 || sh < H * 0.92) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(229,185,79,0.5)';
+        ctx.lineWidth = 2 * uiScale;
+        drawRoundedRect(ctx, sx, sy, sw, sh, 12 * uiScale);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // 3. Live Video Frame (Fullscreen Fit/Cover OR Resizable Sticker)
@@ -1154,12 +1154,17 @@ export function useLessonPresenter(opts: {
         ctx.stroke();
         ctx.restore();
       } else if (fitMode === 'cover') {
+        ctx.fillStyle = '#030D14';
+        ctx.fillRect(0, 0, W, H);
         const sc = Math.max(W / vw, H / vh);
         const dw = vw * sc;
         const dh = vh * sc;
         ctx.drawImage(vid.el, (W - dw) / 2, (H - dh) / 2, dw, dh);
       } else {
-        if (Math.abs(vw / vh - W / H) > 0.15) {
+        // Never leak stark white whiteboard margins behind full-stage video
+        ctx.fillStyle = '#030D14';
+        ctx.fillRect(0, 0, W, H);
+        if (Math.abs(vw / vh - W / H) > 0.04) {
           ctx.save();
           ctx.filter = 'blur(26px) brightness(0.45)';
           const bgSc = Math.max(W / vw, H / vh);
@@ -1402,9 +1407,9 @@ export function useLessonPresenter(opts: {
       const pdfPage = await pdfDoc.getPage(pgNum);
       const vp0 = pdfPage.getViewport({ scale: 1 });
       const isPortraitPage = vp0.height > vp0.width * 1.05;
-      const desiredW = isPortraitPage ? 1520 : STAGE_HD_W;
+      const desiredW = isPortraitPage ? 1760 : STAGE_HD_W;
       const desiredH = isPortraitPage
-        ? Math.min(2400, Math.max(1520, Math.round(1520 * (vp0.height / vp0.width))))
+        ? Math.min(2640, Math.max(1760, Math.round(1760 * (vp0.height / vp0.width))))
         : STAGE_HD_H;
       const W = targetW > 0 ? desiredW : desiredW;
       const H = targetH > 0 ? desiredH : desiredH;
@@ -1419,9 +1424,9 @@ export function useLessonPresenter(opts: {
 
       const fitScale = Math.min(W / vp0.width, H / vp0.height);
       const dprBoost =
-        typeof window !== 'undefined' ? Math.min(2.0, Math.max(1.25, window.devicePixelRatio || 1.25)) : 1.5;
-      const maxBufferScale = 3200 / Math.max(vp0.width, vp0.height);
-      const hiResScale = Math.min(maxBufferScale, Math.max(fitScale * dprBoost, 1.5));
+        typeof window !== 'undefined' ? Math.min(2.25, Math.max(1.75, window.devicePixelRatio || 1.75)) : 1.85;
+      const maxBufferScale = 3600 / Math.max(vp0.width, vp0.height);
+      const hiResScale = Math.min(maxBufferScale, Math.max(fitScale * dprBoost, 1.85));
       const vp = pdfPage.getViewport({ scale: hiResScale });
 
       const pageCanvas = document.createElement('canvas');
@@ -1510,7 +1515,13 @@ export function useLessonPresenter(opts: {
           }
         }
       } else {
-        setStageResolution(STAGE_HD_W, STAGE_HD_H);
+        const keepCustomBoardAspect =
+          source.kind === 'board' &&
+          (Boolean(boardVideoRef.current) ||
+            (stickersRef.current.length === 1 && stickersRef.current[0].w >= 0.92));
+        if (!keepCustomBoardAspect) {
+          setStageResolution(STAGE_HD_W, STAGE_HD_H);
+        }
         const { base } = ensureCanvases();
         const g = base.getContext('2d');
         if (!g) return;
@@ -1844,14 +1855,14 @@ export function useLessonPresenter(opts: {
           }
           URL.revokeObjectURL(url);
           const idx = existingCount + i;
-          // Smart placement: generous full-stage sizing for single image presentation, grid for collages
+          // Smart placement: full-stage crisp aspect-matched sizing for single image presentation, grid for collages
           const col = idx % 2;
           const row = Math.floor(idx / 2) % 2;
           const isSingle = existingCount === 0 && list.length === 1;
-          const defaultW = isSingle ? 0.94 : 0.38;
-          const defaultH = isSingle ? 0.94 : 0.42;
-          const x = isSingle ? 0.03 : Math.min(0.62, 0.04 + col * 0.42);
-          const y = isSingle ? 0.03 : Math.min(0.55, 0.06 + row * 0.46);
+          const defaultW = isSingle ? 0.98 : 0.38;
+          const defaultH = isSingle ? 0.98 : 0.42;
+          const x = isSingle ? 0.01 : Math.min(0.62, 0.04 + col * 0.42);
+          const y = isSingle ? 0.01 : Math.min(0.55, 0.06 + row * 0.46);
           loaded.push({
             id: nextId(),
             name: f.name,
@@ -1864,6 +1875,17 @@ export function useLessonPresenter(opts: {
         }
 
         const isAlreadyBoard = sourceRef.current?.kind === 'board';
+        if (!isAlreadyBoard && loaded.length === 1) {
+          const nw = loaded[0].el.naturalWidth || STAGE_HD_W;
+          const nh = loaded[0].el.naturalHeight || STAGE_HD_H;
+          const longest = Math.max(nw, nh);
+          const targetLongest = Math.max(1440, Math.min(2160, longest));
+          const scale = targetLongest / Math.max(1, longest);
+          const resW = Math.max(960, Math.round(nw * scale));
+          const resH = Math.max(720, Math.round(nh * scale));
+          setStageResolution(resW, resH);
+          setPdfFitMode(nh > nw * 1.05 ? 'fit-width' : 'fit-page');
+        }
         const nextStickers = [...(isAlreadyBoard ? stickersRef.current : []), ...loaded];
         stickersRef.current = nextStickers;
         stickersByPageRef.current.set(pageRef.current, nextStickers);
@@ -1883,7 +1905,6 @@ export function useLessonPresenter(opts: {
             false
           );
           if (ok && loaded.length === 1) {
-            // Switch to Select/Move briefly? Keep active tool handy or select Move so they can position sticker!
             setTool('select');
           }
           return { ok, error: !ok };
@@ -1896,7 +1917,7 @@ export function useLessonPresenter(opts: {
         setLoadingFile(false);
       }
     },
-    [beginPresentingSource]
+    [beginPresentingSource, setStageResolution]
   );
 
   // Load a video onto the board + wire WebRTC + WS media_pcm audio broadcast to ALL room participants!
@@ -1970,6 +1991,17 @@ export function useLessonPresenter(opts: {
         setVideoTime(0);
         setVideoFitMode('contain');
         setVideoMuted(false);
+
+        // Match canvas resolution directly to native video aspect so no sidebars appear
+        const vw = vid.videoWidth || STAGE_HD_W;
+        const vh = vid.videoHeight || STAGE_HD_H;
+        const maxSide = 1920;
+        const longest = Math.max(vw, vh);
+        const vScale = longest > maxSide ? maxSide / longest : Math.max(1, 1280 / Math.max(1, longest));
+        const capW = Math.max(640, Math.min(STAGE_HD_W, Math.round(vw * vScale)));
+        const capH = Math.max(640, Math.min(1920, Math.round(vh * vScale)));
+        setStageResolution(capW, capH);
+        setPdfFitMode('fit-page');
 
         const isAlreadyBoard = sourceRef.current?.kind === 'board';
         if (!isAlreadyBoard) {
@@ -2066,6 +2098,7 @@ export function useLessonPresenter(opts: {
       ensureHiddenMediaHost,
       flushComposite,
       setMediaAudioTrack,
+      setStageResolution,
     ]
   );
 
@@ -2180,13 +2213,15 @@ export function useLessonPresenter(opts: {
           pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
           const bytes = new Uint8Array(await first.arrayBuffer());
           const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+          let isPortraitPdf = false;
           try {
             const p1 = await doc.getPage(1);
             const vp1 = p1.getViewport({ scale: 1 });
-            if (vp1.height > vp1.width * 1.05) {
+            isPortraitPdf = vp1.height > vp1.width * 1.05;
+            if (isPortraitPdf) {
               setStageResolution(
-                1520,
-                Math.min(2400, Math.max(1520, Math.round(1520 * (vp1.height / vp1.width))))
+                1760,
+                Math.min(2640, Math.max(1760, Math.round(1760 * (vp1.height / vp1.width))))
               );
             } else {
               setStageResolution(STAGE_HD_W, STAGE_HD_H);
@@ -2194,7 +2229,9 @@ export function useLessonPresenter(opts: {
           } catch {
             setStageResolution(STAGE_HD_W, STAGE_HD_H);
           }
-          setPdfFitMode('fit-page');
+          // Scientific portrait PDFs open at full stage width cleanly so small text is readable right away
+          setPdfFitMode(isPortraitPdf ? 'fit-width' : 'fit-page');
+          if (isPortraitPdf) setTool('select');
           const ok = await beginPresentingSource({
             kind: 'pdf',
             title: first.name,
@@ -2688,7 +2725,6 @@ export function useLessonPresenter(opts: {
     zoomBy,
     resetZoomPan,
     stageAspect,
-    setStageResolution,
     pdfFitMode,
     setPdfFitMode,
     loadingFile,
@@ -2847,6 +2883,7 @@ export const ScreenShareStage: React.FC<{
   onOpenBoardEditor,
 }) => {
   const t = T_SHARE[lang];
+  const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [radialOpen, setRadialOpen] = useState(false);
@@ -2857,7 +2894,6 @@ export const ScreenShareStage: React.FC<{
   const [jumpValue, setJumpValue] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const localCanvasHostRef = useRef<HTMLDivElement | null>(null);
   const addImageInputRef = useRef<HTMLInputElement | null>(null);
@@ -2908,15 +2944,13 @@ export const ScreenShareStage: React.FC<{
     if (!isMine || !presenter.source || !presenter.canvasElement || !localCanvasHostRef.current) return;
     const host = localCanvasHostRef.current;
     const cvs = presenter.canvasElement;
-    if (presenter.source.kind === 'pdf' && presenter.pdfFitMode === 'fit-width') {
+    const isPortraitStage = presenter.stageAspect.h > presenter.stageAspect.w * 1.05;
+    const useScrollFitWidth =
+      (presenter.source.kind === 'pdf' || isPortraitStage) && presenter.pdfFitMode === 'fit-width';
+    if (useScrollFitWidth) {
       cvs.className = 'block w-full h-auto select-none';
     } else {
-      // Max height comes from the anchored stage-screen box (--df-stage-max-h set by
-      // RoomScreen) so the board NEVER spills outside the giant screen frame; falls
-      // back to viewport units only when unanchored or fullscreen-expanded.
-      cvs.className = expanded
-        ? 'block max-h-[calc(100vh-120px)] max-w-full w-auto h-auto object-contain select-none'
-        : 'block max-h-[var(--df-stage-max-h,68vh)] max-w-full w-auto h-auto object-contain select-none';
+      cvs.className = 'block max-h-full max-w-full w-auto h-auto select-none';
     }
     host.innerHTML = '';
     host.appendChild(cvs);
@@ -2926,19 +2960,6 @@ export const ScreenShareStage: React.FC<{
       }
     };
   }, [isMine, presenter.source, presenter.canvasElement, presenter.pdfFitMode, presenter.stageAspect, expanded]);
-
-  // Board canvas adopts the anchored screen-frame aspect once at board start (same
-  // proven mechanism as PPTX slide rendering), so the whiteboard truly fills the
-  // physical frame edge to edge instead of letterboxing inside it.
-  useEffect(() => {
-    if (!isMine || !presenter.source || presenter.source.kind !== 'board') return;
-    const vp = viewportRef.current;
-    if (!vp || vp.clientWidth < 80 || vp.clientHeight < 60) return;
-    const w = Math.min(2048, Math.max(800, Math.round(vp.clientWidth)));
-    const h = Math.min(1536, Math.max(480, Math.round((vp.clientHeight / vp.clientWidth) * w)));
-    presenter.setStageResolution(w, h);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMine, presenter.source?.kind]);
 
   // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -3209,12 +3230,18 @@ export const ScreenShareStage: React.FC<{
       ? presenter.videoBox
       : null;
 
+  const isPortraitStage = presenter.stageAspect.h > presenter.stageAspect.w * 1.05;
+  const isScrollFitWidth =
+    hasInteractiveBoard &&
+    (presenter.source?.kind === 'pdf' || isPortraitStage) &&
+    presenter.pdfFitMode === 'fit-width';
+
   return (
     <div
       className={
         expanded
-          ? 'fixed inset-0 z-[95] flex flex-col bg-[#03131D] text-white p-2 sm:p-4'
-          : 'h-full w-full overflow-hidden rounded-xl border border-[#3EF2DF]/35 bg-[#041621]/95 shadow-[0_14px_38px_rgba(0,0,0,0.45)]'
+          ? 'fixed inset-0 z-[95] h-dvh flex flex-col overflow-hidden bg-[#03131D] text-white p-2 sm:p-4'
+          : 'w-full flex-1 flex flex-col min-h-0 overflow-hidden rounded-[14px] bg-[#03131D]'
       }
     >
       {/* Hidden device file inputs */}
@@ -3253,36 +3280,97 @@ export const ScreenShareStage: React.FC<{
         }}
       />
 
-      {/* NO top bar — the anchored stage screen is pure display. All controls live in
-          the docked side toolbar (expand / lock / stop) and the room dock, so the
-          presentation fills the physical screen frame edge to edge. */}
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#06222E]/90 px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/40 px-2 py-0.5 text-[10px] font-extrabold text-[#3EF2DF]">
+            <Radio className="h-3 w-3 animate-pulse" />
+            {activeShare.mode === 'file' ? t.modeFile : t.modeScreen}
+          </span>
+          <p className="truncate text-xs font-extrabold text-white">
+            {isMine ? t.presentingYou : `${t.presentingBy} ${activeShare.sharerName}`}
+          </p>
+          {slideLabel ? (
+            <span className="hidden sm:inline-block max-w-[170px] truncate rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/75">
+              {slideLabel}
+            </span>
+          ) : null}
+          {hasPresentationAudio ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#3EF2DF]/15 border border-[#3EF2DF]/35 px-2 py-0.5 text-[10px] font-bold text-[#3EF2DF]">
+              <Volume2 className="h-3 w-3" />
+              <span className="hidden sm:inline">{t.presAudioBadge}</span>
+            </span>
+          ) : null}
+        </div>
 
-      {/* Main High-DPI Studio Viewport (Adaptive Landscape / Portrait PDF / Fit-Width Scroll) */}
-      <div className="relative flex-1 flex flex-col min-h-0">
+        <div className="flex items-center gap-1.5">
+          {isHost ? (
+            <>
+              <button
+                type="button"
+                onClick={onHostToggleLock}
+                title={locked ? t.unlockRoom : t.lockRoom}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold transition ${
+                  locked
+                    ? 'bg-amber-400/20 text-amber-200 border border-amber-400/45'
+                    : 'bg-white/10 text-white/80 hover:bg-white/15'
+                }`}
+              >
+                {locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                <span className="hidden sm:inline">{locked ? t.unlockRoom : t.lockRoom}</span>
+              </button>
+              <button
+                type="button"
+                onClick={isMine ? onStopMine : onHostForceStop}
+                className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-extrabold text-white shadow hover:bg-red-700"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+                <span>{t.hostStop}</span>
+              </button>
+            </>
+          ) : isMine ? (
+            <button
+              type="button"
+              onClick={onStopMine}
+              className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-extrabold text-white shadow hover:bg-red-700"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+              <span>{t.stopShare}</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="grid h-7 w-7 place-items-center rounded-full bg-white/10 text-white/85 hover:bg-white/20"
+            aria-label={expanded ? t.collapse : t.expand}
+            title={expanded ? t.collapse : t.expand}
+          >
+            {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Main High-DPI Full-Bleed Studio Viewport (Constrained height so floating Pen & Page controls NEVER scroll off-screen) */}
+      <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
         <div
           ref={viewportRef}
-          style={{
-            background:
-              presenter.source?.kind === 'board'
-                ? currentTheme === 'light'
-                  ? '#F8F6EF'
-                  : currentTheme === 'emerald'
-                    ? 'linear-gradient(135deg,#064E42,#032520)'
-                    : 'linear-gradient(135deg,#071C2B,#04171D)'
-                : '#031018',
-          }}
-          className={`relative flex justify-center ${
-            hasInteractiveBoard && presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width'
+          className={`relative flex justify-center bg-[#031018] ${
+            isScrollFitWidth
               ? 'items-start overflow-y-auto overflow-x-hidden'
               : 'items-center overflow-hidden'
           } ${
             expanded
-              ? 'flex-1 rounded-b-xl'
-              : 'w-full flex-1'
+              ? 'flex-1 min-h-0 rounded-b-xl'
+              : isScrollFitWidth
+                ? 'w-full flex-1 h-[clamp(280px,56vh,600px)] max-h-[68vh]'
+                : 'w-full flex-1 aspect-video min-h-[260px] max-h-[68vh]'
           } ${
             hasInteractiveBoard
               ? presenter.tool === 'select'
-                ? 'cursor-grab active:cursor-grabbing touch-none'
+                ? isScrollFitWidth
+                  ? 'cursor-grab active:cursor-grabbing touch-pan-y'
+                  : 'cursor-grab active:cursor-grabbing touch-none'
                 : 'cursor-crosshair touch-none'
               : ''
           }`}
@@ -3294,13 +3382,17 @@ export const ScreenShareStage: React.FC<{
           {hasInteractiveBoard ? (
             <div
               className={`relative inline-flex items-center justify-center leading-none ${
-                presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width' ? 'w-full' : 'max-w-full'
+                isScrollFitWidth ? 'w-full' : 'max-w-full max-h-full'
               }`}
             >
               <div
                 ref={localCanvasHostRef}
-                className={`leading-none touch-none ${
-                  presenter.source?.kind === 'pdf' && presenter.pdfFitMode === 'fit-width' ? 'w-full' : ''
+                className={`leading-none ${
+                  isScrollFitWidth
+                    ? presenter.tool === 'select'
+                      ? 'w-full touch-pan-y'
+                      : 'w-full touch-none'
+                    : 'max-w-full max-h-full flex items-center justify-center touch-none'
                 }`}
               />
 
@@ -3542,7 +3634,7 @@ export const ScreenShareStage: React.FC<{
                 <img
                   src={fallbackDataUrl}
                   alt={slideLabel || activeShare.title}
-                  className="h-full w-full max-h-[var(--df-stage-max-h,72vh)] object-contain"
+                  className="h-full w-full max-h-[72vh] object-contain"
                 />
               ) : null}
               {!videoReady && !fallbackDataUrl ? (
@@ -3555,13 +3647,15 @@ export const ScreenShareStage: React.FC<{
           )}
         </div>
 
+        {/* Non-Scrolling Stage HUD Layer: ALWAYS keeps Spotlight Close, Text Input, Translucent Pen Orb, and Page/Fit Bar pinned inside visible screen */}
+        <div className="pointer-events-none absolute inset-0 z-30">
         {/* Close Spotlight Lightbox Button (pinned inside outer non-scrolling container) */}
         {hasInteractiveBoard && presenter.spotlightStickerId ? (
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => presenter.setSpotlightStickerId(null)}
-            className="absolute top-2.5 start-2.5 z-30 inline-flex items-center gap-1.5 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18] shadow-xl hover:brightness-95"
+            className="pointer-events-auto absolute top-2.5 start-2.5 z-30 inline-flex items-center gap-1.5 rounded-full bg-[#E5B94F] px-3 py-1 text-[11px] font-extrabold text-[#041B18] shadow-xl hover:brightness-95"
           >
             <X className="h-3.5 w-3.5" />
             <span>{t.spotlightClose}</span>
@@ -3572,7 +3666,7 @@ export const ScreenShareStage: React.FC<{
         {hasInteractiveBoard && textDraftPos ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-4 bottom-3 z-30 mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-white/25 bg-[#041824]/92 px-3 py-1.5 backdrop-blur-md shadow-2xl"
+            className="pointer-events-auto absolute inset-x-4 bottom-3 z-30 mx-auto flex max-w-md items-center gap-1.5 rounded-full border border-white/25 bg-[#041824]/92 px-3 py-1.5 backdrop-blur-md shadow-2xl"
           >
             <input
               autoFocus
@@ -3604,47 +3698,12 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Compact Circular Radial Floating Studio Launcher Orb */}
+        {/* Compact Circular Radial Floating Pen Studio Orb (Always translucent & pinned inside visible stage!) */}
         {hasInteractiveBoard ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute end-2.5 top-1/2 z-30 -translate-y-1/2 flex items-center justify-center"
+            className="pointer-events-auto absolute end-3 top-1/2 z-30 -translate-y-1/2 flex items-center justify-center"
           >
-            {/* Display controls (expand / lock / stop) — kept floating beside the orb;
-                the anchored stage screen itself stays pure display */}
-            <div className="pointer-events-none absolute end-full top-1/2 me-2 flex -translate-y-1/2 flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                aria-label={expanded ? t.collapse : t.expand}
-                title={expanded ? t.collapse : t.expand}
-                className="pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-white/25 bg-[#041824]/92 text-white shadow-xl backdrop-blur-md transition hover:scale-110 hover:border-[#3EF2DF] hover:text-[#3EF2DF]"
-              >
-                {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-              </button>
-              {isHost ? (
-                <button
-                  type="button"
-                  onClick={onHostToggleLock}
-                  title={locked ? t.unlockRoom : t.lockRoom}
-                  className={`pointer-events-auto grid h-8 w-8 place-items-center rounded-full border shadow-xl backdrop-blur-md transition hover:scale-110 ${
-                    locked
-                      ? 'border-amber-400/60 bg-amber-400/25 text-amber-200'
-                      : 'border-white/25 bg-[#041824]/92 text-white hover:border-[#3EF2DF]'
-                  }`}
-                >
-                  {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={isMine ? onStopMine : onHostForceStop}
-                title={isMine ? t.stopShare : t.hostStop}
-                className="pointer-events-auto grid h-8 w-8 place-items-center rounded-full border border-red-400/45 bg-[#041824]/92 text-red-200 shadow-xl backdrop-blur-md transition hover:scale-110 hover:bg-red-600/80 hover:text-white"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </button>
-            </div>
             {/* Radial Double-Arc Ring Tools when Orb is Open */}
             {radialOpen
               ? (() => {
@@ -4098,7 +4157,7 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* Single Compact Translucent Circular Studio Orb Trigger */}
+            {/* Single Compact Translucent Circular Pen Studio Orb Trigger (Always softly visible over content without blocking it) */}
             <button
               type="button"
               title={t.toolRadial}
@@ -4107,29 +4166,13 @@ export const ScreenShareStage: React.FC<{
                 setOpenFlyout(null);
                 setRadialOpen((v) => !v);
               }}
-              className={`relative grid h-10 w-10 place-items-center rounded-full border shadow-2xl backdrop-blur-md transition-all ${
+              className={`relative grid h-10 w-10 place-items-center rounded-full border shadow-xl backdrop-blur-sm transition-all ${
                 radialOpen
                   ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18] opacity-100 scale-105'
-                  : 'border-white/25 bg-[#03131D]/65 text-white opacity-60 hover:opacity-100 hover:border-[#3EF2DF]'
+                  : 'border-white/25 bg-[#03131D]/45 text-white/95 opacity-55 hover:opacity-100 focus-visible:opacity-100 hover:border-[#3EF2DF]'
               }`}
             >
-              {radialOpen ? (
-                <X className="h-4 w-4" />
-              ) : presenter.tool === 'pen' ? (
-                <Pen className="h-4 w-4" />
-              ) : presenter.tool === 'highlighter' ? (
-                <Highlighter className="h-4 w-4" />
-              ) : presenter.tool === 'select' ? (
-                <MousePointer2 className="h-4 w-4 text-[#3EF2DF]" />
-              ) : presenter.tool === 'text' ? (
-                <Type className="h-4 w-4 text-[#F3CF68]" />
-              ) : presenter.tool === 'eraser' ? (
-                <Eraser className="h-4 w-4" />
-              ) : presenter.tool === 'laser' ? (
-                <Sparkles className="h-4 w-4 text-red-300" />
-              ) : (
-                <SlidersHorizontal className="h-4 w-4" />
-              )}
+              {radialOpen ? <X className="h-4 w-4" /> : <Pen className="h-4 w-4" />}
               {!radialOpen ? (
                 <span
                   className="absolute bottom-1 end-1 h-2 w-2 rounded-full border border-black/50"
@@ -4140,7 +4183,7 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav + PDF Fit/Zoom) */}
+        {/* Bottom-Start Unified Pills Bar (Stickers + Video Controls + Multi-Page / Slide Nav + Fit/Zoom) */}
         {hasInteractiveBoard &&
         (presenter.stickers.length > 0 ||
           presenter.boardVideo ||
@@ -4150,7 +4193,7 @@ export const ScreenShareStage: React.FC<{
           presenter.source?.kind === 'pptx') ? (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-2 start-2 z-20 flex flex-wrap items-center gap-1.5 max-w-[85%]"
+            className="pointer-events-auto absolute bottom-2.5 start-2.5 z-30 flex flex-wrap items-center gap-1.5 max-w-[85%] opacity-85 hover:opacity-100 focus-within:opacity-100 transition-opacity"
           >
             {/* Multi-Page / PDF / PPTX Navigation + Direct Page Jump + Embedded Audio */}
             {presenter.totalPages > 1 || presenter.source?.kind === 'board' ? (
@@ -4243,10 +4286,13 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* PDF / Scientific Slide Fit-to-Page, Fit-to-Width & Zoom Controls */}
-            {presenter.source?.kind === 'pdf' || presenter.source?.kind === 'pptx' ? (
+            {/* PDF / Portrait Image / Scientific Slide Fit-to-Page, Fit-to-Width & Zoom Controls */}
+            {presenter.source?.kind === 'pdf' ||
+            presenter.source?.kind === 'pptx' ||
+            presenter.stickers.length > 0 ||
+            isPortraitStage ? (
               <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/82 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
-                {presenter.source.kind === 'pdf' ? (
+                {presenter.source?.kind === 'pdf' || isPortraitStage ? (
                   <button
                     type="button"
                     onClick={() =>
@@ -4399,6 +4445,7 @@ export const ScreenShareStage: React.FC<{
             ) : null}
           </div>
         ) : null}
+        </div>
       </div>
 
       {/* Private Presenter-Only Speaker Notes Strip (when PPTX slide has speaker notes) */}

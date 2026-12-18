@@ -475,38 +475,47 @@ export const AuditoriumRightRail: React.FC<{
   const allPages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
 
   return (
-    <div className="flex shrink-0 flex-col gap-2">
-      {/* Compact horizontal slide/page switcher on small/tablet (< lg) — ALL pages included */}
-      <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 px-2 py-1.5 lg:hidden">
-        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-extrabold text-[#3EF2DF]">
+    <div className="flex shrink-0 flex-col gap-1.5">
+      {/* Compact horizontal slide/page switcher on small portrait phones (< md) — ALL pages included */}
+      <div className="flex items-center gap-1.5 rounded-xl border border-[#3EF2DF]/22 bg-[#041B20]/90 px-2 py-1.5 md:hidden">
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-1.5 py-0.5 text-[10px] font-extrabold text-[#3EF2DF] hover:bg-white/10"
+          title={collapsed ? t.expandRail : t.collapseRail}
+        >
           <MonitorUp className="h-3 w-3" />
           <span>{t.presentation}</span>
           <span dir="ltr" className="rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[9.5px] text-[#F3CF68]">
             {presenter.page}/{totalPages}
           </span>
-        </span>
-        {allPages.map((num) => {
-          const active = presenter.page === num;
-          return (
-            <button
-              key={num}
-              type="button"
-              onClick={() => presenter.setPage(num)}
-              className={`shrink-0 rounded-md border px-2 py-1 font-mono-num text-[10px] font-bold transition ${
-                active
-                  ? 'border-[#F3CF68] bg-[#F3CF68]/22 text-[#F3CF68]'
-                  : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45'
-              }`}
-            >
-              {num}
-            </button>
-          );
-        })}
+        </button>
+        {!collapsed ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            {allPages.map((num) => {
+              const active = presenter.page === num;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => presenter.setPage(num)}
+                  className={`shrink-0 rounded-md border px-2 py-1 font-mono-num text-[10px] font-bold transition ${
+                    active
+                      ? 'border-[#F3CF68] bg-[#F3CF68]/22 text-[#F3CF68]'
+                      : 'border-white/10 bg-white/5 text-white/80 hover:border-[#3EF2DF]/45'
+                  }`}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
-      {/* Desktop Collapsible Präsentation Rail (lg+) */}
+      {/* Tablet & Desktop Collapsible Präsentation Rail (md+ >= 768px) */}
       {collapsed ? (
-        <div className="hidden lg:flex flex-col items-center justify-start">
+        <div className="hidden md:flex flex-col items-center justify-start">
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -526,7 +535,7 @@ export const AuditoriumRightRail: React.FC<{
       ) : (
         <aside
           aria-label={t.presentation}
-          className="hidden lg:flex lg:w-[156px] xl:w-[172px] lg:flex-col rounded-xl border border-[#3EF2DF]/24 bg-[#041B20]/92 p-2 shadow-inner"
+          className="hidden md:flex md:w-[136px] lg:w-[160px] xl:w-[176px] md:flex-col rounded-xl border border-[#3EF2DF]/24 bg-[#041B20]/92 p-2 shadow-inner"
         >
           {/* Header with accurate LTR count badge and explicit collapse button */}
           <div className="mb-2 flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
