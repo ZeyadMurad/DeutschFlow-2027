@@ -26,13 +26,13 @@ const PERSON_FALLBACK = 'ahmed';
 
 /** Native pixel size of every extracted persona sprite (from Reference A). */
 const ASSET_PX: Record<string, { w: number; h: number }> = {
-  ahmed: { w: 158, h: 137 },
-  aisha: { w: 170, h: 129 },
-  ali: { w: 158, h: 135 },
-  david: { w: 158, h: 137 },
-  maria: { w: 158, h: 143 },
-  sara: { w: 154, h: 137 },
-  yusuf: { w: 151, h: 132 },
+  ahmed: { w: 158, h: 74 },
+  aisha: { w: 170, h: 66 },
+  ali: { w: 158, h: 72 },
+  david: { w: 158, h: 74 },
+  maria: { w: 158, h: 80 },
+  sara: { w: 154, h: 74 },
+  yusuf: { w: 151, h: 69 },
 };
 
 /** % of backdrop width per sprite pixel-width unit at row scale 1.0 (x-scale 1.513). */
@@ -128,7 +128,7 @@ const SeatUnit: React.FC<UnitProps> = ({
   // side wings around the torso — and the nameplate overlays the lower torso.
   const spriteW = asset.w * SPRITE_W_UNIT * row.scale;
   const spriteH = asset.h * SPRITE_H_UNIT * row.scale;
-  const spriteBottom = row.chairTopY + 0.577 * chairH;
+  const spriteBottom = row.chairTopY - 0.067 * row.scale; // body ends just above the reference pill line
   const showPerson = Boolean(occ) || isPicker;
   const personTop = spriteBottom - spriteH;
   const unitH = Math.max(chairH, spriteH + 0.3);
@@ -227,7 +227,7 @@ const SeatUnit: React.FC<UnitProps> = ({
                 : 'border-[#3EF2DF]/35 bg-[#021417]/88 text-white'
             }`}
             style={{
-              top: `${((row.chairTopY + 0.24 * chairH - unitTop) / unitH) * 100}%`,
+              top: `${((row.chairTopY + 0.14 * chairH - unitTop) / unitH) * 100}%`,
               fontSize: `clamp(7px, ${0.62 * row.scale}vw, ${13 * Math.max(0.55, row.scale)}px)`,
               padding: '0.08em 0.45em',
               opacity: row.scale < 0.5 ? 0.85 : 1,
