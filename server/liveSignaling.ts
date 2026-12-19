@@ -39,6 +39,8 @@ interface Client {
   username: string;
   avatarV: number;
   personaId?: string;
+  /** Canonical hall seat currently held by this client (e.g. "R1S3"), if any. */
+  seatId?: string;
   lastSeen: number;
   chatTimes: number[];
 }
@@ -94,6 +96,110 @@ const roomScreenLocked = new Map<string, boolean>();
 const roomCameraAllLocked = new Map<string, boolean>();
 const roomCameraUserLocks = new Map<string, Set<string>>();
 const roomRecordings = new Map<string, RoomRecordingState>();
+// ---------------------------------------------------------------------------
+// Canonical hall seat registry (58 seats, deterministic IDs from the audience
+// reference). In-memory authority for the live room, exactly like presence.
+//   roomSeats        roomId -> seatId -> occupant userId (one user per seat,
+//                    one seat per user — enforced atomically here)
+//   roomSeatHistory  roomId -> userId -> last held seatId (reconnect restore)
+// ---------------------------------------------------------------------------
+const roomSeats = new Map<string, Map<string, string>>();
+const roomSeatHistory = new Map<string, Map<string, string>>();
+
+function seatMap(roomId: string): Map<string, string> {
+  let m = roomSeats.get(roomId);
+  if (!m) {
+    m = new Map();
+    roomSeats.set(roomId, m);
+  }
+  return m;
+}
+
+function isValidSeatId(seatId: string): boolean {
+  const m = /^R([1-4])S(\d{1,2})$/.exec(seatId);
+  if (!m) return false;
+  const seatNo = Number(m[2]);
+  const row = Number(m[1]);
+  return seatNo >= 1 && seatNo <= (row === 1 ? 7 : row === 2 ? 10 : row === 3 ? 15 : 26);
+}
+
+function seatsPayload(roomId: string): Array<{ seatId: string; userId: string; name: string; personaId?: string }> {
+  const bucket = rooms.get(roomId);
+  const seats = roomSeats.get(roomId);
+  if (!bucket || !seats) return [];
+  const out: Array<{ seatId: string; userId: string; name: string; personaId?: string }> = [];
+  for (const [seatId, userId] of seats) {
+    const c = bucket.get(userId);
+    if (c) {
+      out.push({ seatId, userId, name: c.displayName, ...(c.personaId ? { personaId: c.personaId } : {}) });
+    } else {
+      out.push({ seatId, userId, name: '' });
+    }
+  }
+  return out;
+}
+
+function broadcastSeatState(roomId: string): void {
+  broadcastRoom(roomId, { type: 'seat_state', seats: seatsPayload(roomId) });
+}
+
+/** Force-release every seat held by a user (leave, kick, replace, role change). */
+function releaseUserSeatInternal(roomId: string, userId: string): boolean {
+  const seats = roomSeats.get(roomId);
+  if (!seats) return false;
+  let released = false;
+  for (const [seatId, uid] of seats) {
+    if (uid === userId) {
+      seats.delete(seatId);
+      released = true;
+    }
+  }
+  if (released) broadcastSeatState(roomId);
+  return released;
+}
+
+/** Public hook for the REST layer: role changes must free the listener seat. */
+export function releaseUserSeat(roomId: string, userId: string): void {
+  releaseUserSeatInternal(roomId, userId);
+}
+
+export function clearRoomSeats(roomId: string): void {
+  roomSeats.delete(roomId);
+  roomSeatHistory.delete(roomId);
+}
+
+export function getSeatOccupancyCount(roomId: string): number {
+  return roomSeats.get(roomId)?.size ?? 0;
+}
+
+/** Atomic seat claim. Returns an error code, or null on success. */
+function claimSeat(
+  roomId: string,
+  userId: string,
+  displayName: string,
+  seatId: string
+): { ok: true } | { ok: false; code: string; message: string } {
+  if (!isValidSeatId(seatId)) {
+    return { ok: false, code: 'SEAT_INVALID', message: 'رقم المقعد غير صالح.' };
+  }
+  const seats = seatMap(roomId);
+  // one seat per participant: drop any previous holding of this user first
+  for (const [sid, uid] of seats) {
+    if (uid === userId && sid !== seatId) seats.delete(sid);
+  }
+  const current = seats.get(seatId);
+  if (current && current !== userId) {
+    return { ok: false, code: 'SEAT_TAKEN', message: 'تم حجز هذا المقعد للتو من مستمع آخر — اختر مقعداً آخر.' };
+  }
+  seats.set(seatId, userId);
+  let hist = roomSeatHistory.get(roomId);
+  if (!hist) {
+    hist = new Map();
+    roomSeatHistory.set(roomId, hist);
+  }
+  hist.set(userId, seatId);
+  return { ok: true };
+}
 const MAX_CHAT_HISTORY = 60;
 const P2P_RELAY_GRACE_MS = 2600;
 
@@ -192,13 +298,20 @@ function participantsPayload(roomId: string): Array<{
   cameraMeta: { streamId: string; trackId: string; mid?: string } | null;
   avatarV: number;
   personaId?: string;
+  seatId?: string;
   live: true;
 }> {
   const bucket = rooms.get(roomId);
   if (!bucket) return [];
+  const seats = roomSeats.get(roomId);
+  const seatOf = new Map<string, string>();
+  if (seats) {
+    for (const [seatId, uid] of seats) seatOf.set(uid, seatId);
+  }
   return [...bucket.values()].map((c) => {
     const camLocked = isUserCameraLocked(roomId, c.userId, c.role);
     c.cameraLocked = camLocked;
+    const sid = seatOf.get(c.userId);
     return {
       userId: c.userId,
       name: c.displayName,
@@ -212,6 +325,7 @@ function participantsPayload(roomId: string): Array<{
       cameraMeta: camLocked || !c.cameraEnabled ? null : c.cameraMeta,
       avatarV: c.avatarV,
       ...(c.personaId ? { personaId: c.personaId } : {}),
+      ...(sid ? { seatId: sid } : {}),
       live: true,
     };
   });
@@ -257,6 +371,8 @@ function broadcastPresence(roomId: string): void {
 }
 
 function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
+  // A leaving participant's hall seat must free up immediately (§5 seat rules).
+  releaseUserSeatInternal(client.roomId, client.userId);
   const bucket = rooms.get(client.roomId);
   const reqMap = roomScreenRequests.get(client.roomId);
   if (reqMap?.delete(client.userId)) {
@@ -282,6 +398,8 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
       roomCameraAllLocked.delete(client.roomId);
       roomCameraUserLocks.delete(client.roomId);
       roomRecordings.delete(client.roomId);
+      roomSeats.delete(client.roomId);
+      roomSeatHistory.delete(client.roomId);
     }
   }
   if (byUser.get(client.userId) === client) byUser.delete(client.userId);
@@ -356,6 +474,8 @@ async function endRoom(roomId: string, reason: string): Promise<void> {
   roomCameraAllLocked.delete(roomId);
   roomCameraUserLocks.delete(roomId);
   roomRecordings.delete(roomId);
+  roomSeats.delete(roomId);
+  roomSeatHistory.delete(roomId);
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +529,13 @@ export function updateClientRole(
     client.isModerator = isModerator;
     if (role === 'listener') {
       client.micMuted = true;
+    }
+    // Speaker promotion/demotion (§5): a promoted speaker must not appear twice —
+    // their audience seat is freed the moment they leave the listener role, and
+    // returning listeners can re-claim (restore prefers their historical seat).
+    if (role !== 'listener') {
+      releaseUserSeatInternal(roomId, userId);
+      client.seatId = undefined;
     }
     sendTo(client, { type: 'token_refresh', joinToken, role, isModerator });
     if (role === 'listener') {
@@ -804,6 +931,15 @@ export function attachLiveSignaling(server: http.Server): void {
               broadcastPresence(previous.roomId);
             }
             const initialCamLocked = isUserCameraLocked(payload.roomId, payload.userId, role);
+            // Reconnect restore: give the user back their previous seat when it
+            // is still free and they are still a listener (never for speakers).
+            let restoredSeatId: string | null = null;
+            if (role === 'listener') {
+              const prev = roomSeatHistory.get(payload.roomId)?.get(payload.userId);
+              if (prev && isValidSeatId(prev) && !roomSeats.get(payload.roomId)?.has(prev)) {
+                restoredSeatId = prev;
+              }
+            }
             client = {
               ws,
               roomId: payload.roomId,
@@ -827,12 +963,16 @@ export function attachLiveSignaling(server: http.Server): void {
               username,
               avatarV,
               ...(safeText(msg.personaId, 32) ? { personaId: safeText(msg.personaId, 32) } : {}),
+              ...(restoredSeatId ? { seatId: restoredSeatId } : {}),
               lastSeen: Date.now(),
               chatTimes: [],
             };
             if (!rooms.has(client.roomId)) rooms.set(client.roomId, new Map());
             rooms.get(client.roomId)!.set(client.userId, client);
             byUser.set(client.userId, client);
+            if (restoredSeatId) {
+              seatMap(client.roomId).set(restoredSeatId, client.userId);
+            }
             await tryQuery(
               `UPDATE live_room_participants SET last_seen_at = now(), left_at = NULL
                WHERE room_id = $1 AND user_id = $2`,
@@ -864,7 +1004,12 @@ export function attachLiveSignaling(server: http.Server): void {
               cameraAllLocked: Boolean(roomCameraAllLocked.get(client.roomId)),
               lockedCameraUserIds: [...(roomCameraUserLocks.get(client.roomId) || [])],
               recording: activeRec,
+              seats: seatsPayload(client.roomId),
+              ...(client.seatId ? { yourSeatId: client.seatId } : {}),
             });
+            if (restoredSeatId) {
+              broadcastSeatState(client.roomId);
+            }
             if (activeRec && addedConsent) {
               broadcastRoom(client.roomId, { type: 'recording_state', recording: activeRec }, client.userId);
             }
@@ -1444,7 +1589,31 @@ export function attachLiveSignaling(server: http.Server): void {
           if (pid && client.personaId !== pid) {
             client.personaId = pid;
             broadcastPresence(client.roomId);
+            broadcastSeatState(client.roomId);
           }
+          break;
+        }
+        case 'seat_claim': {
+          // Listeners sit; speakers/host stand on the stage. Claims are atomic:
+          // the first message for a free seat wins, everyone else is told.
+          if (client.role !== 'listener') {
+            sendTo(client, { type: 'seat_claim_result', ok: false, code: 'SEAT_ROLE', message: 'المتحدثون والمضيفون على المسرح ولا يحتاجون مقعداً في الجمهور.' });
+            break;
+          }
+          const seatId = safeText(msg.seatId, 12);
+          const result = claimSeat(client.roomId, client.userId, client.displayName, seatId);
+          if (result.ok) {
+            client.seatId = seatId;
+            sendTo(client, { type: 'seat_claim_result', ok: true, seatId });
+            broadcastSeatState(client.roomId);
+          } else {
+            sendTo(client, { type: 'seat_claim_result', ok: false, code: result.code, message: result.message, seats: seatsPayload(client.roomId) });
+          }
+          break;
+        }
+        case 'seat_release': {
+          const had = releaseUserSeatInternal(client.roomId, client.userId);
+          if (had) client.seatId = undefined;
           break;
         }
         default:

@@ -32,7 +32,14 @@ import {
 import { extractInviteTokenFromLocation, isValidInviteToken } from '../src/services/roomInviteHelper.js';
 import { tuneOpusSdp, type LivePeerInfo } from '../src/services/liveAudioClient.js';
 import { sortSpeakersWithPriority } from '../src/components/community/AuditoriumStageRails.js';
-import { assignAuditoriumSeats } from '../src/components/community/AuditoriumSeatingArena.js';
+import {
+  ALL_SEATS,
+  SEAT_ROWS,
+  SUGGESTED_CLAIM_ORDER,
+  TOTAL_SEATS,
+  firstFreeSeat,
+  seatById,
+} from '../src/components/community/auditoriumSeatMap.js';
 import { collectOrderedSlidePaths } from '../src/components/community/pptxParser.js';
 
 let passed = 0;
@@ -362,26 +369,25 @@ async function run(): Promise<void> {
     );
   });
 
-  await test('Auditorium seating derives capacity and preserves seat across listener <-> speaker transitions', () => {
-    const seatMap = new Map<string, number>();
-    const l1: LivePeerInfo = { userId: 'l1', name: 'Ahmed', role: 'listener', personaId: 'ahmed', live: true };
-    const l2: LivePeerInfo = { userId: 'l2', name: 'Aisha', role: 'listener', personaId: 'aisha', live: true };
-    const l3: LivePeerInfo = { userId: 'l3', name: 'David', role: 'listener', personaId: 'david', live: true };
-
-    const initialSlots = assignAuditoriumSeats([l1, l2, l3], 14, seatMap);
-    assert.strictEqual(initialSlots.length, 14);
-    const l2SeatInitial = initialSlots.findIndex((p) => p?.userId === 'l2');
-    assert.ok(l2SeatInitial >= 0);
-
-    // Promote l2 to speaker (removed from listeners list) and seat a new listener l4
-    const l4: LivePeerInfo = { userId: 'l4', name: 'Sara', role: 'listener', personaId: 'sara', live: true };
-    const whileSpeaking = assignAuditoriumSeats([l1, l3, l4], 14, seatMap);
-    assert.strictEqual(whileSpeaking[l2SeatInitial], null, 'Promoted speaker seat stays reserved');
-
-    // Demote l2 back to listener -> must return to exact original seat with persona preserved
-    const afterDemote = assignAuditoriumSeats([l1, l3, l4, l2], 14, seatMap);
-    assert.strictEqual(afterDemote[l2SeatInitial]?.userId, 'l2');
-    assert.strictEqual(afterDemote[l2SeatInitial]?.personaId, 'aisha');
+  await test('Canonical hall seat map: 58 seats, 7/10/15/26 rows, stable deterministic IDs (§2)', () => {
+    assert.strictEqual(TOTAL_SEATS, 58);
+    assert.deepStrictEqual(
+      SEAT_ROWS.map((r) => r.count),
+      [7, 10, 15, 26]
+    );
+    assert.strictEqual(ALL_SEATS.length, 58);
+    // Deterministic IDs + coordinates: R1S1 exists, front row spans edge-to-edge, scales shrink toward the stage
+    const r1s1 = seatById('R1S1');
+    assert.ok(r1s1, 'R1S1 exists');
+    assert.strictEqual(r1s1!.x, 8);
+    assert.strictEqual(seatById('R4S26')!.row.scale < seatById('R1S1')!.row.scale, true);
+    // Claim order covers every seat exactly once
+    assert.strictEqual(new Set(SUGGESTED_CLAIM_ORDER).size, 58);
+    assert.strictEqual(SUGGESTED_CLAIM_ORDER.length, 58);
+    // firstFreeSeat skips occupied seats deterministically
+    const occ = new Set([SUGGESTED_CLAIM_ORDER[0], SUGGESTED_CLAIM_ORDER[1]]);
+    assert.strictEqual(firstFreeSeat(occ), SUGGESTED_CLAIM_ORDER[2]);
+    assert.strictEqual(firstFreeSeat(new Set(SUGGESTED_CLAIM_ORDER)), null);
   });
 
   await test('Recording access RBAC permits only Host, Room Owner, or Moderator (§09)', () => {

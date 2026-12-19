@@ -58,6 +58,8 @@ export interface LivePeerInfo {
   cameraEnabled?: boolean;
   cameraLocked?: boolean;
   cameraFacing?: 'user' | 'environment' | 'unknown';
+  /** Canonical hall seat held by this participant (e.g. "R1S3"), if any. */
+  seatId?: string;
   cameraMeta?: { streamId: string; trackId: string; mid?: string } | null;
   avatarV?: number;
   personaId?: string;
@@ -121,6 +123,22 @@ export interface ScreenShareRequest {
   requestedAt: number;
 }
 
+/** One occupied hall seat in the authoritative registry snapshot. */
+export interface SeatOccupantInfo {
+  seatId: string;
+  userId: string;
+  name: string;
+  personaId?: string;
+}
+
+export interface SeatClaimResult {
+  ok: boolean;
+  seatId?: string;
+  code?: string;
+  message?: string;
+  seats?: SeatOccupantInfo[];
+}
+
 export interface LiveAudioHandlers {
   onJoined?: (state: {
     you: {
@@ -138,8 +156,14 @@ export interface LiveAudioHandlers {
     cameraAllLocked?: boolean;
     lockedCameraUserIds?: string[];
     recording?: RoomRecordingState | null;
+    seats?: SeatOccupantInfo[];
+    yourSeatId?: string;
   }) => void;
   onPresence?: (participants: LivePeerInfo[]) => void;
+  /** Authoritative hall-seat occupancy snapshot (§5 seat registry). */
+  onSeatState?: (seats: SeatOccupantInfo[]) => void;
+  /** Result of an atomic seat claim (conflicts arrive here with a fresh snapshot). */
+  onSeatClaimResult?: (info: SeatClaimResult) => void;
   onChat?: (msg: RoomChatPayload) => void;
   onQueue?: (items: SpeakingQueueItem[]) => void;
   onQueueUpdate?: (info: { by: string; name: string }) => void;
@@ -633,6 +657,25 @@ export class LiveAudioSession {
     this.localPersonaId = pid;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.wsSend({ type: 'set_persona', personaId: pid });
+    }
+  }
+
+  /** Atomically claim a canonical hall seat (§5). Server is the sole authority. */
+  claimSeat(seatId: string): void {
+    const sid = String(seatId || '').trim().slice(0, 12);
+    if (!sid) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.wsSend({ type: 'seat_claim', seatId: sid });
+      if (this.localPersonaId) {
+        this.wsSend({ type: 'set_persona', personaId: this.localPersonaId });
+      }
+    }
+  }
+
+  /** Release the currently held hall seat (picker cancel, explicit unseat). */
+  releaseSeat(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.wsSend({ type: 'seat_release' });
     }
   }
 
@@ -2813,6 +2856,8 @@ export class LiveAudioSession {
           cameraAllLocked,
           lockedCameraUserIds,
           recording,
+          seats: (msg.seats || []) as SeatOccupantInfo[],
+          yourSeatId: msg.yourSeatId ? String(msg.yourSeatId) : undefined,
         });
         this.activeSharerUserId = screenShare?.sharerUserId || '';
         if (screenShare?.sharerUserId && screenShare.mediaMeta) {
@@ -3048,6 +3093,21 @@ export class LiveAudioSession {
         this.handlers.onPresence?.(participants);
         void this.syncPeers(participants);
         this.recomputeLocalRelayFlag();
+        break;
+      }
+      case 'seat_state': {
+        const seats = (msg.seats || []) as SeatOccupantInfo[];
+        this.handlers.onSeatState?.(seats);
+        break;
+      }
+      case 'seat_claim_result': {
+        this.handlers.onSeatClaimResult?.({
+          ok: msg.ok === true,
+          seatId: msg.seatId ? String(msg.seatId) : undefined,
+          code: msg.code ? String(msg.code) : undefined,
+          message: msg.message ? String(msg.message) : undefined,
+          seats: (msg.seats || []) as SeatOccupantInfo[],
+        });
         break;
       }
       case 'signal': {

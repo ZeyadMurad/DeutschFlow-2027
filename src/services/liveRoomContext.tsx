@@ -22,6 +22,7 @@ import {
   type LivePeerInfo,
   type RoomRecordingState,
   type ScreenShareRequest,
+  type SeatOccupantInfo,
   type SpeakingQueueItem,
 } from './liveAudioClient';
 import {
@@ -250,6 +251,14 @@ interface LiveRoomContextValue {
     detail: string
   ) => void;
   setAudiencePersona: (personaId: string) => void;
+  /** Authoritative hall-seat occupancy (§5 canonical 58-seat registry). */
+  seatOccupancy: SeatOccupantInfo[];
+  /** The seat currently held by me ("" when none). */
+  mySeatId: string;
+  /** Atomically claim a seat; resolves the server's conflict/error verdict. */
+  claimSeat: (seatId: string) => Promise<{ ok: boolean; code?: string; message?: string }>;
+  /** Release my seat (picker cancel / explicit unseat). */
+  releaseSeat: () => void;
 }
 
 const Ctx = createContext<LiveRoomContextValue | null>(null);
@@ -460,6 +469,10 @@ export const LiveRoomProvider: React.FC<{
   const [myIsModerator, setMyIsModerator] = useState(false);
   const [participants, setParticipants] = useState<LivePeerInfo[]>([]);
   const [queue, setQueue] = useState<SpeakingQueueItem[]>([]);
+  // Canonical hall-seat registry mirror (§5): occupancy snapshot + my seat.
+  const [seatOccupancy, setSeatOccupancy] = useState<SeatOccupantInfo[]>([]);
+  const [mySeatId, setMySeatId] = useState('');
+  const seatClaimResolverRef = useRef<((r: { ok: boolean; code?: string; message?: string }) => void) | null>(null);
   const [chat, setChat] = useState<RoomChatMsg[]>([]);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [micState, setMicState] = useState<'off' | 'on' | 'requesting' | 'error'>('off');
@@ -728,6 +741,8 @@ export const LiveRoomProvider: React.FC<{
         cameraAllLocked: camAllLocked,
         lockedCameraUserIds: camLockedIds,
         recording,
+        seats: seatSnapshot,
+        yourSeatId,
       }) => {
         setMyUserId(you.userId);
         setMyRole(you.role);
@@ -758,6 +773,8 @@ export const LiveRoomProvider: React.FC<{
         );
         participantsRef.current = ps;
         setParticipants(ps);
+        setSeatOccupancy(Array.isArray(seatSnapshot) ? seatSnapshot : []);
+        setMySeatId(yourSeatId || '');
         setMicMutedPeers((prev) => {
           const next = { ...prev };
           for (const p of ps) {
@@ -824,6 +841,20 @@ export const LiveRoomProvider: React.FC<{
           return next;
         });
       },
+      onSeatState: (seats) => {
+        setSeatOccupancy(Array.isArray(seats) ? seats : []);
+      },
+      onSeatClaimResult: (info) => {
+        if (Array.isArray(info.seats) && info.seats.length > 0) {
+          setSeatOccupancy(info.seats);
+        }
+        if (info.ok && info.seatId) {
+          setMySeatId(info.seatId);
+        }
+        const resolver = seatClaimResolverRef.current;
+        seatClaimResolverRef.current = null;
+        resolver?.({ ok: info.ok, code: info.code, message: info.message });
+      },
       onChat: (m) => {
         setChat((prev) => [...prev.slice(-199), m]);
         if (m.from !== myUserIdOf()) {
@@ -843,6 +874,10 @@ export const LiveRoomProvider: React.FC<{
         }
       },
       onRoleChange: (userId, role, isMod) => {
+        if (userId === myUserIdOf() && role !== 'listener') {
+          // Promoted to the stage: my audience seat is freed by the server; mirror it.
+          setMySeatId('');
+        }
         if (userId === myUserIdOf() && role !== 'listener' && myRoleRef.current === 'listener') {
           setStageWelcome(true);
           setDeclineToast(false);
@@ -1769,6 +1804,30 @@ export const LiveRoomProvider: React.FC<{
     sessionRef.current?.setAudiencePersona(personaId);
   }, []);
 
+  /** Atomic seat claim; the server verdict arrives via onSeatClaimResult. */
+  const claimSeat = useCallback((seatId: string) => {
+    return new Promise<{ ok: boolean; code?: string; message?: string }>((resolve) => {
+      const session = sessionRef.current;
+      if (!session) {
+        resolve({ ok: false, code: 'NO_SESSION', message: 'غير متصل بغرفة حالياً.' });
+        return;
+      }
+      seatClaimResolverRef.current = resolve;
+      window.setTimeout(() => {
+        if (seatClaimResolverRef.current === resolve) {
+          seatClaimResolverRef.current = null;
+          resolve({ ok: false, code: 'SEAT_TIMEOUT', message: 'تعذر حجز المقعد — حاول مرة أخرى.' });
+        }
+      }, 6000);
+      session.claimSeat(seatId);
+    });
+  }, []);
+
+  const releaseSeat = useCallback(() => {
+    setMySeatId('');
+    sessionRef.current?.releaseSeat();
+  }, []);
+
   const toggleMic = useCallback(async () => {
     const s = sessionRef.current;
     if (!s || myRoleRef.current === 'listener') return;
@@ -2249,6 +2308,10 @@ export const LiveRoomProvider: React.FC<{
       stageInviteResultToast,
       roomViewOpen,
       setAudiencePersona,
+      seatOccupancy,
+      mySeatId,
+      claimSeat,
+      releaseSeat,
       joinRoom,
       setRoomViewOpen,
       leaveRoom,
@@ -2405,6 +2468,10 @@ export const LiveRoomProvider: React.FC<{
       getDiagnosticReport,
       recordDiagnostic,
       setAudiencePersona,
+      seatOccupancy,
+      mySeatId,
+      claimSeat,
+      releaseSeat,
     ]
   );
 

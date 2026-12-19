@@ -68,7 +68,6 @@ import {
   RecordingsLibraryModal,
 } from './RecordingControlsAndModal';
 import {
-  AuditoriumPersonaPickerModal,
   getDefaultPersonaForUser,
   loadSavedPersona,
   savePersona,
@@ -77,6 +76,8 @@ import { AuditoriumSeatingArena } from './AuditoriumSeatingArena';
 import { AuditoriumRightRail, sortSpeakersWithPriority } from './AuditoriumStageRails';
 // Reference image room scene (photorealistic auditorium backdrop + live anchors)
 import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
+// §5b canonical seat + persona picker (58-seat hall availability)
+import { SeatPersonaPickerModal } from './SeatPersonaPickerModal';
 import './auditorium-3d.css';
 import type { UILanguage } from '../../types/media';
 
@@ -630,6 +631,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [recordingsLibOpen, setRecordingsLibOpen] = useState(false);
   const [camInviteBusy, setCamInviteBusy] = useState(false);
   const [personaPickerOpen, setPersonaPickerOpen] = useState(false);
+  // §5b seat+persona picker state: preselected seat (from an empty-chair click),
+  // claim busy flag and the last conflict/error message surfaced to the user.
+  const [pendingSeatId, setPendingSeatId] = useState<string | null>(null);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [myPersonaId, setMyPersonaId] = useState<string>(() => getDefaultPersonaForUser(ctx.myUserId));
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [rightRailCollapsed, setRightRailCollapsed] = useState(false);
@@ -638,16 +644,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const [audScreenRect, setAudScreenRect] = useState<{
     left: number; top: number; width: number; height: number;
   } | null>(null);
-  // Unified full-scene 3D auditorium: current page of seated audience slots rendered inside the ONE room canvas
-  const [unified3DSeats, setUnified3DSeats] = useState<
-    Array<{ seatNumber: number; peer: LivePeerInfo | null; waitingSpeak: boolean }>
-  >([]);
-  const handleVisible3DSeats = useCallback(
-    (slots: Array<{ seatNumber: number; peer: LivePeerInfo | null; waitingSpeak: boolean }>) => {
-      setUnified3DSeats(slots);
-    },
-    []
-  );
   // ONE unified full-scene auditorium composition on EVERY viewport size — desktop,
   // tablet (portrait & landscape) and phones — so the room always looks identical to
   // the reference hall: backdrop, stage screen, seated audience. The scene re-fits
@@ -700,9 +696,15 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     setMyPersonaId(resolved);
     ctx.setAudiencePersona(resolved);
 
+    // Listeners get the seat+persona picker once per room (§5b). Listeners who
+    // already restored their seat from a reconnect see it preselected to them.
     if (ctx.myRole === 'listener' && !saved && room?.id && personaPromptedRef.current !== room.id) {
       personaPromptedRef.current = room.id;
-      const timer = window.setTimeout(() => setPersonaPickerOpen(true), 450);
+      const timer = window.setTimeout(() => {
+        setPendingSeatId(null);
+        setPickerError(null);
+        setPersonaPickerOpen(true);
+      }, 450);
       return () => window.clearTimeout(timer);
     }
   }, [ctx.myUserId, ctx.myRole, room?.id, ctx.setAudiencePersona]);
@@ -799,6 +801,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   }, [speakers]);
   const extraStageSpeakers = useMemo(() => speakers.slice(3, 6), [speakers]);
   const listeners = useMemo(() => ctx.participants.filter((p) => p.role === 'listener'), [ctx.participants]);
+  // Users currently waiting in the speaking queue (nameplate hand indicator, §4).
+  const waitingSpeakIds = useMemo(() => new Set(ctx.queue.map((q) => q.userId)), [ctx.queue]);
   const isHost = ctx.myRole === 'host';
   const canMod = ctx.canModerate;
   const isStage = ctx.myRole !== 'listener';
@@ -826,6 +830,48 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     setMyPersonaId(personaId);
     if (ctx.myUserId) savePersona(ctx.myUserId, personaId);
     ctx.setAudiencePersona(personaId);
+  };
+
+  // §5b: open the picker from an empty-chair click in the hall (seat preselected).
+  const handleEmptySeatClick = (seatId: string) => {
+    if (ctx.myRole !== 'listener') return;
+    setPendingSeatId(seatId);
+    setPickerError(null);
+    setPersonaPickerOpen(true);
+  };
+
+  // §5b: confirm — atomically claim the picked seat (server authority). On a lost
+  // race the message from the server is surfaced with refreshed availability.
+  const handleConfirmSeat = async (seatId: string) => {
+    if (!seatId) return;
+    setPickerBusy(true);
+    setPickerError(null);
+    const res = await ctx.claimSeat(seatId);
+    setPickerBusy(false);
+    if (res.ok) {
+      setPersonaPickerOpen(false);
+      setPendingSeatId(null);
+    } else {
+      const code = res.code || '';
+      const ar = lang === 'ar';
+      let msg: string;
+      if (code === 'SEAT_TAKEN') {
+        msg = ar ? 'تم حجز هذا المقعد للتو من مستمع آخر. اختر مقعداً آخر من المتاح.' : 'That seat was just claimed by another listener. Please pick another available seat.';
+      } else if (code === 'SEAT_ROLE') {
+        msg = ar ? 'المتحدثون على المسرح ولا يجلسون في الجمهور.' : 'Speakers are on stage and do not sit in the audience.';
+      } else {
+        msg = res.message || (ar ? 'تعذر حجز المقعد الآن — حاول مرة أخرى.' : 'Could not claim the seat right now — please try again.');
+      }
+      setPickerError(msg);
+    }
+  };
+
+  const closeSeatPicker = () => {
+    // Cancel never leaks a hold: claims happen only on confirm, and leaving the
+    // picker without confirming simply keeps any previous state untouched.
+    setPersonaPickerOpen(false);
+    setPendingSeatId(null);
+    setPickerError(null);
   };
 
   const submitVocab = async () => {
@@ -1572,14 +1618,27 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                 Live stage display + seated personas are anchored onto its measured surfaces. */}
             <div className="absolute inset-0">
               <ReferenceAuditoriumScene
-                seats={unified3DSeats}
+                occupancy={ctx.seatOccupancy}
+                participants={ctx.participants}
                 myUserId={ctx.myUserId}
                 myPersonaId={myPersonaId}
                 micMutedPeers={ctx.micMutedPeers}
+                waitingSpeakUserIds={waitingSpeakIds}
+                hallLabels={{
+                  emptySeat: (n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`),
+                  you: lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you',
+                  waitingSpeak: lang === 'ar' ? 'يطلب التحدث' : lang === 'de' ? 'Sprachwunsch' : 'Requesting to speak',
+                  claimHint: lang === 'ar' ? 'احجز هذا المقعد' : lang === 'de' ? 'Diesen Platz nehmen' : 'Claim this seat',
+                }}
                 onSelectParticipant={(p) => setSelectedPeer(p)}
-                onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-                youLabel={lang === 'ar' ? 'أنت' : lang === 'de' ? 'du' : 'you'}
-                emptySeatLabel={(n: number) => (lang === 'ar' ? `مقعد ${n}` : lang === 'de' ? `Platz ${n}` : `Seat ${n}`)}
+                onOpenPersonaPicker={() => {
+                  setPendingSeatId(null);
+                  setPickerError(null);
+                  setPersonaPickerOpen(true);
+                }}
+                onEmptySeatClick={handleEmptySeatClick}
+                canClaimSeats={ctx.myRole === 'listener'}
+                mySeatId={ctx.mySeatId}
                 onScreenRect={setAudScreenRect}
               />
             </div>
@@ -1810,7 +1869,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               </div>
             </div>
 
-            {/* ======== FOREGROUND AUDIENCE SEATING — seated people in the SAME unified room (never a second page) ======== */}
+            {/* ======== FOREGROUND AUDIENCE SEATING — floating slim chips over the unified room ======== */}
             <AuditoriumSeatingArena
               layout="unified"
               lang={lang}
@@ -1823,9 +1882,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               myRole={ctx.myRole}
               myPersonaId={myPersonaId}
               micMutedPeers={ctx.micMutedPeers}
+              seatOccupancy={ctx.seatOccupancy}
               onSelectParticipant={(p) => setSelectedPeer(p)}
-              onOpenPersonaPicker={() => setPersonaPickerOpen(true)}
-              onVisible3DSeats={handleVisible3DSeats}
+              onOpenPersonaPicker={() => {
+                setPendingSeatId(null);
+                setPickerError(null);
+                setPersonaPickerOpen(true);
+              }}
             />
           </div>
 
@@ -2851,14 +2914,24 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         initialTab={inviteTab}
       />
 
-      {/* ======== AUDIENCE PERSONA SELECTION MODAL ======== */}
-      <AuditoriumPersonaPickerModal
+      {/* ======== SEAT + PERSONA SELECTION MODAL (§5b canonical hall picker) ======== */}
+      <SeatPersonaPickerModal
         open={personaPickerOpen}
         lang={lang}
-        userName={ctx.participants.find((p) => p.userId === ctx.myUserId)?.name || 'Gast'}
-        selectedPersonaId={myPersonaId}
-        onSelect={handleSelectPersona}
-        onClose={() => setPersonaPickerOpen(false)}
+        occupancy={ctx.seatOccupancy}
+        myUserId={ctx.myUserId}
+        mySeatId={ctx.mySeatId}
+        myPersonaId={myPersonaId}
+        preselectedSeatId={pendingSeatId}
+        busy={pickerBusy}
+        errorText={pickerError}
+        onPickSeat={(seatId) => {
+          setPendingSeatId(seatId);
+          setPickerError(null);
+        }}
+        onPickPersona={handleSelectPersona}
+        onConfirm={handleConfirmSeat}
+        onClose={closeSeatPicker}
       />
 
       {/* ======== REQUEST TO SPEAK INTRO SHEET ======== */}
