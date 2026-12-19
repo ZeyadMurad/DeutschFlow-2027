@@ -1,149 +1,88 @@
-// DeutschFlow Virtual Auditorium — Seat + Persona picker (§5b).
+// DeutschFlow Virtual Auditorium — Seat picker (§4/§5 of the exact-reference
+// repair prompt).
 //
-// When a listener joins (or taps an empty chair / "my persona"), this picker shows
-// the canonical hall's REAL availability: a miniature of the four reference rows
-// where every seat is a live preview of the actual seated person + chair at its
-// relative perspective size, orientation and row position. Selecting a preview
-// maps to one exact seatId; confirming claims it atomically on the server and
-// places that persona into that exact seat slot in the live room — no visual
-// jump, no re-cropping. Occupied seats are visibly taken and disabled; a lost
-// race (someone claimed first) surfaces a clear message with refreshed options;
-// a full hall shows a clear full-room state. Cancel never leaks a hold: claims
-// happen only on confirm, and switching seats atomically frees the previous one.
+// The picker's preview area IS the complete auditorium: every row and every
+// chair of the canonical 58-seat hall, rendered by the same SeatMapLayer as the
+// live room (same layout data, assets, anchors, scale and orientation). Every
+// available seat shows its bound complete seated person integrated with its
+// chair — a miniature of the populated reference — and each chair/person unit
+// is individually selectable. Selecting a unit places that exact persona into
+// that exact seat (deterministic seat->persona binding). Occupied/reserved
+// seats are visibly taken and disabled; a lost race surfaces a clear message
+// with refreshed availability; a full hall shows a clear full-room state.
+// Fit-to-map by default with zoom & pan (wheel / pinch / drag) — no row is ever
+// cropped or omitted.
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Armchair, Check, CircleAlert, Sparkles, Users, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Armchair, Check, CircleAlert, Maximize2, Sparkles, Users, X } from 'lucide-react';
 import type { UILanguage } from '../../types/media';
-import { AUDITORIUM_PERSONAS } from './AuditoriumPersonas';
 import {
-  ALL_SEATS,
-  SEAT_ROWS,
   TOTAL_SEATS,
-  type SeatDef,
+  personaForSeat,
 } from './auditoriumSeatMap';
+import { SeatMapLayer } from './SeatMapLayer';
 import type { SeatOccupantInfo } from '../../services/liveAudioClient';
-
-const CHAIR_IMG = '/assets/illustrations/hall/chair.webp';
-const PERSON_BASE = '/assets/illustrations/personas/hall-';
-const KNOWN_PERSONAS = ['ahmed', 'aisha', 'david', 'maria', 'ali', 'sara', 'yusuf'];
 
 const T = {
   ar: {
-    title: 'اختر مقعدك وشخصيتك',
-    subtitle: 'حدد مقعداً فارغاً من قاعة الجمهور ثم شخصيتك الجالسة — ستجلس في نفس المكان تماماً.',
-    rows: ['الصف الأول (الأمامي)', 'الصف الثاني', 'الصف الثالث', 'الصف الرابع (للمسرح)'],
+    title: 'اختر مقعدك في القاعة',
+    subtitle: 'خريطة القاعة الكاملة — كل مقعد يعرض شخصيته الجالسة على كرسيه. اختر مقعداً وستجلس فيه تماماً بهذه الشخصية.',
+    stage: 'المسرح والشاشة العملاقة',
+    zoomIn: 'تكبير',
+    zoomOut: 'تصغير',
+    fit: 'ملاءمة كاملة',
+    hintZoom: 'قم بالتقريب بإصبعين أو بعجلة الفأرة للنقر على المقاعد الصغيرة بدقة',
     taken: 'محجوز',
     yours: 'مقعدك الحالي',
-    seatN: (n: number) => `مقعد ${n}`,
-    personaTitle: 'الشخصية',
     confirm: 'اجلس هنا',
-    confirmPersonaOnly: 'تحديث الشخصية',
     cancel: 'إلغاء',
     full: 'القاعة ممتلئة — كل المقاعد الـ58 محجوزة حالياً.',
-    conflict: 'تم حجز هذا المقعد للتو من مستمع آخر. اختر مقعداً آخر من المتاح.',
-    roleError: 'المتحدثون على المسرح ولا يجلسون في الجمهور.',
-    genericError: 'تعذر حجز المقعد الآن — حاول مرة أخرى.',
-    availability: (free: number) => `${free} مقعد متاح من ${TOTAL_SEATS}`,
-    keepSeatHint: 'أنت جالس في هذا المقعد — يمكنك تحديث شخصيتك فقط.',
+    keepSeatHint: 'أنت جالس في هذا المقعد — اختر مقعداً آخر للتغيير.',
+    rowsLabel: (n: number) => `${n} صفوف`,
+    seatN: (n: number) => `مقعد ${n}`,
   },
   en: {
-    title: 'Pick your seat & persona',
-    subtitle: 'Choose a free seat in the audience hall, then your seated persona — you will sit exactly there.',
-    rows: ['Row 1 (front)', 'Row 2', 'Row 3', 'Row 4 (stage side)'],
+    title: 'Pick your seat in the hall',
+    subtitle: 'The complete auditorium map — every seat shows its bound seated persona on its chair. Pick one and you will sit exactly there as that persona.',
+    stage: 'Stage & giant screen',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
+    fit: 'Fit map',
+    hintZoom: 'Pinch or scroll to zoom and tap the smaller seats precisely',
     taken: 'taken',
     yours: 'your seat',
-    seatN: (n: number) => `Seat ${n}`,
-    personaTitle: 'Persona',
     confirm: 'Sit here',
-    confirmPersonaOnly: 'Update persona',
     cancel: 'Cancel',
     full: 'The hall is full — all 58 seats are currently taken.',
-    conflict: 'That seat was just claimed by another listener. Please pick another available seat.',
-    roleError: 'Speakers are on stage and do not sit in the audience.',
-    genericError: 'Could not claim the seat right now — please try again.',
-    availability: (free: number) => `${free} of ${TOTAL_SEATS} seats available`,
-    keepSeatHint: 'You are seated here — you can update just your persona.',
+    keepSeatHint: 'You are seated here — pick another seat to change.',
+    rowsLabel: (n: number) => `${n} rows`,
+    seatN: (n: number) => `Seat ${n}`,
   },
   de: {
-    title: 'Platz & Persona wählen',
-    subtitle: 'Wähle einen freien Platz im Publikumsbereich und deine sitzende Persona — du sitzt genau dort.',
-    rows: ['Reihe 1 (vorne)', 'Reihe 2', 'Reihe 3', 'Reihe 4 (Bühnenseite)'],
+    title: 'Wähle deinen Platz im Saal',
+    subtitle: 'Die komplette Saalkarte — jeder Platz zeigt seine zugeordnete sitzende Persona auf ihrem Stuhl. Wähle einen Platz und du sitzt genau dort als diese Persona.',
+    stage: 'Bühne & Großbildschirm',
+    zoomIn: 'Vergrößern',
+    zoomOut: 'Verkleinern',
+    fit: 'Einpassen',
+    hintZoom: 'Zum Zoomen zwei Finger verwenden oder scrollen, um kleine Plätze präzise zu tippen',
     taken: 'belegt',
     yours: 'dein Platz',
-    seatN: (n: number) => `Platz ${n}`,
-    personaTitle: 'Persona',
     confirm: 'Hier sitzen',
-    confirmPersonaOnly: 'Persona aktualisieren',
     cancel: 'Abbrechen',
     full: 'Der Saal ist voll — alle 58 Plätze sind derzeit belegt.',
-    conflict: 'Dieser Platz wurde gerade von jemand anderem belegt. Bitte wähle einen anderen.',
-    roleError: 'Sprecher stehen auf der Bühne und sitzen nicht im Publikum.',
-    genericError: 'Platz konnte nicht reserviert werden — bitte erneut versuchen.',
-    availability: (free: number) => `${free} von ${TOTAL_SEATS} Plätzen frei`,
-    keepSeatHint: 'Du sitzt hier — du kannst nur die Persona ändern.',
+    keepSeatHint: 'Du sitzt hier — wähle einen anderen Platz zum Wechseln.',
+    rowsLabel: (n: number) => `${n} Reihen`,
+    seatN: (n: number) => `Platz ${n}`,
   },
 } as const;
 
-/** Mini seated-person+chair preview at a row's perspective scale. */
-const SeatPreview: React.FC<{
-  seat: SeatDef;
-  personaId: string;
-  occupied: boolean;
-  mine: boolean;
-  selected: boolean;
-  onPick: () => void;
-  label: string;
-}> = ({ seat, personaId, occupied, mine, selected, onPick, label }) => {
-  const row = seat.row;
-  const person = KNOWN_PERSONAS.includes(personaId) ? personaId : 'ahmed';
-  const personH = 34 * row.scale; // px in the mini hall
-  const chairH = 33 * row.scale;
-  const width = 9.2 * row.scale; // % of the mini map width
-  return (
-    <button
-      type="button"
-      onClick={occupied ? undefined : onPick}
-      disabled={occupied}
-      title={label}
-      aria-label={label}
-      aria-pressed={selected}
-      className={`group relative -translate-x-1/2 rounded-sm transition ${
-        selected ? 'ring-2 ring-[#F3CF68] bg-[#F3CF68]/10' : ''
-      } ${occupied ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-[#3EF2DF]/10'}`}
-      style={{
-        left: `${(seat.x - 1.5) / 0.97}%`,
-        top: `${(row.chairTopY - 64.6) / (95.4 - 64.6) * 88}%`,
-        width: `${width}%`,
-        height: `${(personH + chairH) / (640 * 0.42) * 100}%`,
-        minHeight: 18,
-      }}
-    >
-      <span className="pointer-events-none absolute inset-x-0 top-0 mx-auto block" style={{ height: personH }}>
-        <img
-          src={`${PERSON_BASE}${person}.png`}
-          alt=""
-          draggable={false}
-          className="pointer-events-none mx-auto h-full w-auto max-w-none select-none"
-        />
-      </span>
-      <img
-        src={CHAIR_IMG}
-        alt=""
-        draggable={false}
-        className="pointer-events-none absolute left-1/2 w-[86%] max-w-none -translate-x-1/2 select-none"
-        style={{ top: personH, height: chairH, filter: occupied ? 'brightness(0.82)' : undefined }}
-      />
-      {occupied && (
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 mx-auto w-max rounded-full bg-black/70 px-1 text-[8px] font-bold text-white/85">
-          {label}
-        </span>
-      )}
-      {mine && (
-        <span className="pointer-events-none absolute -top-1 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-[#F3CF68] shadow" />
-      )}
-    </button>
-  );
-};
+/** Backdrop-space band shown fit-to-map (audience region of the 2400x1200 room). */
+const BAND_TOP = 63.5; // % of backdrop height
+const BAND_BOTTOM = 100;
+const BAND_H = BAND_BOTTOM - BAND_TOP;
+const INNER_H = (100 / BAND_H) * 100; // % of container height
+const INNER_TOP = -(BAND_TOP / BAND_H) * 100; // % of container height
 
 export const SeatPersonaPickerModal: React.FC<{
   open: boolean;
@@ -151,12 +90,10 @@ export const SeatPersonaPickerModal: React.FC<{
   occupancy: SeatOccupantInfo[];
   myUserId: string;
   mySeatId: string;
-  myPersonaId: string;
   preselectedSeatId: string | null;
   busy: boolean;
   errorText: string | null;
   onPickSeat: (seatId: string) => void;
-  onPickPersona: (personaId: string) => void;
   onConfirm: (seatId: string) => void;
   onClose: () => void;
 }> = ({
@@ -165,12 +102,10 @@ export const SeatPersonaPickerModal: React.FC<{
   occupancy,
   myUserId,
   mySeatId,
-  myPersonaId,
   preselectedSeatId,
   busy,
   errorText,
   onPickSeat,
-  onPickPersona,
   onConfirm,
   onClose,
 }) => {
@@ -188,14 +123,83 @@ export const SeatPersonaPickerModal: React.FC<{
     if (open) setDraftSeat(preselectedSeatId || mySeatId || null);
   }, [open, preselectedSeatId, mySeatId]);
 
+  // ---- zoom & pan state (fit-to-map default) ----
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const pinchRef = useRef<{ d: number; z: number } | null>(null);
+  const mapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+    }
+  }, [open]);
+
+  const clampPan = (p: { x: number; y: number }, z: number) => {
+    const el = mapRef.current;
+    if (!el) return p;
+    const maxX = el.clientWidth * (z - 1) / 2 + 24;
+    const maxY = el.clientHeight * (z - 1) / 2 + 24;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, p.x)),
+      y: Math.max(-maxY, Math.min(maxY, p.y)),
+    };
+  };
+
+  const wheelZoom = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    setZoom((z) => {
+      const nz = Math.max(1, Math.min(5, z * factor));
+      setPan((p) => clampPan(p, nz));
+      return nz;
+    });
+  };
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (zoom <= 1) return;
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (d) setPan(clampPan({ x: d.px + (e.clientX - d.x), y: d.py + (e.clientY - d.y) }, zoom));
+  };
+  const onPointerUp = () => {
+    dragRef.current = null;
+  };
+
+  // pinch zoom (two pointers)
+  const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const onTouchStart = (e: React.TouchEvent) => {
+    for (const tt of Array.from(e.touches)) touchesRef.current.set(tt.identifier, { x: tt.clientX, y: tt.clientY });
+    if (e.touches.length === 2) {
+      const [a, b] = Array.from(e.touches);
+      pinchRef.current = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z: zoom };
+    }
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchRef.current) {
+      const [a, b] = Array.from(e.touches);
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const nz = Math.max(1, Math.min(5, pinchRef.current.z * (d / pinchRef.current.d)));
+      setZoom(nz);
+      setPan((p) => clampPan(p, nz));
+    }
+  };
+  const onTouchEnd = () => {
+    pinchRef.current = null;
+    touchesRef.current.clear();
+  };
+
   if (!open) return null;
 
   const takenCount = occupiedMap.size;
   const freeCount = TOTAL_SEATS - takenCount;
   const isFull = freeCount <= 0;
-  const draft = draftSeat ? ALL_SEATS.find((s) => s.seatId === draftSeat) || null : null;
   const seatingAtMySeat = Boolean(draftSeat && draftSeat === mySeatId);
-  const personaId = KNOWN_PERSONAS.includes(myPersonaId) ? myPersonaId : 'ahmed';
 
   return (
     <div
@@ -204,7 +208,7 @@ export const SeatPersonaPickerModal: React.FC<{
       aria-modal="true"
       aria-label={t.title}
     >
-      <div className="relative flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-[24px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#062825] via-[#041C1B] to-[#021213] text-white shadow-[0_24px_80px_rgba(0,0,0,0.75)]">
+      <div className="relative flex max-h-[94vh] w-full max-w-3xl flex-col overflow-hidden rounded-[24px] border border-[#3EF2DF]/30 bg-gradient-to-b from-[#062825] via-[#041C1B] to-[#021213] text-white shadow-[0_24px_80px_rgba(0,0,0,0.75)]">
         <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[#3EF2DF]/70 to-transparent" />
 
         <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 py-3.5 sm:px-5">
@@ -216,7 +220,11 @@ export const SeatPersonaPickerModal: React.FC<{
             <p className="mt-1 text-xs leading-relaxed text-white/75">{t.subtitle}</p>
             <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-bold text-[#9BD8D2]">
               <Users className="h-3 w-3" />
-              {t.availability(freeCount)}
+              {lang === 'ar'
+                ? `${freeCount} مقعد متاح من ${TOTAL_SEATS}`
+                : lang === 'de'
+                  ? `${freeCount} von ${TOTAL_SEATS} Plätzen frei`
+                  : `${freeCount} of ${TOTAL_SEATS} seats available`}
             </p>
           </div>
           <button
@@ -230,51 +238,116 @@ export const SeatPersonaPickerModal: React.FC<{
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-5">
-          {/* ===== Miniature of the canonical hall — live availability ===== */}
+          {/* ===== The COMPLETE auditorium map — every row, every seat ===== */}
           <div className="relative mx-auto w-full overflow-hidden rounded-2xl border border-[#3EF2DF]/20 bg-gradient-to-b from-[#03262B] to-[#021417]">
-            {/* the stage glow line at the top of the mini map */}
-            <div className="pointer-events-none absolute inset-x-6 top-[6%] h-[2px] rounded-full bg-gradient-to-r from-transparent via-[#E5B94F]/60 to-transparent" />
-            <div className="relative" style={{ aspectRatio: '2 / 1', minHeight: 168 }}>
-              <div className="absolute inset-0">
-                {[...SEAT_ROWS].reverse().map((row) => (
-                  <React.Fragment key={row.id}>
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-x-[1.5%]"
-                      style={{
-                        top: `${(row.deskEdgeY - 64.6) / (95.4 - 64.6) * 88}%`,
-                        height: Math.max(1.5, 2.4 * row.scale),
-                        background: 'linear-gradient(to bottom, rgba(96,150,160,0.5), rgba(8,24,30,0.9))',
-                        borderRadius: 2,
-                      }}
-                    />
-                    {ALL_SEATS.filter((s) => s.rowId === row.id).map((s) => {
-                      const occ = occupiedMap.get(s.seatId);
-                      const mine = occ?.userId === myUserId;
-                      const pid = occ?.personaId || (mine ? personaId : 'ahmed');
-                      const seatNo = s.globalNo;
-                      const label = mine ? t.yours : occ ? t.taken : t.seatN(seatNo);
-                      return (
-                        <SeatPreview
-                          key={s.seatId}
-                          seat={s}
-                          personaId={pid}
-                          occupied={Boolean(occ) && !mine}
-                          mine={mine}
-                          selected={draftSeat === s.seatId}
-                          onPick={() => {
-                            setDraftSeat(s.seatId);
-                            onPickSeat(s.seatId);
-                          }}
-                          label={label}
-                        />
-                      );
-                    })}
-                  </React.Fragment>
-                ))}
+            {/* stage indicator — orientation relative to the stage */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-[999] flex items-center justify-between px-3 pt-1.5">
+              <span className="rounded-full bg-[#021417]/80 px-2 py-0.5 text-[9px] font-bold text-[#9BD8D2]">
+                ▲ {t.stage}
+              </span>
+              {zoom > 1 && (
+                <span className="rounded-full bg-[#021417]/80 px-2 py-0.5 text-[9px] font-bold text-[#F3CF68]">
+                  ×{zoom.toFixed(1)}
+                </span>
+              )}
+            </div>
+
+            <div
+              ref={mapRef}
+              className="relative w-full touch-none select-none"
+              style={{ aspectRatio: '2 / 0.72', minHeight: 190, cursor: zoom > 1 ? 'grab' : 'default' }}
+              onWheel={wheelZoom}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerLeave={onPointerUp}
+              onTouchStart={onTouchStart}
+              onTouchMove={onTouchMove}
+              onTouchEnd={onTouchEnd}
+            >
+              <div
+                className="absolute inset-0"
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                  transition: dragRef.current ? 'none' : 'transform 160ms ease-out',
+                }}
+              >
+                {/* inner backdrop-space wrapper: the SeatMapLayer draws in full
+                    backdrop percentages; we window the audience band fit-to-map */}
+                <div
+                  className="absolute inset-x-0"
+                  style={{ top: `${INNER_TOP}%`, height: `${INNER_H}%` }}
+                >
+                  <SeatMapLayer
+                    mode="picker"
+                    occupancy={occupancy}
+                    participants={[]}
+                    myUserId={myUserId}
+                    waitingSpeakUserIds={new Set()}
+                    micMutedPeers={{}}
+                    selectedSeatId={draftSeat}
+                    mySeatId={mySeatId}
+                    canClaimSeats={false}
+                    onSeatClick={(seatId) => {
+                      if (occupiedMap.has(seatId) && occupiedMap.get(seatId)!.userId !== myUserId) return;
+                      setDraftSeat(seatId);
+                      onPickSeat(seatId);
+                    }}
+                    onOccupiedClick={(occ) => {
+                      if (occ.userId === myUserId) setDraftSeat(occ.seatId);
+                    }}
+                    labels={{
+                      emptySeat: (n: number) => t.seatN(n),
+                      you: t.yours,
+                      waitingSpeak: '',
+                      taken: t.taken,
+                      seatN: (n: number) => t.seatN(n),
+                    }}
+                  />
+                </div>
               </div>
             </div>
+
+            {/* zoom controls */}
+            <div className="absolute bottom-2 end-2 z-[999] flex gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setZoom((z) => Math.min(5, z * 1.4));
+                  setPan((p) => clampPan(p, zoom * 1.4));
+                }}
+                className="grid h-7 w-7 place-items-center rounded-full bg-[#021417]/85 text-[#9BD8D2] hover:bg-[#021417]"
+                aria-label={t.zoomIn}
+              >
+                <span className="text-sm font-black">+</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nz = Math.max(1, zoom / 1.4);
+                  setZoom(nz);
+                  setPan((p) => clampPan(p, nz));
+                }}
+                className="grid h-7 w-7 place-items-center rounded-full bg-[#021417]/85 text-[#9BD8D2] hover:bg-[#021417]"
+                aria-label={t.zoomOut}
+              >
+                <span className="text-sm font-black">−</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setZoom(1);
+                  setPan({ x: 0, y: 0 });
+                }}
+                className="grid h-7 w-7 place-items-center rounded-full bg-[#021417]/85 text-[#9BD8D2] hover:bg-[#021417]"
+                aria-label={t.fit}
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+          <p className="mt-1.5 text-center text-[10px] font-semibold text-white/45">{t.hintZoom}</p>
 
           {isFull && (
             <p className="mt-3 flex items-center gap-2 rounded-xl border border-[#E5B94F]/40 bg-[#E5B94F]/10 px-3 py-2 text-xs font-bold text-[#F3CF68]">
@@ -291,42 +364,15 @@ export const SeatPersonaPickerModal: React.FC<{
               <Sparkles className="h-4 w-4 shrink-0" /> {t.keepSeatHint}
             </p>
           )}
-
-          {/* ===== Persona previews — the actual seated figures ===== */}
-          <p className="mt-4 mb-2 text-[11px] font-extrabold uppercase tracking-wider text-[#9BD8D2]">{t.personaTitle}</p>
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {AUDITORIUM_PERSONAS.map((p) => {
-              const active = personaId === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onPickPersona(p.id)}
-                  title={p.label[lang]}
-                  className={`relative flex shrink-0 flex-col items-center rounded-2xl border px-2.5 pb-1.5 pt-2 transition ${
-                    active
-                      ? 'border-[#F3CF68]/80 bg-[#F3CF68]/10'
-                      : 'border-white/12 bg-white/5 hover:border-[#3EF2DF]/60'
-                  }`}
-                >
-                  <span className="relative block h-[46px] w-[62px]">
-                    <img
-                      src={`${PERSON_BASE}${p.id}.png`}
-                      alt={p.label[lang]}
-                      draggable={false}
-                      className="absolute left-1/2 top-0 h-full w-auto max-w-none -translate-x-1/2 select-none object-contain"
-                    />
-                  </span>
-                  <img src={CHAIR_IMG} alt="" draggable={false} className="mt-[-6px] h-[20px] w-[42px] select-none object-contain" />
-                  {active && (
-                    <span className="absolute end-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-[#F3CF68] text-[#041B18]">
-                      <Check className="h-3 w-3" />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {draftSeat && !seatingAtMySeat && (
+            <p className="mt-3 text-center text-[11px] font-bold text-[#9BD8D2]">
+              {lang === 'ar'
+                ? `المقعد المحدد: ${draftSeat} — ستجلس بهذه الشخصية بالضبط كما في المعاينة.`
+                : lang === 'de'
+                  ? `Ausgewählter Platz: ${draftSeat} — du sitzt genau als diese Persona aus der Vorschau.`
+                  : `Selected seat: ${draftSeat} — you will sit exactly as the previewed persona.`}
+            </p>
+          )}
         </div>
 
         <div className="border-t border-white/10 px-4 py-3 sm:px-5">
@@ -345,7 +391,7 @@ export const SeatPersonaPickerModal: React.FC<{
               className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] px-5 py-2 text-xs font-extrabold text-[#041B18] shadow disabled:opacity-40"
             >
               <Check className="h-3.5 w-3.5" />
-              {seatingAtMySeat ? t.confirmPersonaOnly : t.confirm}
+              {t.confirm}
             </button>
           </div>
         </div>

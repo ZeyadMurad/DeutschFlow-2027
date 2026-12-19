@@ -660,15 +660,22 @@ export class LiveAudioSession {
     }
   }
 
-  /** Atomically claim a canonical hall seat (§5). Server is the sole authority. */
-  claimSeat(seatId: string): void {
+  /**
+   * Atomically claim a canonical hall seat (§5). Server is the sole authority.
+   * personaId (deterministic seat->persona binding) is sent BEFORE the claim so
+   * the seat_state broadcast that follows the claim already carries the exact
+   * persona the picker previewed — no flash of a stale persona.
+   */
+  claimSeat(seatId: string, personaId?: string): void {
     const sid = String(seatId || '').trim().slice(0, 12);
     if (!sid) return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.wsSend({ type: 'seat_claim', seatId: sid });
-      if (this.localPersonaId) {
-        this.wsSend({ type: 'set_persona', personaId: this.localPersonaId });
+      const pid = String(personaId || this.localPersonaId || '').trim().slice(0, 32);
+      if (pid) {
+        this.localPersonaId = pid;
+        this.wsSend({ type: 'set_persona', personaId: pid });
       }
+      this.wsSend({ type: 'seat_claim', seatId: sid });
     }
   }
 

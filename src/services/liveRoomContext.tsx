@@ -256,7 +256,7 @@ interface LiveRoomContextValue {
   /** The seat currently held by me ("" when none). */
   mySeatId: string;
   /** Atomically claim a seat; resolves the server's conflict/error verdict. */
-  claimSeat: (seatId: string) => Promise<{ ok: boolean; code?: string; message?: string }>;
+  claimSeat: (seatId: string, personaId?: string) => Promise<{ ok: boolean; code?: string; message?: string }>;
   /** Release my seat (picker cancel / explicit unseat). */
   releaseSeat: () => void;
 }
@@ -1805,7 +1805,7 @@ export const LiveRoomProvider: React.FC<{
   }, []);
 
   /** Atomic seat claim; the server verdict arrives via onSeatClaimResult. */
-  const claimSeat = useCallback((seatId: string) => {
+  const claimSeat = useCallback((seatId: string, personaId?: string) => {
     return new Promise<{ ok: boolean; code?: string; message?: string }>((resolve) => {
       const session = sessionRef.current;
       if (!session) {
@@ -1819,7 +1819,7 @@ export const LiveRoomProvider: React.FC<{
           resolve({ ok: false, code: 'SEAT_TIMEOUT', message: 'تعذر حجز المقعد — حاول مرة أخرى.' });
         }
       }, 6000);
-      session.claimSeat(seatId);
+      session.claimSeat(seatId, personaId);
     });
   }, []);
 

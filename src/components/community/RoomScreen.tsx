@@ -77,6 +77,7 @@ import { AuditoriumRightRail, sortSpeakersWithPriority } from './AuditoriumStage
 // Reference image room scene (photorealistic auditorium backdrop + live anchors)
 import { ReferenceAuditoriumScene } from './ReferenceAuditoriumScene';
 // §5b canonical seat + persona picker (58-seat hall availability)
+import { personaForSeat } from './auditoriumSeatMap';
 import { SeatPersonaPickerModal } from './SeatPersonaPickerModal';
 import './auditorium-3d.css';
 import type { UILanguage } from '../../types/media';
@@ -846,7 +847,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     if (!seatId) return;
     setPickerBusy(true);
     setPickerError(null);
-    const res = await ctx.claimSeat(seatId);
+    // §5: the persona is deterministically bound to the seat — the exact person
+    // previewed in the picker is the exact person placed in the live seat.
+    const boundPersona = personaForSeat(seatId);
+    setMyPersonaId(boundPersona);
+    if (ctx.myUserId) savePersona(ctx.myUserId, boundPersona);
+    const res = await ctx.claimSeat(seatId, boundPersona);
     setPickerBusy(false);
     if (res.ok) {
       setPersonaPickerOpen(false);
@@ -2921,7 +2927,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         occupancy={ctx.seatOccupancy}
         myUserId={ctx.myUserId}
         mySeatId={ctx.mySeatId}
-        myPersonaId={myPersonaId}
         preselectedSeatId={pendingSeatId}
         busy={pickerBusy}
         errorText={pickerError}
@@ -2929,7 +2934,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
           setPendingSeatId(seatId);
           setPickerError(null);
         }}
-        onPickPersona={handleSelectPersona}
         onConfirm={handleConfirmSeat}
         onClose={closeSeatPicker}
       />
