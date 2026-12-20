@@ -972,11 +972,44 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     }
   }, [hasShare]);
 
+  // Presenter heal: server asked us to re-emit the current composite (fix 2)
+  useEffect(() => {
+    if (!isMyScreenShare) return;
+    presenter.resyncNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctx.stageResyncSignal]);
+
+  // Re-push the composite when the tab becomes visible again (mobile background)
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && isMyScreenShare) presenter.resyncNow();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [isMyScreenShare, presenter.resyncNow]);
+
+  // Viewer-side stale-frame watchdog: nudge the presenter when frames stall (fix 2+4)
+  useEffect(() => {
+    if (!ctx.activeScreenShare || isMyScreenShare) return;
+    const id = window.setInterval(() => {
+      if (ctx.activeScreenShare && ctx.getScreenFrameAgeMs() > 14_000) ctx.nudgeStage();
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, [ctx.activeScreenShare, isMyScreenShare, ctx.nudgeStage, ctx.getScreenFrameAgeMs]);
+
   const canFlipCamera =
     ctx.videoDevices.hasFrontAndRear || ctx.videoDevices.cameras.length > 1 || ctx.cameraState === 'on';
 
   const handleShareButtonClick = () => {
     if (isMyScreenShare) {
+      // Stuck-state recovery: if the stage is mine but nothing is actually
+      // presenting (no source), route to the picker instead of a no-op stop —
+      // the presenter can ALWAYS open a new board / screen share (fix 1+2).
+      if (!presenter.source) {
+        setShareBoardEditMode(false);
+        setSharePickerOpen(true);
+        return;
+      }
       presenter.stopPresenting();
       return;
     }

@@ -907,6 +907,7 @@ export function useLessonPresenter(opts: {
   const newsTimeRef = useRef(0);
   const newsPlayingRef = useRef(false);
   const newsTickRef = useRef<number | null>(null);
+  const newsLayoutRef = useRef<Array<{ t0: number; y0: number; y1: number }>>([]);
   const [newsTime, setNewsTime] = useState(0);
   const [newsPlaying, setNewsPlaying] = useState(false);
 
@@ -1479,52 +1480,82 @@ export function useLessonPresenter(opts: {
       }
       const label = currentLabel();
       const startedAt = performance.now();
-
-      if (typeof encodeCanvas.toBlob === 'function') {
-        snapshotBusyRef.current = true;
-        try {
-          encodeCanvas.toBlob(
-            (blob) => {
-              if (!blob) {
-                snapshotBusyRef.current = false;
-                return;
-              }
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                snapshotBusyRef.current = false;
-                const elapsed = performance.now() - startedAt;
-                if (elapsed > 140) {
-                  recordDiagnosticRef.current?.(
-                    'presentation_overload',
-                    'presentation_overload',
-                    'warn',
-                    `Slow snapshot encode (${Math.round(elapsed)}ms)`
-                  );
-                }
-                if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
-                  pushScreenFrame(reader.result, label);
-                }
-              };
-              reader.onerror = () => {
-                snapshotBusyRef.current = false;
-              };
-              reader.readAsDataURL(blob);
-            },
-            'image/webp',
-            encodeQuality
+      const MAX_SNAPSHOT_BYTES = 330_000;
+      snapshotBusyRef.current = true;
+      const finishPush = (dataUrl: string) => {
+        snapshotBusyRef.current = false;
+        const elapsed = performance.now() - startedAt;
+        if (elapsed > 140) {
+          recordDiagnosticRef.current?.(
+            'presentation_overload',
+            'presentation_overload',
+            'warn',
+            `Slow snapshot encode (${Math.round(elapsed)}ms)`
           );
-          return;
-        } catch {
-          snapshotBusyRef.current = false;
         }
-      }
-
-      try {
-        const url = encodeCanvas.toDataURL('image/webp', encodeQuality);
-        pushScreenFrame(url, label);
-      } catch {
-        // ignore
-      }
+        pushScreenFrame(dataUrl, label);
+      };
+      // Adaptive encode: dense pages must NEVER be dropped by the server's
+      // 360KB cap (dropped frames = viewers frozen on the old page, fix 4).
+      const tryEncode = (target: HTMLCanvasElement, q: number, attempt: number) => {
+        const done = (url: string | null) => {
+          if (url && url.length <= MAX_SNAPSHOT_BYTES) {
+            finishPush(url);
+            return;
+          }
+          if (attempt >= 3) {
+            if (url) finishPush(url);
+            else snapshotBusyRef.current = false;
+            return;
+          }
+          if (attempt === 0) {
+            tryEncode(target, Math.max(0.45, q * 0.72), attempt + 1);
+            return;
+          }
+          try {
+            const scale = 0.75;
+            const smaller = document.createElement('canvas');
+            smaller.width = Math.max(320, Math.round(target.width * scale));
+            smaller.height = Math.max(200, Math.round(target.height * scale));
+            const sg = smaller.getContext('2d');
+            if (!sg) {
+              if (url) finishPush(url);
+              else snapshotBusyRef.current = false;
+              return;
+            }
+            sg.imageSmoothingEnabled = true;
+            sg.imageSmoothingQuality = 'high';
+            sg.drawImage(target, 0, 0, smaller.width, smaller.height);
+            tryEncode(smaller, Math.max(0.45, q * 0.85), attempt + 1);
+          } catch {
+            if (url) finishPush(url);
+            else snapshotBusyRef.current = false;
+          }
+        };
+        try {
+          if (typeof target.toBlob === 'function') {
+            target.toBlob(
+              (blob) => {
+                if (!blob) {
+                  done(null);
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onloadend = () => done(typeof reader.result === 'string' ? reader.result : null);
+                reader.onerror = () => done(null);
+                reader.readAsDataURL(blob);
+              },
+              'image/webp',
+              q
+            );
+          } else {
+            done(target.toDataURL('image/webp', q));
+          }
+        } catch {
+          done(null);
+        }
+      };
+      tryEncode(encodeCanvas, encodeQuality, 0);
     },
     [renderCompositeOnly, ensureCanvases, pushScreenFrame, currentLabel]
   );
@@ -1630,8 +1661,14 @@ export function useLessonPresenter(opts: {
       tg.imageSmoothingQuality = 'high';
       await pdfPage.render({ canvas: tmp, canvasContext: tg, viewport: vp }).promise;
 
-      const dw = vp0.width * fitScale;
-      const dh = vp0.height * fitScale;
+      const pageAspect = vp0.width / Math.max(1, vp0.height);
+      const canvasAspect = W / Math.max(1, H);
+      const arMismatch =
+        canvasAspect >= pageAspect ? canvasAspect / pageAspect : pageAspect / canvasAspect;
+      const drawScale =
+        arMismatch <= 1.3 ? Math.max(W / vp0.width, H / vp0.height) : Math.min(W / vp0.width, H / vp0.height);
+      const dw = vp0.width * drawScale;
+      const dh = vp0.height * drawScale;
       pgCtx.drawImage(tmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
       pdfCacheRef.current.set(cacheKey, pageCanvas);
       if (pdfCacheRef.current.size > 12) {
@@ -1697,7 +1734,6 @@ export function useLessonPresenter(opts: {
           }
         }
       } else if (source.kind === 'news') {
-        setStageResolution(STAGE_HD_W, STAGE_HD_H);
         const { base } = ensureCanvases();
         const g = base.getContext('2d');
         if (!g) return;
@@ -1712,7 +1748,7 @@ export function useLessonPresenter(opts: {
         g.textAlign = 'start';
         g.fillStyle = '#3EF2DF';
         g.font = `800 ${Math.round(30 * uiScale)}px system-ui, -apple-system, sans-serif`;
-        g.fillText('🐢 DW — Langsam gesprochene Nachrichten', 54 * uiScale, 66 * uiScale, W - 108 * uiScale);
+        g.fillText('🔊 🐢 DW — Langsam gesprochene Nachrichten', 54 * uiScale, 66 * uiScale, W - 108 * uiScale);
         // top player bar: audio state + time + episode title
         g.fillStyle = 'rgba(62,242,223,0.12)';
         drawRoundedRect(g, 54 * uiScale, 92 * uiScale, W - 108 * uiScale, 64 * uiScale, 18 * uiScale);
@@ -1766,6 +1802,7 @@ export function useLessonPresenter(opts: {
         const lineH = fontSize * 1.6;
         const maxVisible = Math.max(3, Math.floor((H - 210 * uiScale) / lineH));
         const startIdx = Math.max(0, Math.min(activeIdx - Math.floor(maxVisible / 2), Math.max(0, segs.length - maxVisible)));
+        newsLayoutRef.current = [];
         let y = 208 * uiScale;
         g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
         for (let i = startIdx; i < Math.min(segs.length, startIdx + maxVisible); i++) {
@@ -1779,10 +1816,12 @@ export function useLessonPresenter(opts: {
           } else {
             g.fillStyle = 'rgba(248,246,239,0.62)';
           }
+          const yStart = y - fontSize;
           for (const ln of wrapped) {
             g.fillText(ln, 96 * uiScale, y, W - 192 * uiScale);
             y += lineH;
           }
+          newsLayoutRef.current.push({ t0: seg.tSec, y0: yStart, y1: y });
           y += fontSize * 0.5;
         }
         g.fillStyle = 'rgba(62,242,223,0.55)';
@@ -1827,7 +1866,13 @@ export function useLessonPresenter(opts: {
           }
           g.fillStyle = '#FFFFFF';
           g.fillRect(0, 0, W, H);
-          const s = Math.min(W / 1920, H / 1080);
+          const slideAspect = 1920 / 1080;
+          const canvasAspect = W / Math.max(1, H);
+          const arMismatch =
+            canvasAspect >= slideAspect ? canvasAspect / slideAspect : slideAspect / canvasAspect;
+          // Adaptive fill: near-aspect frames show the slide edge-to-edge (cover);
+          // strongly different frames (portrait) keep the whole slide visible.
+          const s = arMismatch <= 1.3 ? Math.max(W / 1920, H / 1080) : Math.min(W / 1920, H / 1080);
           const dw = 1920 * s;
           const dh = 1080 * s;
           if (og) {
@@ -3590,6 +3635,12 @@ export function useLessonPresenter(opts: {
     }
   }, [disposeSlideAudio, disposeVideoOnly]);
 
+  /** Re-render + re-push the current composite immediately (server resync heal, fix 2). */
+  const resyncNow = useCallback(() => {
+    redrawInkLayer();
+    flushComposite(true, 0);
+  }, [redrawInkLayer, flushComposite]);
+
   const stopPresenting = useCallback(() => {
     clearPresenter();
     stopScreenShare();
@@ -3696,6 +3747,8 @@ export function useLessonPresenter(opts: {
     openLessonBoard,
     clearPresenter,
     stopPresenting,
+    resyncNow,
+    newsLayoutRef,
     activeSlideNotes,
     activeSlideHasAudio,
     slideAudioPlaying,
@@ -3766,6 +3819,10 @@ function boardToScreenPct(bx: number, by: number, zoom: number, pan: { x: number
 // Active Screen Share Stage
 // ---------------------------------------------------------------------------
 
+// Sticky fullscreen state survives StageView remounts: rotating a tablet
+// re-creates the component — the expanded board must NOT collapse (fix 6).
+let stickyStageExpanded = false;
+
 export const ScreenShareStage: React.FC<{
   lang: UILanguage;
   activeShare: ActiveScreenShare;
@@ -3803,7 +3860,14 @@ export const ScreenShareStage: React.FC<{
   void onHostForceStop;
   void onHostToggleLock;
   const t = T_SHARE[lang];
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpandedState] = useState(stickyStageExpanded);
+  const setExpanded = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
+    setExpandedState((prev) => {
+      const next = typeof v === 'function' ? (v as (p: boolean) => boolean)(prev) : v;
+      stickyStageExpanded = next;
+      return next;
+    });
+  }, []);
   const [videoReady, setVideoReady] = useState(false);
   const [radialOpen, setRadialOpen] = useState(false);
   const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | 'timer' | 'dwnews' | null>(null);
@@ -4043,7 +4107,7 @@ export const ScreenShareStage: React.FC<{
   // ALWAYS sync board canvas resolution to the EXACT viewport pixel ratio (no Math.max(480,h) clamp!)
   // This completely eliminates the dead left/right strips on ultrawide tablets/desktops for boards, images, and videos!
   useEffect(() => {
-    if (!isMine || !presenter.source || (presenter.source.kind !== 'board' && presenter.source.kind !== 'pptx')) {
+    if (!isMine || !presenter.source) {
       return;
     }
     const vp = viewportRef.current;
@@ -4066,6 +4130,23 @@ export const ScreenShareStage: React.FC<{
   // Pointer Down handler across Pen / Highlighter / Select / Text / Shapes / Laser / Eraser
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMine || !presenter.source || !viewportRef.current) return;
+
+    // DW slow-news board: tap a paragraph to jump the audio there (fix 7)
+    if (presenter.source.kind === 'news') {
+      const rect = viewportRef.current.getBoundingClientRect();
+      const cvH = presenter.canvasElement?.height || 0;
+      if (rect.height > 0 && cvH > 0) {
+        const cy = ((e.clientY - rect.top) / rect.height) * cvH;
+        const hit = presenter.newsLayoutRef.current.find((seg: { t0: number; y0: number; y1: number }) => cy >= seg.y0 - 6 && cy <= seg.y1 + 14);
+        if (hit) {
+          presenter.seekNews(hit.t0);
+          if (!presenter.newsPlaying) void presenter.resumeNewsAudio();
+          tapStartRef.current = null;
+          return;
+        }
+      }
+    }
+
     const scr = clientToScreenNorm(e.clientX, e.clientY, viewportRef.current, presenter.canvasElement);
     if (!scr) return;
     const pos = screenToBoardNorm(scr.sx, scr.sy, presenter.zoom, presenter.pan);
@@ -4803,7 +4884,7 @@ export const ScreenShareStage: React.FC<{
             setExpanded((v) => !v);
             revealVideoControls(3200);
           }}
-          className={`pointer-events-auto absolute end-2.5 bottom-2.5 z-40 grid h-9 w-9 place-items-center rounded-full border shadow-xl transition ${
+          className={`pointer-events-auto absolute end-2.5 top-2.5 z-40 grid h-9 w-9 place-items-center rounded-full border shadow-xl transition ${
             expanded
               ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
               : 'border-white/25 bg-[#041824]/90 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'

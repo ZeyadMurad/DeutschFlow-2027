@@ -1399,10 +1399,11 @@ export function attachLiveSignaling(server: http.Server): void {
           if (activeShare && (activeShare.sharerUserId === client.userId || client.role === 'host')) {
             const stoppedSharerId = activeShare.sharerUserId;
             roomScreenShares.delete(client.roomId);
+            // Voluntary stop (by the sharer or host relay) must NOT revoke the
+            // presenter's approval — host/moderator/approved users may close and
+            // re-open their board freely (fix: "closed once → could never reopen").
+            // Only screen_share_force_stop / room lock revokes approval.
             const sharerClient = rooms.get(client.roomId)?.get(stoppedSharerId);
-            if (sharerClient && sharerClient.role !== 'host') {
-              sharerClient.screenShareApproved = false;
-            }
             if (client.role === 'host' && stoppedSharerId !== client.userId && sharerClient) {
               sendTo(sharerClient, {
                 type: 'screen_share_force_stopped',
@@ -1417,6 +1418,18 @@ export function attachLiveSignaling(server: http.Server): void {
             locked: Boolean(roomScreenLocked.get(client.roomId)),
           });
           recomputeRelayDemand(client.roomId);
+          break;
+        }
+        case 'stage_nudge': {
+          // A viewer with an open stage but no fresh frames asks the presenter to
+          // re-emit the current composite (heals ghost/frozen boards, fix 2).
+          const nudgedShare = roomScreenShares.get(client.roomId);
+          if (nudgedShare && nudgedShare.sharerUserId && nudgedShare.sharerUserId !== client.userId) {
+            const sharerClient = rooms.get(client.roomId)?.get(nudgedShare.sharerUserId);
+            if (sharerClient && sharerClient.ws.readyState === WebSocket.OPEN) {
+              sendTo(sharerClient, { type: 'stage_resync' });
+            }
+          }
           break;
         }
         case 'screen_share_force_stop': {

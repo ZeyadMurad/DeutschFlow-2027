@@ -157,6 +157,9 @@ interface LiveRoomContextValue {
   setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
   pushMediaAudioFrame: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
   pushScreenFrame: (dataUrl: string, label?: string) => void;
+  stageResyncSignal: number;
+  nudgeStage: () => void;
+  getScreenFrameAgeMs: () => number;
   stopScreenShare: () => void;
   hostForceStopScreenShare: (targetUserId?: string, lockRoom?: boolean) => void;
   // Camera video publishing & moderation (§3 & §4)
@@ -569,6 +572,8 @@ export const LiveRoomProvider: React.FC<{
   const localScreenStreamRef = useRef<MediaStream | null>(null);
   const remoteScreenStreamsRef = useRef<Record<string, MediaStream>>({});
   const screenFrameRef = useRef<ScreenFrameState | null>(null);
+  const screenFrameAtRef = useRef(0);
+  const [stageResyncSignal, setStageResyncSignal] = useState(0);
 
   recordingStateRef.current = recordingState;
   micMutedPeersRef.current = micMutedPeers;
@@ -1122,7 +1127,11 @@ export const LiveRoomProvider: React.FC<{
       onScreenFrame: (frame) => {
         const cur = activeScreenShareRef.current;
         if (!cur || cur.sharerUserId !== frame.from) return;
+        screenFrameAtRef.current = Date.now();
         setScreenFrame(frame);
+      },
+      onStageResync: () => {
+        setStageResyncSignal((sig) => sig + 1);
       },
       onPlaybackBlocked: (blocked) => {
         setAudioBlocked(blocked);
@@ -2281,6 +2290,12 @@ export const LiveRoomProvider: React.FC<{
       startCustomScreenStream,
       setMediaAudioTrack,
       pushMediaAudioFrame,
+      stageResyncSignal,
+      nudgeStage: () => {
+        sessionRef.current?.nudgeStage();
+      },
+      getScreenFrameAgeMs: () =>
+        screenFrameAtRef.current ? Date.now() - screenFrameAtRef.current : Number.MAX_SAFE_INTEGER,
       pushScreenFrame,
       stopScreenShare,
       hostForceStopScreenShare,

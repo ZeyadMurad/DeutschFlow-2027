@@ -210,6 +210,7 @@ export interface LiveAudioHandlers {
   onScreenShareRequestStatus?: (status: 'idle' | 'pending') => void;
   onScreenShareRequests?: (requests: ScreenShareRequest[], latest?: ScreenShareRequest) => void;
   onScreenShareForceStopped?: (info: { byHost: boolean; by?: string }) => void;
+  onStageResync?: () => void;
   onScreenFrame?: (info: { from: string; seq: number; dataUrl: string; label?: string }) => void;
   onLocalCameraStream?: (stream: MediaStream | null) => void;
   onPeerCameraStream?: (userId: string, stream: MediaStream | null) => void;
@@ -1643,6 +1644,11 @@ export class LiveAudioSession {
     });
   }
 
+  /** Ask the current presenter (via server) to re-emit the stage composite. */
+  nudgeStage(): void {
+    this.wsSend({ type: 'stage_nudge' });
+  }
+
   stopScreenShare(): void {
     const hadShare = Boolean(this.screenStream);
     this.stopLocalScreenOnly();
@@ -3049,6 +3055,10 @@ export class LiveAudioSession {
           byHost: msg.byHost !== false,
           by: msg.by ? String(msg.by) : undefined,
         });
+        break;
+      }
+      case 'stage_resync': {
+        this.handlers.onStageResync?.();
         break;
       }
       case 'screen_frame': {
