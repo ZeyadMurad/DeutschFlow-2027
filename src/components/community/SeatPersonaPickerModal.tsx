@@ -36,6 +36,7 @@ const T = {
     yours: 'مقعدك الحالي',
     confirm: 'اجلس هنا',
     cancel: 'إلغاء',
+    gate: 'الدخول إلى القاعة يتطلب اختيار مقعد — اختر مقعداً متاحاً ثم اضغط «اجلس هنا».',
     full: 'القاعة ممتلئة — كل المقاعد الـ58 محجوزة حالياً.',
     keepSeatHint: 'أنت جالس في هذا المقعد — اختر مقعداً آخر للتغيير.',
     rowsLabel: (n: number) => `${n} صفوف`,
@@ -53,6 +54,7 @@ const T = {
     yours: 'your seat',
     confirm: 'Sit here',
     cancel: 'Cancel',
+    gate: 'You must pick a seat to enter the hall — choose an available seat, then press "Sit here".',
     full: 'The hall is full — all 58 seats are currently taken.',
     keepSeatHint: 'You are seated here — pick another seat to change.',
     rowsLabel: (n: number) => `${n} rows`,
@@ -70,6 +72,7 @@ const T = {
     yours: 'dein Platz',
     confirm: 'Hier sitzen',
     cancel: 'Abbrechen',
+    gate: 'Du brauchst einen Platz, um den Saal zu betreten — wähle einen freien Platz und drücke "Hier sitzen".',
     full: 'Der Saal ist voll — alle 58 Plätze sind derzeit belegt.',
     keepSeatHint: 'Du sitzt hier — wähle einen anderen Platz zum Wechseln.',
     rowsLabel: (n: number) => `${n} Reihen`,
@@ -93,6 +96,8 @@ export const SeatPersonaPickerModal: React.FC<{
   preselectedSeatId: string | null;
   busy: boolean;
   errorText: string | null;
+  /** Hard gate (§5b): a listener without a seat MUST pick one — no close path. */
+  mandatory?: boolean;
   onPickSeat: (seatId: string) => void;
   onConfirm: (seatId: string) => void;
   onClose: () => void;
@@ -105,6 +110,7 @@ export const SeatPersonaPickerModal: React.FC<{
   preselectedSeatId,
   busy,
   errorText,
+  mandatory = false,
   onPickSeat,
   onConfirm,
   onClose,
@@ -227,14 +233,21 @@ export const SeatPersonaPickerModal: React.FC<{
                   : `${freeCount} of ${TOTAL_SEATS} seats available`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/10 text-white/80 hover:bg-white/20"
-            aria-label={t.cancel}
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {mandatory ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5B94F]/40 bg-[#E5B94F]/10 px-2.5 py-1 text-[10px] font-bold text-[#F3CF68]">
+              <CircleAlert className="h-3 w-3 shrink-0" />
+              {lang === 'ar' ? 'الحجز إلزامي للدخول' : lang === 'de' ? 'Buchung erforderlich' : 'Booking required to enter'}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/10 text-white/80 hover:bg-white/20"
+              aria-label={t.cancel}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-5">
@@ -376,14 +389,21 @@ export const SeatPersonaPickerModal: React.FC<{
         </div>
 
         <div className="border-t border-white/10 px-4 py-3 sm:px-5">
-          <div className="flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full border border-white/15 bg-white/5 px-4 py-2 text-xs font-extrabold text-white/85 hover:bg-white/10"
-            >
-              {t.cancel}
-            </button>
+          {mandatory && (
+            <p className="mb-2.5 flex items-center gap-2 rounded-xl border border-[#3EF2DF]/30 bg-[#3EF2DF]/5 px-3 py-2 text-[11px] font-bold text-[#9BD8D2]">
+              <Armchair className="h-3.5 w-3.5 shrink-0 text-[#3EF2DF]" /> {t.gate}
+            </p>
+          )}
+          <div className={`flex items-center ${mandatory ? 'justify-center' : 'justify-between'} gap-3`}>
+            {!mandatory && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full border border-white/15 bg-white/5 px-4 py-2 text-xs font-extrabold text-white/85 hover:bg-white/10"
+              >
+                {t.cancel}
+              </button>
+            )}
             <button
               type="button"
               disabled={busy || !draftSeat || isFull}

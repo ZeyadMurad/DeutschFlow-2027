@@ -689,6 +689,13 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const wasSharingRef = useRef(false);
   const personaPromptedRef = useRef<string>('');
 
+  // Live mirror of my claimed seat — read inside the §5b gate timer so a seat
+  // restored during the grace window cancels the gate before it opens.
+  const mySeatIdRef = useRef('');
+  useEffect(() => {
+    mySeatIdRef.current = ctx.mySeatId;
+  }, [ctx.mySeatId]);
+
   // Load saved audience persona & sync over light WS presence
   useEffect(() => {
     if (!ctx.myUserId) return;
@@ -696,19 +703,25 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     const resolved = saved || getDefaultPersonaForUser(ctx.myUserId);
     setMyPersonaId(resolved);
     ctx.setAudiencePersona(resolved);
+  }, [ctx.myUserId, ctx.setAudiencePersona]);
 
-    // Listeners get the seat+persona picker once per room (§5b). Listeners who
-    // already restored their seat from a reconnect see it preselected to them.
-    if (ctx.myRole === 'listener' && !saved && room?.id && personaPromptedRef.current !== room.id) {
-      personaPromptedRef.current = room.id;
-      const timer = window.setTimeout(() => {
-        setPendingSeatId(null);
-        setPickerError(null);
-        setPersonaPickerOpen(true);
-      }, 450);
-      return () => window.clearTimeout(timer);
-    }
-  }, [ctx.myUserId, ctx.myRole, room?.id, ctx.setAudiencePersona]);
+  // §5b hard gate: a listener enters the hall ONLY through a booked seat. The
+  // mandatory picker opens once per room whenever the listener holds no seat —
+  // a seat restored on reconnect satisfies the gate, and a seat arriving during
+  // the grace window is re-checked when the timer fires so nobody with a seat
+  // ever sees the gate.
+  useEffect(() => {
+    if (!ctx.myUserId || ctx.myRole !== 'listener' || !room?.id) return;
+    if (ctx.mySeatId || personaPromptedRef.current === room.id) return;
+    personaPromptedRef.current = room.id;
+    const timer = window.setTimeout(() => {
+      if (mySeatIdRef.current) return;
+      setPendingSeatId(null);
+      setPickerError(null);
+      setPersonaPickerOpen(true);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [ctx.myUserId, ctx.myRole, room?.id, ctx.mySeatId]);
 
   // Dismiss helper tooltip next to Room Link gently after a few seconds
   useEffect(() => {
@@ -873,8 +886,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   };
 
   const closeSeatPicker = () => {
-    // Cancel never leaks a hold: claims happen only on confirm, and leaving the
-    // picker without confirming simply keeps any previous state untouched.
+    // §5b hard gate: a listener WITHOUT a seat cannot dismiss the picker — the
+    // hall is entered only through a confirmed seat. Cancel stays available for
+    // seat changes/re-picks (mySeatId already held), and a cancel never leaks a
+    // hold: claims happen only on confirm.
+    if (!ctx.mySeatId) return;
     setPersonaPickerOpen(false);
     setPendingSeatId(null);
     setPickerError(null);
@@ -2930,6 +2946,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         preselectedSeatId={pendingSeatId}
         busy={pickerBusy}
         errorText={pickerError}
+        mandatory={!ctx.mySeatId}
         onPickSeat={(seatId) => {
           setPendingSeatId(seatId);
           setPickerError(null);
