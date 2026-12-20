@@ -1647,9 +1647,9 @@ export class LiveAudioSession {
     const hadShare = Boolean(this.screenStream);
     this.stopLocalScreenOnly();
     void this.unpublishScreenTrack();
-    if (this.role !== 'host') {
-      this.screenShareApproved = false;
-    }
+    // Voluntary stop keeps the host's approval — the presenter may re-open the
+    // board / screen share freely (fix: "closed once → could never reopen").
+    // Only the host's explicit force-stop / lock revokes approval (server-side).
     this.wsSend({ type: 'screen_share_stop' });
     if (hadShare) {
       this.diagnostics.record('screen_share_stopped', 'presentation_overload', 'info', 'Screen share stopped');

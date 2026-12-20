@@ -615,6 +615,106 @@ async function closeParticipantRows(roomId: string, exceptUserId: string | null 
 // router
 // ---------------------------------------------------------------------------
 
+// ===========================================================================
+// Public room-invite share preview (used by /join/:token link unfurling — OG
+// meta for WhatsApp/Telegram) + guest entry: mints a short-lived LISTENER join
+// token for account-less visitors arriving through a shared public-room link.
+// ===========================================================================
+
+export interface RoomInviteSharePreview {
+  roomId: string;
+  title: string;
+  hostName: string;
+  cefr: string;
+  topic: string;
+  status: string;
+  capacity: number;
+  liveCount: number;
+  hasCover: boolean;
+  canJoin: boolean;
+  code: string;
+}
+
+export async function resolveRoomInviteSharePreview(rawToken: string): Promise<RoomInviteSharePreview | null> {
+  const token = String(rawToken || '').trim();
+  if (!SAFE_INVITE_TOKEN_RE.test(token)) return null;
+  if (!(await ensureLiveTables())) return null;
+  const found = await query<{
+    room_id: string;
+    max_uses: number | null;
+    use_count: number;
+    expires_at: string | null;
+    revoked_at: string | null;
+    cover_data: string | null;
+    title: string;
+    room_type: 'public' | 'friends' | 'class';
+    cefr: string;
+    topic: string;
+    capacity: number;
+    status: 'live' | 'scheduled' | 'ended';
+  }>(
+    `SELECT l.room_id, l.max_uses, l.use_count, l.expires_at, l.revoked_at,
+            r.cover_data, r.title, r.room_type, r.cefr, r.topic, r.capacity, r.status
+     FROM live_room_links l
+     JOIN live_rooms r ON r.id = l.room_id
+     WHERE l.token_hash = $1
+     LIMIT 1`,
+    [hashInviteToken(token)]
+  );
+  const row = found.rows[0];
+  if (!row) return null;
+  const dbCount = await tryQuery<{ c: string }>(
+    `SELECT count(*)::text AS c FROM live_room_participants WHERE room_id = $1 AND left_at IS NULL`,
+    [row.room_id]
+  );
+  const liveCount = Math.max(getRoomLiveCount(row.room_id), Number(dbCount?.rows[0]?.c) || 0);
+  let canJoin = true;
+  let code = 'READY';
+  if (row.revoked_at) {
+    canJoin = false;
+    code = 'LINK_REVOKED';
+  } else if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
+    canJoin = false;
+    code = 'LINK_EXPIRED';
+  } else if (row.max_uses !== null && row.use_count >= row.max_uses) {
+    canJoin = false;
+    code = 'LINK_EXHAUSTED';
+  } else if (row.status === 'ended') {
+    canJoin = false;
+    code = 'ROOM_ENDED';
+  } else if (row.status === 'scheduled') {
+    canJoin = false;
+    code = 'ROOM_SCHEDULED';
+  } else if (row.room_type !== 'public') {
+    canJoin = false;
+    code = 'ACCOUNT_REQUIRED';
+  }
+  return {
+    roomId: row.room_id,
+    title: row.title,
+    hostName: '',
+    cefr: row.cefr,
+    topic: row.topic || '',
+    status: row.status,
+    capacity: row.capacity,
+    liveCount,
+    hasCover: Boolean(row.cover_data && row.cover_data.length > 0),
+    canJoin,
+    code,
+  };
+}
+
+/** Host name for a room (used by the share preview — small lookup). */
+export async function roomHostDisplayName(roomId: string): Promise<string> {
+  const res = await tryQuery<{ display_name: string | null; username: string }>(
+    `SELECT up.display_name, up.username FROM live_rooms r
+     JOIN user_profiles up ON up.user_id = r.owner_id
+     WHERE r.id = $1 LIMIT 1`,
+    [roomId]
+  );
+  return res?.rows[0]?.display_name || res?.rows[0]?.username || '';
+}
+
 export function createLiveCommunityRouter(): express.Router {
   const router = express.Router();
 
@@ -2715,7 +2815,9 @@ export function createLiveCommunityRouter(): express.Router {
   });
 
   // Authenticated eligibility evaluation (never exposes room metadata to unauthenticated visitors)
-  router.get('/api/live/invite/:token', authRateLimit, requireUserSession, async (req: RouterRequest, res) => {
+  // Public: unauthenticated visitors with a valid invite link may preview the
+  // room (the handler itself answers AUTH_REQUIRED with a room preview).
+  router.get('/api/live/invite/:token', authRateLimit, async (req: RouterRequest, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!(await ensureLiveTables())) {
       res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
@@ -2978,6 +3080,114 @@ export function createLiveCommunityRouter(): express.Router {
       return;
     }
     res.json({ ok: true, roomId: room.id });
+  });
+
+  // ----- guest entry through a shared invite link (no account required) -----
+  // Public rooms only: mints a short-lived LISTENER join token bound to an
+  // ephemeral guest identity. Friends/class rooms still require a real account.
+  router.post('/api/live/invite/:token/guest', authRateLimit, async (req: RouterRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!(await ensureLiveTables())) {
+      res.status(503).json({ error: 'خدمة المجتمع غير مفعلة على الخادم.' });
+      return;
+    }
+    const rawToken = String(req.params.token || '').trim();
+    if (!SAFE_INVITE_TOKEN_RE.test(rawToken)) {
+      res.status(404).json({ error: 'رابط الدعوة غير صالح.', code: 'INVALID_LINK' });
+      return;
+    }
+    const body = (req.body || {}) as { name?: string };
+    const guestName = sanitize(body.name, 32) || 'زائر';
+    const tokenHash = hashInviteToken(rawToken);
+    const found = await query<{
+      link_id: string;
+      room_id: string;
+      max_uses: number | null;
+      use_count: number;
+      expires_at: string | null;
+      revoked_at: string | null;
+    }>(
+      `SELECT id AS link_id, room_id, max_uses, use_count, expires_at, revoked_at
+       FROM live_room_links WHERE token_hash = $1 LIMIT 1`,
+      [tokenHash]
+    );
+    const link = found.rows[0];
+    if (!link) {
+      res.status(404).json({ error: 'رابط الدعوة غير موجود.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (link.revoked_at) {
+      res.status(410).json({ error: 'تم إلغاء رابط الدعوة من قِبل المضيف.', code: 'LINK_REVOKED' });
+      return;
+    }
+    if (link.expires_at && new Date(link.expires_at).getTime() <= Date.now()) {
+      res.status(410).json({ error: 'انتهت صلاحية رابط الدعوة.', code: 'LINK_EXPIRED' });
+      return;
+    }
+    if (link.max_uses !== null && link.use_count >= link.max_uses) {
+      res.status(410).json({ error: 'استُهلكت جميع مرات استخدام هذا الرابط.', code: 'LINK_EXHAUSTED' });
+      return;
+    }
+    const room = await loadRoom(link.room_id);
+    if (!room) {
+      res.status(404).json({ error: 'الغرفة غير موجودة.', code: 'NOT_FOUND' });
+      return;
+    }
+    if (room.status === 'ended') {
+      res.status(410).json({ error: 'انتهت هذه الغرفة بالفعل.', code: 'ROOM_ENDED' });
+      return;
+    }
+    if (room.status === 'scheduled') {
+      res.status(409).json({ error: 'هذه الغرفة مجدولة ولم تبدأ بعد.', code: 'ROOM_SCHEDULED' });
+      return;
+    }
+    if (room.room_type !== 'public') {
+      res.status(403).json({ error: 'الدخول كزائر متاح للغرف العامة فقط — سجّل الدخول للغرف الخاصة.', code: 'ACCOUNT_REQUIRED' });
+      return;
+    }
+    const activeCountRes = await query<{ c: string }>(
+      `SELECT count(*)::text AS c FROM live_room_participants WHERE room_id = $1 AND left_at IS NULL`,
+      [room.id]
+    );
+    const activeCount = Math.max(getRoomLiveCount(room.id), Number(activeCountRes.rows[0]?.c) || 0);
+    if (activeCount >= room.capacity) {
+      res.status(409).json({ error: 'الغرفة ممتلئة — لا توجد أماكن متاحة حالياً.', code: 'ROOM_FULL' });
+      return;
+    }
+    const upd = await query<{ id: string }>(
+      `UPDATE live_room_links
+       SET use_count = use_count + 1, last_used_at = now()
+       WHERE id = $1
+         AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > now())
+         AND (max_uses IS NULL OR use_count < max_uses)
+       RETURNING id`,
+      [link.link_id]
+    );
+    if (upd.rows.length === 0) {
+      res.status(410).json({ error: 'تعذر استخدام الرابط — ربما انتهت صلاحيته أو حده الأقصى.', code: 'LINK_EXHAUSTED' });
+      return;
+    }
+    const guestUserId = `guest_${crypto.randomBytes(8).toString('hex')}`;
+    const joinToken = signLiveJoinToken({
+      roomId: room.id,
+      userId: guestUserId,
+      role: 'listener',
+      isModerator: false,
+    });
+    res.json({
+      ok: true,
+      roomId: room.id,
+      joinToken,
+      wsPath: '/ws/live',
+      guestUserId,
+      name: guestName,
+      room: {
+        title: room.title,
+        cefr: room.cefr,
+        topic: room.topic,
+      },
+    });
   });
 
   // =========================================================================

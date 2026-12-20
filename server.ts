@@ -32,7 +32,7 @@ import { explainAnswer, topicToMistakeCategory } from './server/explainAnswer.js
 import { createAccountRouter } from './server/accountRoutes.js';
 import { createRoleplayRouter } from './server/roleplayRoutes.js';
 import { createSupportRouter } from './server/supportAdmin.js';
-import { createLiveCommunityRouter } from './server/liveCommunity.js';
+import { createLiveCommunityRouter, resolveRoomInviteSharePreview, roomHostDisplayName } from './server/liveCommunity.js';
 import { attachLiveSignaling } from './server/liveSignaling.js';
 import { startLiveScheduler } from './server/liveScheduler.js';
 import { createSocialRouter } from './server/socialRoutes.js';
@@ -2253,6 +2253,61 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
+
+    // Room-link unfurling: /join/:token serves index.html with room-specific
+    // OpenGraph/Twitter meta (title, host, level, live count, room image) so
+    // WhatsApp/Telegram show a rich professional card instead of the homepage.
+    const escapeHtml = (s: string): string =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    app.get('/join/:token', (req, res) => {
+      void (async () => {
+        try {
+          const token = String(req.params.token || '');
+          const preview = await resolveRoomInviteSharePreview(token);
+          if (preview) {
+            const hostName = await roomHostDisplayName(preview.roomId);
+            const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim() || 'https';
+            const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+            const base = `${proto}://${host}`;
+            const shareUrl = `${base}/join/${encodeURIComponent(token)}`;
+            const imageAbs = preview.hasCover
+              ? `${base}/api/live/rooms/${encodeURIComponent(preview.roomId)}/cover`
+              : `${base}/og-image.png`;
+            const title = `${preview.title} — غرفة DeutschFlow المباشرة`;
+            const descBits = [
+              hostName ? `المضيف: ${hostName}` : '',
+              preview.cefr ? `المستوى: ${preview.cefr}` : '',
+              preview.topic ? `الموضوع: ${preview.topic}` : '',
+              preview.capacity ? `${preview.liveCount}/${preview.capacity} متصل` : '',
+              'انضم الآن بدون تسجيل دخول',
+            ].filter(Boolean);
+            const desc = descBits.join(' · ');
+            const html = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8')
+              .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(title)}</title>`)
+              .replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/, `$1${escapeHtml(title)}$2`)
+              .replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/, `$1${escapeHtml(title)}$2`)
+              .replace(/(<meta\s+property="og:description"\s+content=")[\s\S]*?(")/, `$1${escapeHtml(desc)}$2`)
+              .replace(/(<meta\s+name="twitter:description"\s+content=")[\s\S]*?(")/, `$1${escapeHtml(desc)}$2`)
+              .replace(/(<meta\s+property="og:image"\s+content=")[^"]*(")/, `$1${imageAbs}$2`)
+              .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*(")/, `$1${imageAbs}$2`)
+              .replace(/<meta\s+property="og:type"\s+content="website"\s*\/?>/, `<meta property="og:type" content="website" />\n<meta property="og:url" content="${shareUrl}" />\n<meta property="og:site_name" content="DeutschFlow" />`);
+            res.setHeader('Cache-Control', 'no-store');
+            res.type('html').send(html);
+            return;
+          }
+        } catch {
+          // fall through to plain index.html
+        }
+        const indexHtml = path.join(distDir, 'index.html');
+        if (fs.existsSync(indexHtml)) res.sendFile(indexHtml);
+        else res.status(404).send('Build output not found. Run npm run build.');
+      })();
+    });
+
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {

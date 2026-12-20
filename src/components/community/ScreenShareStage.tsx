@@ -1643,9 +1643,25 @@ export function useLessonPresenter(opts: {
         g.imageSmoothingQuality = 'high';
 
         if (source.kind === 'pptx') {
+          // PowerPoint fills the WHOLE board on every screen shape (fix: slides
+          // no longer letterbox inside tall/portrait stage frames): the canvas
+          // tracks the stage aspect (StageView sync effect) and the 16:9 slide
+          // is contained over the deck's own white page instead of dead bars.
           const slide = source.deck.slides[page - 1];
-          if (slide) {
-            renderPptxSlideToCanvas(g, slide, W, H);
+          const off = document.createElement('canvas');
+          off.width = 1920;
+          off.height = 1080;
+          const og = off.getContext('2d');
+          if (og && slide) {
+            renderPptxSlideToCanvas(og, slide, 1920, 1080);
+          }
+          g.fillStyle = '#FFFFFF';
+          g.fillRect(0, 0, W, H);
+          const s = Math.min(W / 1920, H / 1080);
+          const dw = 1920 * s;
+          const dh = 1080 * s;
+          if (og) {
+            g.drawImage(off, (W - dw) / 2, (H - dh) / 2, dw, dh);
           }
         } else if (source.kind === 'text') {
           const grad = g.createLinearGradient(0, 0, W, H);
@@ -1715,7 +1731,7 @@ export function useLessonPresenter(opts: {
       cancelled = true;
       if (preloadTimer !== null) window.clearTimeout(preloadTimer);
     };
-  }, [source, page, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
+  }, [source, page, stageAspect, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
 
   // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
   const anyVideoPlaying = videoPlaying || boardVideos.some((v) => !v.el.paused);
@@ -3627,7 +3643,7 @@ export const ScreenShareStage: React.FC<{
   // ALWAYS sync board canvas resolution to the EXACT viewport pixel ratio (no Math.max(480,h) clamp!)
   // This completely eliminates the dead left/right strips on ultrawide tablets/desktops for boards, images, and videos!
   useEffect(() => {
-    if (!isMine || !presenter.source || presenter.source.kind !== 'board') {
+    if (!isMine || !presenter.source || (presenter.source.kind !== 'board' && presenter.source.kind !== 'pptx')) {
       return;
     }
     const vp = viewportRef.current;
@@ -3956,6 +3972,13 @@ export const ScreenShareStage: React.FC<{
 
   const slideLabel = frame?.label || activeShare.lastLabel || activeShare.title;
   const fallbackDataUrl = frame?.dataUrl || activeShare.lastFrame || '';
+  // File-mode viewers render the presenter's high-quality canvas snapshot with
+  // the SAME fit logic as the presenter's own board (portrait → fit-width
+  // scroll, landscape → contain) so every listener sees exactly what the
+  // presenter sees — never a letterboxed vertical strip.
+  const [fileSnapshotPortrait, setFileSnapshotPortrait] = useState(false);
+  const viewerSnapshotMode = !isMine && activeShare.mode === 'file' && Boolean(fallbackDataUrl);
+  const viewerSnapshotScroll = viewerSnapshotMode && fileSnapshotPortrait;
   const currentTheme = presenter.source?.kind === 'board' ? presenter.source.theme : 'dark';
   const showDeepMediaBackdrop = Boolean(hasFullStageVideo) || (presenter.stickers.length === 1 && presenter.boardVideos.length === 0);
 
@@ -4030,7 +4053,7 @@ export const ScreenShareStage: React.FC<{
                 : '#030D14',
           }}
           className={`relative flex justify-center w-full flex-1 min-h-0 ${
-            isScrollableFit
+            isScrollableFit || viewerSnapshotScroll
               ? 'items-start overflow-y-auto overflow-x-hidden'
               : 'items-center overflow-hidden'
           } ${
@@ -4075,7 +4098,6 @@ export const ScreenShareStage: React.FC<{
                     : 'touch-none h-full w-full'
                 }`}
               />
-
               {/* Presenter Interactive Reveal Curtain Handle */}
               {presenter.curtainOpen && !presenter.spotlightStickerId ? (
                 <div
@@ -4330,7 +4352,27 @@ export const ScreenShareStage: React.FC<{
             </div>
           ) : (
             <>
-              {activeVideoStream ? (
+              {/* File mode: the presenter's canvas snapshot IS the board — same
+                  fit, same quality, synced on every page/zoom/ink change. The
+                  WebRTC track is only the instant fallback while frames load
+                  (its fixed aspect would letterbox portrait files into a strip). */}
+              {fallbackDataUrl && (activeShare.mode === 'file' || !activeVideoStream) ? (
+                <img
+                  key={fallbackDataUrl.slice(-48)}
+                  src={fallbackDataUrl}
+                  alt={slideLabel || activeShare.title}
+                  onLoad={(e) => {
+                    const el = e.currentTarget;
+                    setFileSnapshotPortrait(el.naturalHeight > el.naturalWidth * 1.02);
+                  }}
+                  className={
+                    viewerSnapshotScroll
+                      ? 'w-full h-auto select-none'
+                      : 'h-full w-full object-contain select-none'
+                  }
+                />
+              ) : null}
+              {activeVideoStream && !(activeShare.mode === 'file' && fallbackDataUrl) ? (
                 <video
                   key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
                   ref={videoRef}
@@ -4347,14 +4389,7 @@ export const ScreenShareStage: React.FC<{
                   }`}
                 />
               ) : null}
-              {!videoReady && fallbackDataUrl ? (
-                <img
-                  src={fallbackDataUrl}
-                  alt={slideLabel || activeShare.title}
-                  className="h-full w-full max-h-[var(--df-stage-max-h,72vh)] object-contain"
-                />
-              ) : null}
-              {!videoReady && !fallbackDataUrl ? (
+              {!fallbackDataUrl && !activeVideoStream ? (
                 <div className="flex flex-col items-center gap-2 text-center px-4 text-white/65">
                   <MonitorUp className="h-8 w-8 text-[#3EF2DF] animate-pulse" />
                   <p className="text-xs font-bold">{slideLabel || activeShare.title}</p>
@@ -4366,6 +4401,24 @@ export const ScreenShareStage: React.FC<{
 
         {/* Non-scrolling HUD layer: pinned directly inside screen bounds so Pen Orb + Page/Zoom/Fit NEVER vanish in fit-width or fullscreen */}
         <div ref={hudLayerRef} className="pointer-events-none absolute inset-0 z-30">
+        {/* Floating fullscreen toggle — presenter AND viewers; tap the screen to reveal it */}
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => {
+            setExpanded((v) => !v);
+            revealVideoControls(3200);
+          }}
+          className={`pointer-events-auto absolute end-2.5 bottom-2.5 z-40 grid h-9 w-9 place-items-center rounded-full border shadow-xl transition ${
+            expanded
+              ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
+              : 'border-white/25 bg-[#041824]/90 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
+          } ${videoControlsVisible || expanded ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+          title={expanded ? t.collapse : t.expand}
+          aria-label={expanded ? t.collapse : t.expand}
+        >
+          {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        </button>
         {/* Close Spotlight Lightbox Button */}
         {hasInteractiveBoard && presenter.spotlightStickerId ? (
           <button
