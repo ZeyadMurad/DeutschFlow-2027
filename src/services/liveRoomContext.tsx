@@ -1502,6 +1502,15 @@ export const LiveRoomProvider: React.FC<{
           // best-effort
         }
       }
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('df_guest_session_v1') === '1') {
+        sessionStorage.removeItem('df_guest_session_v1');
+        try {
+          sessionStorage.removeItem('df_direct_join_token_v1');
+        } catch {
+          // ignore
+        }
+        window.location.replace('/');
+      }
     },
     [finishSession, resetScreenState, stopRecorderCleanup]
   );
@@ -1515,6 +1524,15 @@ export const LiveRoomProvider: React.FC<{
     setClosed(null);
     setMyIsModerator(false);
     setIncomingStageInvite(null);
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('df_guest_session_v1') === '1') {
+      sessionStorage.removeItem('df_guest_session_v1');
+      try {
+        sessionStorage.removeItem('df_direct_join_token_v1');
+      } catch {
+        // ignore
+      }
+      window.location.replace('/');
+    }
   }, [resetScreenState]);
 
   // --- Camera publishing, switching & host moderation (§3 & §4) ---

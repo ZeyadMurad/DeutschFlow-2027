@@ -12,6 +12,8 @@ import {
 import {
   acceptRoomInviteLink,
   inspectRoomInviteLink,
+  joinRoomInviteAsGuest,
+  stashDirectJoin,
   type RoomInvitePreviewResponse,
 } from '../../services/liveCommunityApi';
 import type { UILanguage } from '../../types/media';
@@ -46,6 +48,9 @@ const T = {
     browseRooms: 'استعراض الغرف المباشرة',
     goFriends: 'فتح قائمة الأصدقاء',
     close: 'إغلاق',
+    guestHint: 'لديك رابط غرفة — أدخل اسمك وادخل مباشرة بدون تسجيل دخول. عند خروجك أو انتهاء الغرفة ستُعاد إلى صفحة البداية.',
+    guestNamePh: 'اسمك في الغرفة',
+    guestJoin: 'الدخول كزائر',
   },
   en: {
     checking: 'Checking room invitation…',
@@ -67,6 +72,9 @@ const T = {
     browseRooms: 'Browse Live Rooms',
     goFriends: 'Go to Friends',
     close: 'Close',
+    guestHint: 'You have a room link — enter your name and join directly without signing in. On exit or when the room ends you return to the landing page.',
+    guestNamePh: 'Your name in the room',
+    guestJoin: 'Join as guest',
   },
   de: {
     checking: 'Einladungslink wird geprüft…',
@@ -88,6 +96,9 @@ const T = {
     browseRooms: 'Live-Räume ansehen',
     goFriends: 'Zu den Freunden',
     close: 'Schließen',
+    guestHint: 'Du hast einen Raum-Link — gib deinen Namen ein und tritt ohne Anmeldung direkt bei. Beim Verlassen oder Raumende kehrst du zur Startseite zurück.',
+    guestNamePh: 'Dein Name im Raum',
+    guestJoin: 'Als Gast beitreten',
   },
 } as const;
 
@@ -104,6 +115,14 @@ export const RoomInviteGateModal: React.FC<RoomInviteGateModalProps> = ({
   const [joining, setJoining] = useState(false);
   const [info, setInfo] = useState<RoomInvitePreviewResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [guestName, setGuestName] = useState('');
+  const [isAuthed] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem('df_biometric_session_v1'));
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     if (!token) return;
@@ -157,7 +176,19 @@ export const RoomInviteGateModal: React.FC<RoomInviteGateModalProps> = ({
     setJoining(true);
     setErrorMsg('');
     try {
-      const res = await acceptRoomInviteLink(token);
+      if (isAuthed) {
+        const res = await acceptRoomInviteLink(token);
+        onEnterRoom(res.roomId);
+        return;
+      }
+      // Guest path: name-only entry, server mints a short-lived listener token
+      const res = await joinRoomInviteAsGuest(token, guestName.trim() || 'زائر');
+      stashDirectJoin({ roomId: res.roomId, joinToken: res.joinToken, room: res.room });
+      try {
+        sessionStorage.setItem('df_guest_session_v1', '1');
+      } catch {
+        // ignore
+      }
       onEnterRoom(res.roomId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t.errInvalid);
@@ -215,6 +246,34 @@ export const RoomInviteGateModal: React.FC<RoomInviteGateModalProps> = ({
             >
               {joining ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               <span>{joining ? t.joining : t.joinNow}</span>
+            </button>
+          </div>
+        ) : !isAuthed && info?.code === 'AUTH_REQUIRED' ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[#3EF2DF]/25 bg-[#041B18] p-4 space-y-1.5">
+              <p className="text-base font-extrabold text-white">{info?.room?.title || t.readyTitle}</p>
+              <p className="text-xs leading-relaxed text-white/70">{t.guestHint}</p>
+            </div>
+            {errorMsg ? (
+              <p className="rounded-xl bg-red-950/70 border border-red-400/40 px-3 py-2 text-xs text-red-200">
+                {errorMsg}
+              </p>
+            ) : null}
+            <input
+              value={guestName}
+              onChange={(e) => setGuestName(e.target.value)}
+              placeholder={t.guestNamePh}
+              maxLength={24}
+              className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition focus:border-[#3EF2DF]/60"
+            />
+            <button
+              type="button"
+              disabled={joining}
+              onClick={() => void handleJoin()}
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#3EF2DF] to-[#2BC9B7] py-3 text-sm font-extrabold text-[#041B18] shadow-lg disabled:opacity-60"
+            >
+              {joining ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
+              <span>{joining ? t.joining : t.guestJoin}</span>
             </button>
           </div>
         ) : (

@@ -46,6 +46,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Turtle,
   Type,
   Undo2,
   Unlock,
@@ -55,6 +56,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import type { ActiveScreenShare } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
 import {
@@ -81,6 +83,11 @@ import {
   renderDocxPageToCanvas,
   type ParsedDocxDocument,
 } from './docxParser';
+import {
+  alignSlowNewsEpisode,
+  fetchSlowNews,
+  type SlowNewsItem,
+} from '../../services/phase3Api';
 
 const T_SHARE = {
   ar: {
@@ -162,6 +169,16 @@ const T_SHARE = {
     docLegacyHint: 'ملفات .doc القديمة غير مدعومة مباشرة؛ احفظ الملف بصيغة .docx أو PDF.',
     close: 'إغلاق',
     toolRadial: 'أدوات السبورة',
+    toolDwNews: 'أخبار DW البطيئة',
+    dwTitle: 'أخبار DW البطيئة',
+    dwSubtitle: 'استمع مع النص المتزامن على السبورة',
+    dwLoading: 'جاري تحميل الأخبار…',
+    dwError: 'تعذر تحميل أخبار DW الآن — حاول لاحقاً.',
+    dwNoSync: 'النص المتزامن لهذا الخبر غير متاح حالياً — اختر خبراً آخر.',
+    dwPreparing: 'جاري التحضير…',
+    dwShowBoard: 'عرض على السبورة ↗',
+    dwEndBoard: 'إنهاء العرض',
+    dwLiveBoard: 'نص متزامن حي',
     toolAddPage: 'إضافة صفحة جديدة',
     toolDeletePage: 'حذف هذه الصفحة',
     toolCurtain: 'ستارة الشرح',
@@ -256,6 +273,16 @@ const T_SHARE = {
     docLegacyHint: 'Legacy .doc format is unsupported; save/export as .docx or .pdf.',
     close: 'Close',
     toolRadial: 'Studio Tools',
+    toolDwNews: 'DW Slow News',
+    dwTitle: 'DW Slow News',
+    dwSubtitle: 'Listen with synced text on the board',
+    dwLoading: 'Loading episodes…',
+    dwError: 'Could not load DW news right now — try later.',
+    dwNoSync: 'Synced text unavailable for this episode — pick another.',
+    dwPreparing: 'Preparing…',
+    dwShowBoard: 'Show on board ↗',
+    dwEndBoard: 'End board show',
+    dwLiveBoard: 'Live synced text',
     toolAddPage: 'Add New Page',
     toolDeletePage: 'Delete This Page',
     toolCurtain: 'Reveal Curtain',
@@ -350,6 +377,16 @@ const T_SHARE = {
     docLegacyHint: 'Altes .doc-Format wird nicht unterstützt — bitte als .docx oder .pdf speichern.',
     close: 'Schließen',
     toolRadial: 'Tafel-Werkzeuge',
+    toolDwNews: 'DW Langsame Nachrichten',
+    dwTitle: 'DW Langsame Nachrichten',
+    dwSubtitle: 'Mit synchronem Text auf der Tafel',
+    dwLoading: 'Beiträge werden geladen…',
+    dwError: 'DW-Nachrichten konnten nicht geladen werden.',
+    dwNoSync: 'Kein synchroner Text für diesen Beitrag verfügbar.',
+    dwPreparing: 'Wird vorbereitet…',
+    dwShowBoard: 'Auf der Tafel zeigen ↗',
+    dwEndBoard: 'Tafelshow beenden',
+    dwLiveBoard: 'Live-synchroner Text',
     toolAddPage: 'Neue Seite',
     toolDeletePage: 'Diese Seite löschen',
     toolCurtain: 'Abdeckvorhang',
@@ -468,6 +505,14 @@ export type PresentationSource =
       body: string;
       theme: BoardTheme;
       template?: BoardTemplate;
+    }
+  | {
+      kind: 'news';
+      title: string;
+      segments: Array<{ tSec: number; endSec?: number; textDe: string }>;
+      audioUrl: string;
+      episodeId: string;
+      numPages: number;
     };
 
 const BROADCAST_COLORS = [
@@ -854,6 +899,17 @@ export function useLessonPresenter(opts: {
 
   // PPTX slide audio playback state
   const [slideAudioPlaying, setSlideAudioPlaying] = useState(false);
+
+  // --- DW slow-news board broadcast (karaoke text synced to audio) ---
+  const newsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const newsCtxRef = useRef<AudioContext | null>(null);
+  const newsWorkletRef = useRef<{ dispose: () => void } | null>(null);
+  const newsTimeRef = useRef(0);
+  const newsPlayingRef = useRef(false);
+  const newsTickRef = useRef<number | null>(null);
+  const [newsTime, setNewsTime] = useState(0);
+  const [newsPlaying, setNewsPlaying] = useState(false);
+
 
   // 4-Layer Pipeline: base (slide/bg/pdf/pptx/docx) -> composite (base + stickers/videos + text + ink) -> canvas
   const stageSizeRef = useRef({ w: STAGE_HD_W, h: STAGE_HD_H });
@@ -1401,13 +1457,33 @@ export function useLessonPresenter(opts: {
       lastFrameSentRef.current = now;
       inkDirtyRef.current = false;
       const quality = budget?.webpQuality ?? 0.72;
+      const portraitPage = canvas.height > canvas.width * 1.05;
+      const encodeQuality = portraitPage ? Math.max(0.8, quality) : quality;
+      let encodeCanvas: HTMLCanvasElement = canvas;
+      if (portraitPage && canvas.height > 1800) {
+        try {
+          const scale = Math.min(1, 1200 / canvas.width);
+          const tmp = document.createElement('canvas');
+          tmp.width = Math.round(canvas.width * scale);
+          tmp.height = Math.round(canvas.height * scale);
+          const tg = tmp.getContext('2d');
+          if (tg) {
+            tg.imageSmoothingEnabled = true;
+            tg.imageSmoothingQuality = 'high';
+            tg.drawImage(canvas, 0, 0, tmp.width, tmp.height);
+            encodeCanvas = tmp;
+          }
+        } catch {
+          encodeCanvas = canvas;
+        }
+      }
       const label = currentLabel();
       const startedAt = performance.now();
 
-      if (typeof canvas.toBlob === 'function') {
+      if (typeof encodeCanvas.toBlob === 'function') {
         snapshotBusyRef.current = true;
         try {
-          canvas.toBlob(
+          encodeCanvas.toBlob(
             (blob) => {
               if (!blob) {
                 snapshotBusyRef.current = false;
@@ -1435,7 +1511,7 @@ export function useLessonPresenter(opts: {
               reader.readAsDataURL(blob);
             },
             'image/webp',
-            quality
+            encodeQuality
           );
           return;
         } catch {
@@ -1444,7 +1520,7 @@ export function useLessonPresenter(opts: {
       }
 
       try {
-        const url = canvas.toDataURL('image/webp', quality);
+        const url = encodeCanvas.toDataURL('image/webp', encodeQuality);
         pushScreenFrame(url, label);
       } catch {
         // ignore
@@ -1460,6 +1536,8 @@ export function useLessonPresenter(opts: {
     flushComposite(true, 0);
   }, [
     source,
+    newsTime,
+    newsPlaying,
     stickers,
     boardVideos,
     activeVideoId,
@@ -1618,6 +1696,98 @@ export function useLessonPresenter(opts: {
             g.fillText(source.title, base.width / 2, base.height / 2);
           }
         }
+      } else if (source.kind === 'news') {
+        setStageResolution(STAGE_HD_W, STAGE_HD_H);
+        const { base } = ensureCanvases();
+        const g = base.getContext('2d');
+        if (!g) return;
+        const W = base.width;
+        const H = base.height;
+        const uiScale = W / 1280;
+        const grad = g.createLinearGradient(0, 0, W, H);
+        grad.addColorStop(0, '#04202C');
+        grad.addColorStop(1, '#03231E');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, W, H);
+        g.textAlign = 'start';
+        g.fillStyle = '#3EF2DF';
+        g.font = `800 ${Math.round(30 * uiScale)}px system-ui, -apple-system, sans-serif`;
+        g.fillText('🐢 DW — Langsam gesprochene Nachrichten', 54 * uiScale, 66 * uiScale, W - 108 * uiScale);
+        // top player bar: audio state + time + episode title
+        g.fillStyle = 'rgba(62,242,223,0.12)';
+        drawRoundedRect(g, 54 * uiScale, 92 * uiScale, W - 108 * uiScale, 64 * uiScale, 18 * uiScale);
+        g.fill();
+        const playingNow = newsPlayingRef.current;
+        const cx = 100 * uiScale;
+        const cy = 124 * uiScale;
+        g.fillStyle = '#E5B94F';
+        g.beginPath();
+        if (playingNow) {
+          g.fillRect(cx - 12 * uiScale, cy - 15 * uiScale, 9 * uiScale, 30 * uiScale);
+          g.fillRect(cx + 5 * uiScale, cy - 15 * uiScale, 9 * uiScale, 30 * uiScale);
+        } else {
+          g.moveTo(cx - 11 * uiScale, cy - 15 * uiScale);
+          g.lineTo(cx + 17 * uiScale, cy);
+          g.lineTo(cx - 11 * uiScale, cy + 15 * uiScale);
+          g.closePath();
+        }
+        g.fill();
+        const tNow = newsTimeRef.current;
+        const mm = Math.floor(tNow / 60);
+        const ss = Math.floor(tNow % 60);
+        g.fillStyle = '#F8F6EF';
+        g.font = `700 ${Math.round(24 * uiScale)}px ui-monospace, SFMono-Regular, monospace`;
+        g.fillText(`${mm}:${String(ss).padStart(2, '0')}`, 134 * uiScale, 132 * uiScale);
+        g.fillStyle = 'rgba(248,246,239,0.75)';
+        g.font = `600 ${Math.round(22 * uiScale)}px system-ui, -apple-system, sans-serif`;
+        g.textAlign = 'end';
+        g.fillText(source.title, W - 80 * uiScale, 130 * uiScale, W / 2 - 40 * uiScale);
+        g.textAlign = 'start';
+        // karaoke segments window around the active segment
+        const segs = source.segments;
+        let activeIdx = -1;
+        for (let i = 0; i < segs.length; i++) {
+          const sg = segs[i];
+          if (tNow >= sg.tSec && tNow < (sg.endSec || sg.tSec + 6)) {
+            activeIdx = i;
+            break;
+          }
+        }
+        if (activeIdx < 0) {
+          for (let i = 0; i < segs.length; i++) {
+            if (segs[i].tSec > tNow) {
+              activeIdx = i;
+              break;
+            }
+          }
+          if (activeIdx < 0) activeIdx = Math.max(0, segs.length - 1);
+        }
+        const fontSize = Math.round(30 * uiScale);
+        const lineH = fontSize * 1.6;
+        const maxVisible = Math.max(3, Math.floor((H - 210 * uiScale) / lineH));
+        const startIdx = Math.max(0, Math.min(activeIdx - Math.floor(maxVisible / 2), Math.max(0, segs.length - maxVisible)));
+        let y = 208 * uiScale;
+        g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+        for (let i = startIdx; i < Math.min(segs.length, startIdx + maxVisible); i++) {
+          const seg = segs[i];
+          const isActive = i === activeIdx;
+          const wrapped = wrapCanvasLines(g, seg.textDe, W - 200 * uiScale);
+          if (isActive) {
+            g.fillStyle = 'rgba(229,185,79,0.28)';
+            g.fillRect(70 * uiScale, y - fontSize, W - 140 * uiScale, wrapped.length * lineH + fontSize * 0.7);
+            g.fillStyle = '#FFE9A8';
+          } else {
+            g.fillStyle = 'rgba(248,246,239,0.62)';
+          }
+          for (const ln of wrapped) {
+            g.fillText(ln, 96 * uiScale, y, W - 192 * uiScale);
+            y += lineH;
+          }
+          y += fontSize * 0.5;
+        }
+        g.fillStyle = 'rgba(62,242,223,0.55)';
+        g.font = `600 ${Math.round(18 * uiScale)}px system-ui, -apple-system, sans-serif`;
+        g.fillText('DW Deutsch lernen · تدريب السمع — النص متزامن مع الصوت', 54 * uiScale, H - 40 * uiScale);
       } else if (source.kind === 'docx') {
         const docW = 1654;
         const docH = 2339;
@@ -1731,7 +1901,7 @@ export function useLessonPresenter(opts: {
       cancelled = true;
       if (preloadTimer !== null) window.clearTimeout(preloadTimer);
     };
-  }, [source, page, stageAspect, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
+  }, [source, page, newsTime, newsPlaying, stageAspect, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
 
   // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
   const anyVideoPlaying = videoPlaying || boardVideos.some((v) => !v.el.paused);
@@ -1798,6 +1968,7 @@ export function useLessonPresenter(opts: {
     }
     setSlideAudioPlaying(false);
   }, []);
+
 
   const captureVideoPoster = useCallback((vid: HTMLVideoElement): HTMLCanvasElement | null => {
     if (vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return null;
@@ -2055,6 +2226,177 @@ export function useLessonPresenter(opts: {
     },
     [ensureCanvases, redrawInkLayer, startCustomScreenStream]
   );
+
+  const stopNewsAudio = useCallback(() => {
+    if (newsTickRef.current !== null) {
+      window.clearInterval(newsTickRef.current);
+      newsTickRef.current = null;
+    }
+    if (newsAudioRef.current) {
+      try {
+        newsAudioRef.current.pause();
+        newsAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      newsAudioRef.current = null;
+    }
+    try {
+      newsWorkletRef.current?.dispose();
+    } catch {
+      // ignore
+    }
+    newsWorkletRef.current = null;
+    if (newsCtxRef.current) {
+      try {
+        void newsCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      newsCtxRef.current = null;
+    }
+    newsPlayingRef.current = false;
+    setNewsPlaying(false);
+    newsTimeRef.current = 0;
+    setNewsTime(0);
+    void setMediaAudioTrack(null);
+  }, [setMediaAudioTrack]);
+
+  const playNewsEpisode = useCallback(
+    async (
+      ep: { title: string; audioUrl: string },
+      segments: Array<{ tSec: number; endSec?: number; textDe: string }>
+    ): Promise<boolean> => {
+      stopNewsAudio();
+      const ok = await beginPresentingSource({
+        kind: 'news',
+        title: ep.title,
+        segments,
+        audioUrl: ep.audioUrl,
+        episodeId: ep.title,
+        numPages: 1,
+      });
+      if (!ok) return false;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const actx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
+        if (actx) {
+          if (actx.state === 'suspended') {
+            await actx.resume().catch(() => undefined);
+          }
+          const aud = new Audio();
+          aud.crossOrigin = 'anonymous';
+          aud.src = ep.audioUrl;
+          newsAudioRef.current = aud;
+          const srcNode = actx.createMediaElementSource(aud);
+          const monitorGain = actx.createGain();
+          monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.42 : 0.6;
+          srcNode.connect(monitorGain);
+          monitorGain.connect(actx.destination);
+          const dest = actx.createMediaStreamDestination();
+          srcNode.connect(dest);
+          const audioTrack = dest.stream.getAudioTracks()[0] || null;
+          const worklet = await createPcmWorkletCapture({
+            ctx: actx,
+            source: srcNode,
+            targetSr: 24000,
+            frameSamples: 480,
+            highPass: false,
+            onFrame: (frame, sr) => {
+              pushMediaAudioFrameRef.current?.(frame, null, sr);
+            },
+          });
+          newsWorkletRef.current = worklet;
+          newsCtxRef.current = actx;
+          await setMediaAudioTrack(audioTrack);
+          aud.ontimeupdate = () => {
+            newsTimeRef.current = aud.currentTime || 0;
+            setNewsTime(newsTimeRef.current);
+          };
+          aud.onended = () => {
+            stopNewsAudio();
+          };
+          newsPlayingRef.current = true;
+          setNewsPlaying(true);
+          try {
+            await aud.play();
+          } catch {
+            newsPlayingRef.current = false;
+            setNewsPlaying(false);
+          }
+          newsTickRef.current = window.setInterval(() => {
+            newsTimeRef.current = newsAudioRef.current?.currentTime || newsTimeRef.current;
+            setNewsTime(newsTimeRef.current);
+          }, 400);
+        }
+      } catch {
+        // audio graph failed — board still shows the text
+      }
+      flushComposite(true, 0);
+      return true;
+    },
+    [beginPresentingSource, flushComposite, setMediaAudioTrack, stopNewsAudio]
+  );
+
+  const pauseNewsAudio = useCallback(() => {
+    try {
+      newsAudioRef.current?.pause();
+    } catch {
+      // ignore
+    }
+    newsPlayingRef.current = false;
+    setNewsPlaying(false);
+    flushComposite(true, 0);
+  }, [flushComposite]);
+
+  const resumeNewsAudio = useCallback(async () => {
+    const aud = newsAudioRef.current;
+    if (!aud) return;
+    try {
+      if (newsCtxRef.current?.state === 'suspended') {
+        await newsCtxRef.current.resume().catch(() => undefined);
+      }
+      await aud.play();
+      newsPlayingRef.current = true;
+      setNewsPlaying(true);
+      flushComposite(true, 0);
+    } catch {
+      // ignore
+    }
+  }, [flushComposite]);
+
+  const seekNews = useCallback(
+    (tSec: number) => {
+      const aud = newsAudioRef.current;
+      if (!aud) return;
+      try {
+        aud.currentTime = Math.max(0, tSec - 0.2);
+        newsTimeRef.current = aud.currentTime;
+        setNewsTime(newsTimeRef.current);
+        flushComposite(true, 0);
+      } catch {
+        // ignore
+      }
+    },
+    [flushComposite]
+  );
+
+  // Leaving the news board (any other source) tears the broadcast audio down.
+  useEffect(() => {
+    if (sourceRef.current && sourceRef.current.kind !== 'news') {
+      stopNewsAudio();
+    }
+  }, [source, stopNewsAudio]);
+
+  useEffect(
+    () => () => {
+      stopNewsAudio();
+    },
+    [stopNewsAudio]
+  );
+
 
   // Append 1 or more images as draggable, resizable stickers (NEVER wipes existing videos or stickers!)
   const addImagesToBoard = useCallback(
@@ -3357,6 +3699,13 @@ export function useLessonPresenter(opts: {
     activeSlideNotes,
     activeSlideHasAudio,
     slideAudioPlaying,
+    newsPlaying,
+    newsTime,
+    playNewsEpisode,
+    pauseNewsAudio,
+    resumeNewsAudio,
+    seekNews,
+    stopNewsAudio,
     toggleSlideAudio,
   };
 }
@@ -3457,7 +3806,7 @@ export const ScreenShareStage: React.FC<{
   const [expanded, setExpanded] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [radialOpen, setRadialOpen] = useState(false);
-  const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | 'timer' | null>(null);
+  const [openFlyout, setOpenFlyout] = useState<'pen' | 'highlighter' | 'shapes' | 'theme' | 'timer' | 'dwnews' | null>(null);
   const [textDraftPos, setTextDraftPos] = useState<{ x: number; y: number; editId?: string } | null>(null);
   const [textDraft, setTextDraft] = useState('');
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -3468,6 +3817,12 @@ export const ScreenShareStage: React.FC<{
   const videoHideTimerRef = useRef<number | null>(null);
   const pageToastTimerRef = useRef<number | null>(null);
   const tapStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  // DW slow-news flyout state
+  const [dwEpisodes, setDwEpisodes] = useState<SlowNewsItem[]>([]);
+  const [dwLoading, setDwLoading] = useState(false);
+  const [dwError, setDwError] = useState<string | null>(null);
+  const [dwBusyId, setDwBusyId] = useState<string | null>(null);
+  const dwLoadedRef = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isRtl = lang === 'ar' || (typeof document !== 'undefined' && document.documentElement.dir === 'rtl');
@@ -3493,6 +3848,51 @@ export const ScreenShareStage: React.FC<{
   } | null>(null);
 
   const activeVideoStream = isMine ? localStream : remoteStream;
+
+  // Load DW slow-news episodes the first time the flyout opens
+  useEffect(() => {
+    if (openFlyout !== 'dwnews' || dwLoadedRef.current) return;
+    dwLoadedRef.current = true;
+    setDwLoading(true);
+    setDwError(null);
+    fetchSlowNews()
+      .then((res) => {
+        setDwEpisodes(res.items || []);
+        setDwLoading(false);
+      })
+      .catch(() => {
+        setDwError(t.dwError);
+        setDwLoading(false);
+      });
+  }, [openFlyout, t.dwError]);
+
+  const pickDwEpisode = async (ep: SlowNewsItem) => {
+    if (dwBusyId || presenter.source?.kind === 'news') return;
+    setDwBusyId(ep.id);
+    try {
+      const res = await alignSlowNewsEpisode({ id: ep.id, audioUrl: ep.audioUrl, articleUrl: ep.articleUrl });
+      if (res.available && res.segments && res.segments.length > 0) {
+        const ok = await presenter.playNewsEpisode({ title: ep.titleDe, audioUrl: ep.audioUrl }, res.segments);
+        if (ok) setOpenFlyout(null);
+      } else {
+        setDwError(t.dwNoSync);
+      }
+    } catch {
+      setDwError(t.dwError);
+    } finally {
+      setDwBusyId(null);
+    }
+  };
+
+  // Fullscreen mode: Esc always returns to the stage-in-hall view
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
 
   useEffect(() => {
     setVideoReady(false);
@@ -3990,14 +4390,8 @@ export const ScreenShareStage: React.FC<{
     ) || null;
   const selectedVideoBox = selectedVideoItem ? selectedVideoItem.box : null;
 
-  return (
-    <div
-      className={
-        expanded
-          ? 'fixed inset-0 z-[95] flex flex-col bg-[#03131D] text-white p-1 sm:p-2'
-          : 'h-full w-full flex flex-col min-h-0 overflow-hidden rounded-lg bg-[#030D14]'
-      }
-    >
+  const stageInner = (
+    <div className="flex h-full w-full flex-col min-h-0 overflow-hidden text-white">
       {/* Hidden device file inputs */}
       <input
         ref={addImageInputRef}
@@ -4677,6 +5071,16 @@ export const ScreenShareStage: React.FC<{
                       },
                     },
                     {
+                      key: 'dwnews',
+                      title: t.toolDwNews,
+                      icon: <Turtle className="h-3.5 w-3.5" />,
+                      active: presenter.source?.kind === 'news',
+                      onClick: () => {
+                        setOpenFlyout('dwnews');
+                        setRadialOpen(false);
+                      },
+                    },
+                    {
                       key: 'docs',
                       title: t.toolPptPdf,
                       icon: <FileText className="h-3.5 w-3.5" />,
@@ -4748,6 +5152,78 @@ export const ScreenShareStage: React.FC<{
               : null}
 
             {/* Floating Flyout Popovers (Pen, Highlighter, Shapes, Theme/Layout/Files, Lesson Timer) */}
+            {openFlyout === 'dwnews' ? (
+              <div className="me-2 flex max-h-[62vh] w-72 flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#03131D]/95 shadow-2xl backdrop-blur-md">
+                <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <Turtle className="h-4 w-4 text-[#3EF2DF]" />
+                    <div className="flex flex-col">
+                      <span className="text-[11px] font-extrabold text-white">{t.dwTitle}</span>
+                      <span className="text-[9px] text-white/55">{t.dwSubtitle}</span>
+                    </div>
+                  </div>
+                  {presenter.source?.kind === 'news' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        presenter.stopNewsAudio();
+                        setOpenFlyout(null);
+                      }}
+                      className="rounded-full bg-red-600/80 px-2.5 py-1 text-[9px] font-bold text-white hover:bg-red-600"
+                    >
+                      {t.dwEndBoard}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="flex-1 overflow-y-auto p-2">
+                  {dwLoading ? (
+                    <div className="py-6 text-center text-[11px] text-white/60">{t.dwLoading}</div>
+                  ) : dwError ? (
+                    <div className="py-4 text-center text-[11px] font-bold text-amber-300">{dwError}</div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {dwEpisodes.map((ep) => (
+                        <button
+                          key={ep.id}
+                          type="button"
+                          disabled={dwBusyId === ep.id || Boolean(presenter.source && presenter.source.kind === 'news')}
+                          onClick={() => void pickDwEpisode(ep)}
+                          className={`flex flex-col items-start gap-0.5 rounded-xl border px-2.5 py-2 text-start transition ${
+                            dwBusyId === ep.id
+                              ? 'border-[#F3CF68]/60 bg-[#E5B94F]/15'
+                              : 'border-white/10 bg-white/5 hover:border-[#3EF2DF]/50 hover:bg-[#3EF2DF]/10'
+                          } disabled:opacity-60`}
+                        >
+                          <span className="text-[11px] font-bold text-white">🐢 {ep.titleDe}</span>
+                          <span className="text-[9px] text-white/45">
+                            {ep.pubDate ? new Date(ep.pubDate).toISOString().slice(0, 10) : 'DW'} · DW Deutsch lernen
+                          </span>
+                          <span className="text-[9px] font-bold text-[#3EF2DF]">
+                            {dwBusyId === ep.id ? t.dwPreparing : t.dwShowBoard}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {presenter.source?.kind === 'news' ? (
+                  <div className="flex items-center gap-2 border-t border-white/10 px-2.5 py-2">
+                    <button
+                      type="button"
+                      onClick={() => (presenter.newsPlaying ? presenter.pauseNewsAudio() : void presenter.resumeNewsAudio())}
+                      className="grid h-8 w-8 place-items-center rounded-full bg-[#E5B94F] text-[#041B18] shadow"
+                    >
+                      {presenter.newsPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    </button>
+                    <span className="text-[10px] font-bold text-white/80">
+                      {Math.floor(presenter.newsTime / 60)}:{String(Math.floor(presenter.newsTime % 60)).padStart(2, '0')}
+                    </span>
+                    <span className="ms-auto text-[9px] font-bold text-[#3EF2DF]/80">{t.dwLiveBoard}</span>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {openFlyout === 'pen' ? (
               <div className="me-2 flex flex-col gap-1.5 rounded-2xl border border-white/15 bg-[#03131D]/92 p-2 backdrop-blur-md shadow-2xl">
                 <div className="flex items-center gap-1">
@@ -5371,7 +5847,21 @@ export const ScreenShareStage: React.FC<{
       ) : null}
     </div>
   );
-};
+
+  // Fullscreen board: teleport to <body> so the fill cannot be trapped by any
+  // parent stacking context — the collapse button is always visible on top.
+  if (expanded && typeof document !== 'undefined') {
+    return createPortal(
+      <div className="fixed inset-0 z-[9999] flex flex-col bg-[#03131D] text-white p-1 sm:p-2">{stageInner}</div>,
+      document.body
+    );
+  }
+  return (
+    <div className="h-full w-full flex-col min-h-0 overflow-hidden rounded-lg bg-[#030D14] text-white">
+      {stageInner}
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Screen / Whiteboard / PPTX / PDF / Multi-Image / Video Picker Modal

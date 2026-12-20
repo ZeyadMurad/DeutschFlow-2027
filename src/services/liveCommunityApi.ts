@@ -292,7 +292,69 @@ export function joinLiveRoom(roomId: string): Promise<{
   recording?: RecordingStateApi | null;
   room: LiveRoom;
 }> {
+  // Guest direct entry: a pre-minted join token (invite-link guest flow) skips
+  // the authenticated POST /join entirely — one-shot, then cleared.
+  try {
+    const raw = sessionStorage.getItem('df_direct_join_token_v1');
+    if (raw) {
+      const d = JSON.parse(raw) as { roomId: string; joinToken: string; room?: { title?: string; cefr?: string; topic?: string } };
+      sessionStorage.removeItem('df_direct_join_token_v1');
+      if (d.roomId === roomId && d.joinToken) {
+        const room = {
+          id: d.roomId,
+          ownerId: '',
+          title: d.room?.title || 'غرفة مباشرة',
+          description: '',
+          roomType: 'public' as const,
+          cefr: (d.room?.cefr || 'mixed') as CEFRLevel | 'mixed',
+          topic: d.room?.topic || '',
+          language: 'de',
+          capacity: 50,
+          allowRequests: true,
+          status: 'live' as const,
+        } as unknown as LiveRoom;
+        const guestJoinResult = {
+          ok: true,
+          joinToken: d.joinToken,
+          role: 'listener',
+          isModerator: false,
+          wsPath: '/ws/live',
+          room,
+        } as unknown as { ok: boolean; joinToken: string; role: 'listener'; isModerator: boolean; wsPath: string; room: LiveRoom };
+        return Promise.resolve(guestJoinResult);
+      }
+    }
+  } catch {
+    // ignore malformed stash
+  }
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
+}
+
+export interface GuestJoinResponse {
+  ok: boolean;
+  roomId: string;
+  joinToken: string;
+  wsPath: string;
+  guestUserId: string;
+  name: string;
+  room: { title: string; cefr: string; topic: string };
+}
+
+/** Account-less entry through a public-room invite link (server mints a short-lived listener token). */
+export function joinRoomInviteAsGuest(token: string, name: string): Promise<GuestJoinResponse> {
+  return jsonFetch(`/api/live/invite/${encodeURIComponent(token)}/guest`, {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+}
+
+/** Stash a pre-minted guest join token so the next joinLiveRoom(roomId) consumes it (§9-safe). */
+export function stashDirectJoin(direct: { roomId: string; joinToken: string; room: GuestJoinResponse['room'] }): void {
+  try {
+    sessionStorage.setItem('df_direct_join_token_v1', JSON.stringify(direct));
+  } catch {
+    // ignore private-mode storage errors
+  }
 }
 
 export function leaveLiveRoom(
