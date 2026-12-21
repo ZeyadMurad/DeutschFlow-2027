@@ -974,9 +974,11 @@ export function createLiveCommunityRouter(): express.Router {
         res.status(404).end();
         return;
       }
+      const buf = Buffer.from(m[2], 'base64');
       res.setHeader('Content-Type', m[1]);
+      res.setHeader('Content-Length', String(buf.length));
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(Buffer.from(m[2], 'base64'));
+      res.send(buf);
     } catch {
       res.status(404).end();
     }
@@ -2847,9 +2849,11 @@ export function createLiveCommunityRouter(): express.Router {
       scheduled_at: string | null;
       host_name: string | null;
       host_username: string;
+      has_cover: boolean;
     }>(
       `SELECT l.id AS link_id, l.room_id, l.max_uses, l.use_count, l.expires_at, l.revoked_at,
               r.title, r.room_type, r.cefr, r.topic, r.capacity, r.status, r.owner_id, r.class_id, r.scheduled_at,
+              (r.cover_data IS NOT NULL AND length(r.cover_data) > 20) AS has_cover,
               up.display_name AS host_name, up.username AS host_username
        FROM live_room_links l
        JOIN live_rooms r ON r.id = l.room_id
@@ -2860,11 +2864,30 @@ export function createLiveCommunityRouter(): express.Router {
     );
     const row = found.rows[0];
     if (!row) {
-      res.status(404).json({ valid: false, code: 'NOT_FOUND', reason: 'رابط الدعوة غير موجود أو تم حذفه.' });
+      res.status(404).json({ valid: false, canEnter: false, canJoin: false, code: 'NOT_FOUND', reason: 'رابط الدعوة غير موجود أو تم حذفه.' });
       return;
     }
     const hostName = row.host_name || row.host_username || '';
+    const liveCountRes = await query<{ c: string }>(
+      `SELECT count(*)::text AS c FROM live_room_participants WHERE room_id = $1 AND left_at IS NULL`,
+      [row.room_id]
+    );
+    const activeCount = Math.max(getRoomLiveCount(row.room_id), Number(liveCountRes.rows[0]?.c) || 0);
+    const roomPreview = {
+      id: row.room_id,
+      title: row.title,
+      topic: row.topic || '',
+      cefr: row.cefr,
+      roomType: row.room_type,
+      status: row.status,
+      hostName,
+      scheduledAt: row.scheduled_at,
+      capacity: row.capacity,
+      liveCount: activeCount,
+      hasCover: Boolean(row.has_cover),
+    };
     const basePreview = {
+      roomId: row.room_id,
       roomTitle: row.title,
       hostName,
       roomType: row.room_type,
@@ -2872,32 +2895,56 @@ export function createLiveCommunityRouter(): express.Router {
       topic: row.topic || '',
       status: row.status,
       scheduledAt: row.scheduled_at,
+      capacity: row.capacity,
+      participantCount: activeCount,
+      liveCount: activeCount,
+      hasCover: Boolean(row.has_cover),
+      room: roomPreview,
     };
     if (row.revoked_at) {
-      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, code: 'LINK_REVOKED', reason: 'تم إلغاء رابط الدعوة من قِبل المضيف.', ...basePreview });
+      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, canJoin: false, code: 'LINK_REVOKED', reason: 'تم إلغاء رابط الدعوة من قِبل المضيف.', ...basePreview });
       return;
     }
     if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
-      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, code: 'LINK_EXPIRED', reason: 'انتهت صلاحية رابط الدعوة.', ...basePreview });
+      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, canJoin: false, code: 'LINK_EXPIRED', reason: 'انتهت صلاحية رابط الدعوة.', ...basePreview });
       return;
     }
     if (row.max_uses !== null && row.use_count >= row.max_uses) {
-      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, code: 'LINK_EXHAUSTED', reason: 'وصل هذا الرابط إلى الحد الأقصى لعدد مرات الاستخدام.', ...basePreview });
+      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, canJoin: false, code: 'LINK_EXHAUSTED', reason: 'وصل هذا الرابط إلى الحد الأقصى لعدد مرات الاستخدام.', ...basePreview });
       return;
     }
     if (row.status === 'ended') {
-      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, code: 'ROOM_ENDED', reason: 'انتهت هذه الجلسة بالفعل.', ...basePreview });
+      res.json({ authenticated: Boolean(verifyUserSession(extractSessionToken(req))), valid: false, canEnter: false, canJoin: false, code: 'ROOM_ENDED', reason: 'انتهت هذه الجلسة بالفعل.', ...basePreview });
       return;
     }
 
     const session = verifyUserSession(extractSessionToken(req));
     if (!session) {
+      if (row.status === 'scheduled') {
+        res.json({
+          authenticated: false,
+          valid: true,
+          canEnter: false,
+          canJoin: false,
+          code: 'ROOM_SCHEDULED',
+          reason: 'هذه الجلسة مجدولة ولم تبدأ بعد.',
+          ...basePreview,
+        });
+        return;
+      }
       res.json({
         authenticated: false,
         valid: true,
-        canEnter: false,
-        code: 'AUTH_REQUIRED',
-        reason: 'سجّل الدخول أو أنشئ حساباً للمتابعة إلى الغرفة.',
+        canEnter: row.room_type === 'public',
+        canJoin: false,
+        requiresAuth: row.room_type !== 'public',
+        code: row.room_type === 'public' ? 'AUTH_REQUIRED' : row.room_type === 'friends' ? 'NOT_FRIEND' : 'NOT_STUDENT',
+        reason:
+          row.room_type === 'public'
+            ? 'أدخل اسمك للانضمام المباشر بدون تسجيل دخول.'
+            : row.room_type === 'friends'
+              ? 'هذه غرفة أصدقاء خاصة — سجّل الدخول للمتابعة.'
+              : 'هذه غرفة صفية خاصة — سجّل الدخول للمتابعة.',
         ...basePreview,
       });
       return;
@@ -2908,6 +2955,7 @@ export function createLiveCommunityRouter(): express.Router {
         authenticated: true,
         valid: true,
         canEnter: false,
+        canJoin: false,
         code: 'ROOM_SCHEDULED',
         reason: 'هذه الجلسة مجدولة ولم تبدأ بعد.',
         ...basePreview,
@@ -2925,6 +2973,7 @@ export function createLiveCommunityRouter(): express.Router {
           authenticated: true,
           valid: true,
           canEnter: false,
+          canJoin: false,
           code: 'NOT_FRIEND',
           reason: 'هذه غرفة أصدقاء خاصة — يتطلب الدخول أن تكون صديقاً للمضيف.',
           ...basePreview,
@@ -2937,6 +2986,7 @@ export function createLiveCommunityRouter(): express.Router {
         authenticated: true,
         valid: true,
         canEnter: false,
+        canJoin: false,
         code: 'NOT_STUDENT',
         reason: 'هذه غرفة صفية مقصورة على طلاب الفصل المسجلين.',
         ...basePreview,
@@ -2947,21 +2997,15 @@ export function createLiveCommunityRouter(): express.Router {
       `SELECT left_at FROM live_room_participants WHERE room_id = $1 AND user_id = $2`,
       [row.room_id, session.sub]
     );
-    const activeCountRes = await query<{ c: string }>(
-      `SELECT count(*)::text AS c FROM live_room_participants WHERE room_id = $1 AND left_at IS NULL`,
-      [row.room_id]
-    );
-    const activeCount = Math.max(getRoomLiveCount(row.room_id), Number(activeCountRes.rows[0]?.c) || 0);
     const isHostOrActive = row.owner_id === session.sub || Boolean(existing.rows[0] && !existing.rows[0].left_at);
     if (!isHostOrActive && activeCount >= row.capacity) {
       res.json({
         authenticated: true,
         valid: true,
         canEnter: false,
+        canJoin: false,
         code: 'ROOM_FULL',
         reason: 'الغرفة ممتلئة حالياً — لا توجد أماكن متاحة.',
-        capacity: row.capacity,
-        participantCount: activeCount,
         ...basePreview,
       });
       return;
@@ -2971,10 +3015,8 @@ export function createLiveCommunityRouter(): express.Router {
       authenticated: true,
       valid: true,
       canEnter: true,
+      canJoin: true,
       code: 'READY',
-      roomId: row.room_id,
-      capacity: row.capacity,
-      participantCount: activeCount,
       ...basePreview,
     });
   });

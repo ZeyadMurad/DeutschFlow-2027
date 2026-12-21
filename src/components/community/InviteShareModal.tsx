@@ -4,6 +4,7 @@ import {
   Copy,
   Link2,
   Loader2,
+  MessageCircle,
   RefreshCw,
   Share2,
   ShieldCheck,
@@ -43,7 +44,7 @@ const T = {
     title: 'دعوة ومشاركة الغرفة',
     tabLink: 'رابط الغرفة',
     tabFriends: 'دعوة الأصدقاء',
-    subtitle: 'شارك رابطاً آمناً للانضمام المباشر — يتطلب تسجيل الدخول في DeutschFlow أولاً.',
+    subtitle: 'شارك رابطاً آمناً للانضمام المباشر كزائر أو بحساب DeutschFlow — يظهر في واتساب بصورة الغرفة وتفاصيلها.',
     createLink: 'إنشاء رابط دعوة',
     regenerate: 'توليد رابط جديد',
     expiryLabel: 'مدة الصلاحية',
@@ -58,6 +59,7 @@ const T = {
     copiedLink: 'تم نسخ الرابط ✓',
     copyMsg: 'نسخ رسالة الدعوة',
     copiedMsg: 'تم نسخ رسالة الدعوة ✓',
+    whatsappShare: 'مشاركة عبر واتساب',
     nativeShare: 'مشاركة عبر التطبيقات',
     activeLinks: 'الروابط النشطة لهذه الغرفة',
     revoke: 'إلغاء',
@@ -70,18 +72,18 @@ const T = {
     inviteBtn: 'دعوة',
     invited: 'أُرسلت الدعوة ✓',
     noFriends: 'لا أصدقاء بعد — أضف أصدقاء من تبويب أصدقائي.',
-    joinNote: 'ملاحظة: الدخول يحترم خصوصية الغرفة وسعتها وقفل المضيف.',
+    joinNote: 'ملاحظة: الغرف العامة تقبل الدخول المباشر بالرابط، والخاصة تحترم صلاحيات المضيف.',
     close: 'إغلاق',
     msgTemplate: (roomTitle: string, hostName: string, url: string, sched?: string | null) =>
       `دعوة للانضمام إلى غرفة DeutschFlow المباشرة:\n📌 ${roomTitle}\n👤 المضيف: ${hostName}${
         sched ? `\n🗓 الموعد: ${new Date(sched).toLocaleString('ar')}` : ''
-      }\n\nسجّل الدخول أو افتح الرابط للانضمام:\n${url}`,
+      }\n\n✨ انضم مباشرة عبر الرابط (لا يلزم تسجيل دخول للغرف العامة):\n${url}`,
   },
   en: {
     title: 'Invite & Share Room',
     tabLink: 'Room Link',
     tabFriends: 'Invite Friends',
-    subtitle: 'Share a secure invite URL — visitors sign in to DeutschFlow before entering.',
+    subtitle: 'Share a secure invite URL for instant Zoom-like entry — WhatsApp previews the room title and cover image.',
     createLink: 'Create Invite Link',
     regenerate: 'Regenerate Link',
     expiryLabel: 'Expiration',
@@ -96,6 +98,7 @@ const T = {
     copiedLink: 'Link Copied ✓',
     copyMsg: 'Copy Invite Message',
     copiedMsg: 'Message Copied ✓',
+    whatsappShare: 'Share on WhatsApp',
     nativeShare: 'Share via Apps',
     activeLinks: 'Active Links',
     revoke: 'Revoke',
@@ -108,18 +111,18 @@ const T = {
     inviteBtn: 'Invite',
     invited: 'Sent ✓',
     noFriends: 'No friends yet — add friends from the My Friends tab.',
-    joinNote: 'Room privacy, capacity, and host controls are always enforced.',
+    joinNote: 'Public rooms allow direct link entry; private rooms enforce host permissions.',
     close: 'Close',
     msgTemplate: (roomTitle: string, hostName: string, url: string, sched?: string | null) =>
       `Join my DeutschFlow Live session:\n📌 ${roomTitle}\n👤 Host: ${hostName}${
         sched ? `\n🗓 Scheduled: ${new Date(sched).toLocaleString('en-US')}` : ''
-      }\n\nSign in and join here:\n${url}`,
+      }\n\n✨ Join directly via this link (no sign-in required for public rooms):\n${url}`,
   },
   de: {
     title: 'Einladen & Raum teilen',
     tabLink: 'Raum-Link',
     tabFriends: 'Freunde einladen',
-    subtitle: 'Sicheren Einladungslink teilen — Besucher müssen sich zuerst anmelden.',
+    subtitle: 'Sicheren Einladungslink für direkten Beitritt teilen — mit Vorschau in WhatsApp.',
     createLink: 'Einladungslink erstellen',
     regenerate: 'Neuen Link erstellen',
     expiryLabel: 'Gültigkeit',
@@ -134,6 +137,7 @@ const T = {
     copiedLink: 'Link kopiert ✓',
     copyMsg: 'Einladungstext kopieren',
     copiedMsg: 'Text kopiert ✓',
+    whatsappShare: 'Per WhatsApp teilen',
     nativeShare: 'Teilen',
     activeLinks: 'Aktive Links',
     revoke: 'Widerrufen',
@@ -146,12 +150,12 @@ const T = {
     inviteBtn: 'Einladen',
     invited: 'Gesendet ✓',
     noFriends: 'Noch keine Freunde — füge Freunde über „Meine Freunde“ hinzu.',
-    joinNote: 'Privatsphäre, Kapazität und Host-Regeln bleiben stets aktiv.',
+    joinNote: 'Öffentliche Räume erlauben direkten Link-Beitritt; private prüfen Berechtigungen.',
     close: 'Schließen',
     msgTemplate: (roomTitle: string, hostName: string, url: string, sched?: string | null) =>
       `Einladung zu meinem DeutschFlow Live-Raum:\n📌 ${roomTitle}\n👤 Gastgeber: ${hostName}${
         sched ? `\n🗓 Termin: ${new Date(sched).toLocaleString('de-DE')}` : ''
-      }\n\nAnmelden & beitreten:\n${url}`,
+      }\n\n✨ Direkt per Link beitreten (ohne Anmeldung für öffentliche Räume):\n${url}`,
   },
 } as const;
 
@@ -412,12 +416,23 @@ export const InviteShareModal: React.FC<InviteShareModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        t.msgTemplate(roomTitle, hostName, generatedUrl, scheduledAt)
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#25D366] py-2 px-3 text-xs font-extrabold text-[#041B18] hover:brightness-95"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5" />
+                      <span>{t.whatsappShare}</span>
+                    </a>
                     {nativeShareAvailable ? (
                       <button
                         type="button"
                         onClick={() => void handleNativeShare()}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] py-2 text-xs font-extrabold text-[#041B18]"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#F3CF68] to-[#E5B94F] py-2 px-3 text-xs font-extrabold text-[#041B18]"
                       >
                         <Share2 className="h-3.5 w-3.5" />
                         <span>{t.nativeShare}</span>

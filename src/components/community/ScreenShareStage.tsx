@@ -41,6 +41,7 @@ import {
   Play,
   Plus,
   Presentation,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -57,8 +58,9 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import type { ActiveScreenShare } from '../../services/liveAudioClient';
+import type { ActiveScreenShare, RoomNewsState } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
+import { DwNewsStagePanel } from './DwNewsStagePanel';
 import {
   detectScreenCaptureCapabilities,
   type ScreenCaptureCapabilities,
@@ -824,7 +826,13 @@ export function useLessonPresenter(opts: {
   ) => Promise<boolean>;
   setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
   pushMediaAudioFrame?: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
-  pushScreenFrame: (dataUrl: string, label?: string) => void;
+  pushScreenFrame: (dataUrl: string, label?: string, force?: boolean) => void;
+  sendNewsState?: (
+    state:
+      | null
+      | ({ full: true } & Omit<RoomNewsState, 'updatedAt'>)
+      | { full?: false; playing: boolean; timeSec: number }
+  ) => void;
   stopScreenShare: () => void;
   presentationBudget?: PresentationBudget;
   audioRouteKind?: AudioRouteKind;
@@ -840,6 +848,7 @@ export function useLessonPresenter(opts: {
     setMediaAudioTrack,
     pushMediaAudioFrame,
     pushScreenFrame,
+    sendNewsState,
     stopScreenShare,
     presentationBudget,
     audioRouteKind,
@@ -847,6 +856,8 @@ export function useLessonPresenter(opts: {
   } = opts;
   const pushMediaAudioFrameRef = useRef(pushMediaAudioFrame);
   pushMediaAudioFrameRef.current = pushMediaAudioFrame;
+  const sendNewsStateRef = useRef(sendNewsState);
+  sendNewsStateRef.current = sendNewsState;
   const presentationBudgetRef = useRef(presentationBudget);
   presentationBudgetRef.current = presentationBudget;
   const audioRouteKindRef = useRef<AudioRouteKind>(audioRouteKind || 'speaker');
@@ -956,6 +967,8 @@ export function useLessonPresenter(opts: {
   const slideAudioCtxRef = useRef<AudioContext | null>(null);
   const slideWorkletRef = useRef<PcmCaptureHandle | null>(null);
   const snapshotBusyRef = useRef(false);
+  const pendingSnapshotRef = useRef<{ force: boolean } | null>(null);
+  const [newsDuration, setNewsDuration] = useState(0);
   const pdfCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const sourceRef = useRef<PresentationSource | null>(null);
@@ -1442,25 +1455,33 @@ export function useLessonPresenter(opts: {
   }, [renderCompositeOnly]);
 
   const flushComposite = useCallback(
-    (forceSnapshot = false, throttleMs = 340) => {
+    (forceSnapshot = false, throttleMs = 140) => {
       renderCompositeOnly();
       const { canvas } = ensureCanvases();
       const now = Date.now();
       const budget = presentationBudgetRef.current;
-      const effectiveThrottle = Math.max(throttleMs, budget?.snapshotIntervalMs ?? throttleMs);
+      const effectiveThrottle = Math.max(throttleMs, Math.min(260, budget?.snapshotIntervalMs ?? throttleMs));
       if (budget?.disableSnapshots && !forceSnapshot && now - lastFrameSentRef.current < 4500) {
         return;
       }
       const shouldSend =
         forceSnapshot || (effectiveThrottle > 0 && now - lastFrameSentRef.current >= effectiveThrottle);
-      if (!shouldSend || snapshotBusyRef.current) return;
+      if (!shouldSend) return;
+      if (snapshotBusyRef.current) {
+        // Queue trailing-edge flush so page turns / pen-up updates are NEVER silently dropped!
+        pendingSnapshotRef.current = {
+          force: Boolean(pendingSnapshotRef.current?.force || forceSnapshot),
+        };
+        return;
+      }
 
       lastFrameSentRef.current = now;
       inkDirtyRef.current = false;
-      const quality = budget?.webpQuality ?? 0.72;
+      const quality = budget?.webpQuality ?? 0.76;
       const portraitPage = canvas.height > canvas.width * 1.05;
       const encodeQuality = portraitPage ? Math.max(0.8, quality) : quality;
       let encodeCanvas: HTMLCanvasElement = canvas;
+      // Scale oversized encode canvases (portrait PDF or 1920+ landscape) to keep WebP encode crisp & <25ms
       if (portraitPage && canvas.height > 1800) {
         try {
           const scale = Math.min(1, 1200 / canvas.width);
@@ -1477,13 +1498,37 @@ export function useLessonPresenter(opts: {
         } catch {
           encodeCanvas = canvas;
         }
+      } else if (!portraitPage && canvas.width > 1440) {
+        try {
+          const scale = 1440 / canvas.width;
+          const tmp = document.createElement('canvas');
+          tmp.width = 1440;
+          tmp.height = Math.max(360, Math.round(canvas.height * scale));
+          const tg = tmp.getContext('2d');
+          if (tg) {
+            tg.imageSmoothingEnabled = true;
+            tg.imageSmoothingQuality = 'high';
+            tg.drawImage(canvas, 0, 0, tmp.width, tmp.height);
+            encodeCanvas = tmp;
+          }
+        } catch {
+          encodeCanvas = canvas;
+        }
       }
       const label = currentLabel();
       const startedAt = performance.now();
       const MAX_SNAPSHOT_BYTES = 330_000;
+      const isForced = forceSnapshot;
       snapshotBusyRef.current = true;
-      const finishPush = (dataUrl: string) => {
+      const releaseBusy = () => {
         snapshotBusyRef.current = false;
+        const queued = pendingSnapshotRef.current;
+        if (queued) {
+          pendingSnapshotRef.current = null;
+          window.setTimeout(() => flushComposite(queued.force, 0), 0);
+        }
+      };
+      const finishPush = (dataUrl: string) => {
         const elapsed = performance.now() - startedAt;
         if (elapsed > 140) {
           recordDiagnosticRef.current?.(
@@ -1493,7 +1538,8 @@ export function useLessonPresenter(opts: {
             `Slow snapshot encode (${Math.round(elapsed)}ms)`
           );
         }
-        pushScreenFrame(dataUrl, label);
+        pushScreenFrame(dataUrl, label, isForced);
+        releaseBusy();
       };
       // Adaptive encode: dense pages must NEVER be dropped by the server's
       // 360KB cap (dropped frames = viewers frozen on the old page, fix 4).
@@ -1505,7 +1551,7 @@ export function useLessonPresenter(opts: {
           }
           if (attempt >= 3) {
             if (url) finishPush(url);
-            else snapshotBusyRef.current = false;
+            else releaseBusy();
             return;
           }
           if (attempt === 0) {
@@ -1520,7 +1566,7 @@ export function useLessonPresenter(opts: {
             const sg = smaller.getContext('2d');
             if (!sg) {
               if (url) finishPush(url);
-              else snapshotBusyRef.current = false;
+              else releaseBusy();
               return;
             }
             sg.imageSmoothingEnabled = true;
@@ -1529,7 +1575,7 @@ export function useLessonPresenter(opts: {
             tryEncode(smaller, Math.max(0.45, q * 0.85), attempt + 1);
           } catch {
             if (url) finishPush(url);
-            else snapshotBusyRef.current = false;
+            else releaseBusy();
           }
         };
         try {
@@ -1852,10 +1898,8 @@ export function useLessonPresenter(opts: {
         g.imageSmoothingQuality = 'high';
 
         if (source.kind === 'pptx') {
-          // PowerPoint fills the WHOLE board on every screen shape (fix: slides
-          // no longer letterbox inside tall/portrait stage frames): the canvas
-          // tracks the stage aspect (StageView sync effect) and the 16:9 slide
-          // is contained over the deck's own white page instead of dead bars.
+          // Crisp full-slide contain over the slide's own background color so ZERO text
+          // or title is ever cropped and no dead black sidebars appear.
           const slide = source.deck.slides[page - 1];
           const off = document.createElement('canvas');
           off.width = 1920;
@@ -1864,15 +1908,9 @@ export function useLessonPresenter(opts: {
           if (og && slide) {
             renderPptxSlideToCanvas(og, slide, 1920, 1080);
           }
-          g.fillStyle = '#FFFFFF';
+          g.fillStyle = slide?.bgColor || '#FFFFFF';
           g.fillRect(0, 0, W, H);
-          const slideAspect = 1920 / 1080;
-          const canvasAspect = W / Math.max(1, H);
-          const arMismatch =
-            canvasAspect >= slideAspect ? canvasAspect / slideAspect : slideAspect / canvasAspect;
-          // Adaptive fill: near-aspect frames show the slide edge-to-edge (cover);
-          // strongly different frames (portrait) keep the whole slide visible.
-          const s = arMismatch <= 1.3 ? Math.max(W / 1920, H / 1080) : Math.min(W / 1920, H / 1080);
+          const s = Math.min(W / 1920, H / 1080);
           const dw = 1920 * s;
           const dh = 1080 * s;
           if (og) {
@@ -1975,15 +2013,15 @@ export function useLessonPresenter(opts: {
 
     const timer = window.setInterval(() => {
       const now = Date.now();
-      const snapMs = Math.max(360, presentationBudgetRef.current?.snapshotIntervalMs || 520);
+      const snapMs = Math.max(110, Math.min(260, presentationBudgetRef.current?.snapshotIntervalMs || 160));
       if (inkDirtyRef.current && now - lastFrameSentRef.current >= snapMs) {
         flushComposite(true, 0);
       } else if (!presentationBudgetRef.current?.disableSnapshots && now - lastFrameSentRef.current >= 2200) {
         flushComposite(true, 0);
       } else if (laserPosRef.current) {
-        flushComposite(false, 140);
+        flushComposite(false, 110);
       }
-    }, 140);
+    }, 110);
     return () => window.clearInterval(timer);
   }, [source, boardVideo, anyVideoPlaying, flushComposite]);
 
@@ -2304,6 +2342,8 @@ export function useLessonPresenter(opts: {
     setNewsPlaying(false);
     newsTimeRef.current = 0;
     setNewsTime(0);
+    setNewsDuration(0);
+    sendNewsStateRef.current?.(null);
     void setMediaAudioTrack(null);
   }, [setMediaAudioTrack]);
 
@@ -2322,6 +2362,16 @@ export function useLessonPresenter(opts: {
         numPages: 1,
       });
       if (!ok) return false;
+      setTool('select');
+      // Immediately push the full synchronized DW transcript & audio state to all viewers
+      sendNewsStateRef.current?.({
+        full: true,
+        title: ep.title,
+        audioUrl: ep.audioUrl,
+        segments,
+        playing: true,
+        timeSec: 0,
+      });
       try {
         const AudioCtx =
           window.AudioContext ||
@@ -2356,12 +2406,19 @@ export function useLessonPresenter(opts: {
           newsWorkletRef.current = worklet;
           newsCtxRef.current = actx;
           await setMediaAudioTrack(audioTrack);
+          aud.onloadedmetadata = () => {
+            if (Number.isFinite(aud.duration) && aud.duration > 0) {
+              setNewsDuration(aud.duration);
+            }
+          };
           aud.ontimeupdate = () => {
             newsTimeRef.current = aud.currentTime || 0;
             setNewsTime(newsTimeRef.current);
           };
           aud.onended = () => {
-            stopNewsAudio();
+            newsPlayingRef.current = false;
+            setNewsPlaying(false);
+            sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
           };
           newsPlayingRef.current = true;
           setNewsPlaying(true);
@@ -2370,14 +2427,17 @@ export function useLessonPresenter(opts: {
           } catch {
             newsPlayingRef.current = false;
             setNewsPlaying(false);
+            sendNewsStateRef.current?.({ playing: false, timeSec: 0 });
           }
           newsTickRef.current = window.setInterval(() => {
-            newsTimeRef.current = newsAudioRef.current?.currentTime || newsTimeRef.current;
-            setNewsTime(newsTimeRef.current);
-          }, 400);
+            const cur = newsAudioRef.current?.currentTime ?? newsTimeRef.current;
+            newsTimeRef.current = cur;
+            setNewsTime(cur);
+            sendNewsStateRef.current?.({ playing: newsPlayingRef.current, timeSec: cur });
+          }, 450);
         }
       } catch {
-        // audio graph failed — board still shows the text
+        // audio graph failed — synced HTML transcript still displays cleanly
       }
       flushComposite(true, 0);
       return true;
@@ -2393,6 +2453,7 @@ export function useLessonPresenter(opts: {
     }
     newsPlayingRef.current = false;
     setNewsPlaying(false);
+    sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
     flushComposite(true, 0);
   }, [flushComposite]);
 
@@ -2406,6 +2467,7 @@ export function useLessonPresenter(opts: {
       await aud.play();
       newsPlayingRef.current = true;
       setNewsPlaying(true);
+      sendNewsStateRef.current?.({ playing: true, timeSec: aud.currentTime || newsTimeRef.current });
       flushComposite(true, 0);
     } catch {
       // ignore
@@ -2414,16 +2476,19 @@ export function useLessonPresenter(opts: {
 
   const seekNews = useCallback(
     (tSec: number) => {
+      const target = Math.max(0, tSec - 0.15);
       const aud = newsAudioRef.current;
-      if (!aud) return;
-      try {
-        aud.currentTime = Math.max(0, tSec - 0.2);
-        newsTimeRef.current = aud.currentTime;
-        setNewsTime(newsTimeRef.current);
-        flushComposite(true, 0);
-      } catch {
-        // ignore
+      if (aud) {
+        try {
+          aud.currentTime = target;
+        } catch {
+          // ignore
+        }
       }
+      newsTimeRef.current = target;
+      setNewsTime(target);
+      sendNewsStateRef.current?.({ playing: newsPlayingRef.current, timeSec: target });
+      flushComposite(true, 0);
     },
     [flushComposite]
   );
@@ -2891,6 +2956,7 @@ export function useLessonPresenter(opts: {
           customStageAspectRef.current = true;
           setStageResolution(STAGE_HD_W, STAGE_HD_H);
           setPdfFitMode('fit-page');
+          setTool('select');
           const deck = await parsePptxFile(first);
           const ok = await beginPresentingSource({
             kind: 'pptx',
@@ -2945,9 +3011,7 @@ export function useLessonPresenter(opts: {
             setStageResolution(STAGE_HD_W, STAGE_HD_H);
           }
           setPdfFitMode(portraitDefaultFit ? 'fit-width' : 'fit-page');
-          if (portraitDefaultFit) {
-            setTool('select');
-          }
+          setTool('select');
           const ok = await beginPresentingSource({
             kind: 'pdf',
             title: first.name,
@@ -3586,8 +3650,10 @@ export function useLessonPresenter(opts: {
   const clearPresenter = useCallback(() => {
     disposeVideoOnly(true);
     disposeSlideAudio();
+    stopNewsAudio();
     pdfCacheRef.current.clear();
     snapshotBusyRef.current = false;
+    pendingSnapshotRef.current = null;
     if (sourceRef.current?.kind === 'pptx') {
       revokePptxDeck(sourceRef.current.deck);
     }
@@ -3754,6 +3820,7 @@ export function useLessonPresenter(opts: {
     slideAudioPlaying,
     newsPlaying,
     newsTime,
+    newsDuration,
     playNewsEpisode,
     pauseNewsAudio,
     resumeNewsAudio,
@@ -3832,6 +3899,7 @@ export const ScreenShareStage: React.FC<{
   remoteStream: MediaStream | null;
   localStream: MediaStream | null;
   frame: ScreenFrameState | null;
+  newsState?: RoomNewsState | null;
   presenter: ReturnType<typeof useLessonPresenter>;
   hasPresentationAudio?: boolean;
   onStopMine: () => void;
@@ -3847,6 +3915,7 @@ export const ScreenShareStage: React.FC<{
   remoteStream,
   localStream,
   frame,
+  newsState,
   presenter,
   hasPresentationAudio = false,
   onStopMine,
@@ -3856,7 +3925,6 @@ export const ScreenShareStage: React.FC<{
 }) => {
   void isHost;
   void locked;
-  void onStopMine;
   void onHostForceStop;
   void onHostToggleLock;
   const t = T_SHARE[lang];
@@ -3913,26 +3981,37 @@ export const ScreenShareStage: React.FC<{
 
   const activeVideoStream = isMine ? localStream : remoteStream;
 
-  // Load DW slow-news episodes the first time the flyout opens
+  // Load/refresh DW slow-news episodes when the flyout opens (always fresh list)
+  const loadDwEpisodes = useCallback(
+    (force = false) => {
+      if (dwLoading && !force) return;
+      dwLoadedRef.current = true;
+      setDwLoading(true);
+      setDwError(null);
+      fetchSlowNews()
+        .then((res) => {
+          setDwEpisodes(res.items || []);
+          setDwLoading(false);
+        })
+        .catch(() => {
+          setDwError(t.dwError);
+          setDwLoading(false);
+        });
+    },
+    [dwLoading, t.dwError]
+  );
+
   useEffect(() => {
-    if (openFlyout !== 'dwnews' || dwLoadedRef.current) return;
-    dwLoadedRef.current = true;
-    setDwLoading(true);
-    setDwError(null);
-    fetchSlowNews()
-      .then((res) => {
-        setDwEpisodes(res.items || []);
-        setDwLoading(false);
-      })
-      .catch(() => {
-        setDwError(t.dwError);
-        setDwLoading(false);
-      });
-  }, [openFlyout, t.dwError]);
+    if (openFlyout !== 'dwnews') return;
+    if (!dwLoadedRef.current || dwEpisodes.length === 0) {
+      loadDwEpisodes();
+    }
+  }, [openFlyout, dwEpisodes.length, loadDwEpisodes]);
 
   const pickDwEpisode = async (ep: SlowNewsItem) => {
-    if (dwBusyId || presenter.source?.kind === 'news') return;
+    if (dwBusyId) return;
     setDwBusyId(ep.id);
+    setDwError(null);
     try {
       const res = await alignSlowNewsEpisode({ id: ep.id, audioUrl: ep.audioUrl, articleUrl: ep.articleUrl });
       if (res.available && res.segments && res.segments.length > 0) {
@@ -4542,10 +4621,13 @@ export const ScreenShareStage: React.FC<{
                 : 'cursor-crosshair touch-none'
               : ''
           }`}
-          onPointerDown={handleViewportPointerDown}
+          onPointerDown={(e) => {
+            revealVideoControls(3800);
+            handleViewportPointerDown(e);
+          }}
           onPointerMove={(e) => {
-            if (e.pointerType === 'mouse' && presenter.tool === 'select') {
-              revealVideoControls(3000);
+            if (e.pointerType === 'mouse' && (!hasInteractiveBoard || presenter.tool === 'select')) {
+              revealVideoControls(3200);
             }
             handleViewportPointerMove(e);
           }}
@@ -4557,7 +4639,48 @@ export const ScreenShareStage: React.FC<{
             draggingCurtainRef.current = false;
           }}
         >
-          {hasInteractiveBoard ? (
+          {isMine && presenter.source?.kind === 'news' ? (
+            <DwNewsStagePanel
+              lang={lang}
+              state={{
+                title: presenter.source.title,
+                audioUrl: presenter.source.audioUrl,
+                segments: presenter.source.segments,
+                playing: presenter.newsPlaying,
+                timeSec: presenter.newsTime,
+                updatedAt: Date.now(),
+              }}
+              isPresenter
+              durationSec={presenter.newsDuration}
+              onTogglePlay={() =>
+                presenter.newsPlaying ? presenter.pauseNewsAudio() : void presenter.resumeNewsAudio()
+              }
+              onSeek={(sec) => presenter.seekNews(sec)}
+              onRefreshList={() => loadDwEpisodes(true)}
+              onBackToList={() => {
+                presenter.pauseNewsAudio();
+                setRadialOpen(true);
+                setOpenFlyout('dwnews');
+                loadDwEpisodes(true);
+              }}
+              onClose={() => {
+                presenter.stopNewsAudio();
+                onStopMine();
+              }}
+              onUserInteract={() => revealVideoControls(3600)}
+            />
+          ) : !isMine && newsState && newsState.segments.length > 0 ? (
+            <DwNewsStagePanel
+              lang={lang}
+              state={newsState}
+              isPresenter={false}
+              onTogglePlay={() => undefined}
+              onSeek={() => undefined}
+              onBackToList={() => undefined}
+              onClose={() => undefined}
+              onUserInteract={() => revealVideoControls(3600)}
+            />
+          ) : hasInteractiveBoard ? (
             <div
               className={`relative flex items-center justify-center leading-none ${
                 isScrollableFit ? 'w-full' : 'h-full w-full'
@@ -4876,7 +4999,7 @@ export const ScreenShareStage: React.FC<{
 
         {/* Non-scrolling HUD layer: pinned directly inside screen bounds so Pen Orb + Page/Zoom/Fit NEVER vanish in fit-width or fullscreen */}
         <div ref={hudLayerRef} className="pointer-events-none absolute inset-0 z-30">
-        {/* Floating fullscreen toggle — presenter AND viewers; tap the screen to reveal it */}
+        {/* Floating fullscreen toggle — ALWAYS reachable for BOTH host & all viewers (crisp on tap/hover/expanded) */}
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
@@ -4884,11 +5007,11 @@ export const ScreenShareStage: React.FC<{
             setExpanded((v) => !v);
             revealVideoControls(3200);
           }}
-          className={`pointer-events-auto absolute end-2.5 top-2.5 z-40 grid h-9 w-9 place-items-center rounded-full border shadow-xl transition ${
+          className={`pointer-events-auto absolute end-2.5 top-2.5 z-40 grid h-9 w-9 place-items-center rounded-full border shadow-xl backdrop-blur-md transition ${
             expanded
-              ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18]'
-              : 'border-white/25 bg-[#041824]/90 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
-          } ${videoControlsVisible || expanded ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+              ? 'border-[#F3CF68] bg-[#E5B94F] text-[#041B18] opacity-100'
+              : 'border-white/30 bg-[#041824]/85 text-white hover:border-[#3EF2DF] hover:text-[#3EF2DF]'
+          } ${videoControlsVisible || expanded ? 'opacity-100' : 'opacity-65 hover:opacity-100'}`}
           title={expanded ? t.collapse : t.expand}
           aria-label={expanded ? t.collapse : t.expand}
         >
@@ -5243,18 +5366,29 @@ export const ScreenShareStage: React.FC<{
                       <span className="text-[9px] text-white/55">{t.dwSubtitle}</span>
                     </div>
                   </div>
-                  {presenter.source?.kind === 'news' ? (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        presenter.stopNewsAudio();
-                        setOpenFlyout(null);
-                      }}
-                      className="rounded-full bg-red-600/80 px-2.5 py-1 text-[9px] font-bold text-white hover:bg-red-600"
+                      onClick={() => loadDwEpisodes(true)}
+                      disabled={dwLoading}
+                      title={t.dwTitle}
+                      className="grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-white/5 text-white/80 hover:border-[#3EF2DF]/50 hover:text-[#3EF2DF] disabled:opacity-50"
                     >
-                      {t.dwEndBoard}
+                      <RefreshCw className={`h-3.5 w-3.5 ${dwLoading ? 'animate-spin' : ''}`} />
                     </button>
-                  ) : null}
+                    {presenter.source?.kind === 'news' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          presenter.stopNewsAudio();
+                          setOpenFlyout(null);
+                        }}
+                        className="rounded-full bg-red-600/80 px-2.5 py-1 text-[9px] font-bold text-white hover:bg-red-600"
+                      >
+                        {t.dwEndBoard}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="flex-1 overflow-y-auto p-2">
                   {dwLoading ? (
@@ -5267,7 +5401,7 @@ export const ScreenShareStage: React.FC<{
                         <button
                           key={ep.id}
                           type="button"
-                          disabled={dwBusyId === ep.id || Boolean(presenter.source && presenter.source.kind === 'news')}
+                          disabled={dwBusyId === ep.id}
                           onClick={() => void pickDwEpisode(ep)}
                           className={`flex flex-col items-start gap-0.5 rounded-xl border px-2.5 py-2 text-start transition ${
                             dwBusyId === ep.id

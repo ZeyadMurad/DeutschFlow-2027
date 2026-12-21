@@ -20,6 +20,7 @@ import {
   type CameraInviteInfo,
   type LiveAudioConnectionState,
   type LivePeerInfo,
+  type RoomNewsState,
   type RoomRecordingState,
   type ScreenShareRequest,
   type SeatOccupantInfo,
@@ -102,7 +103,7 @@ export interface ScreenFrameState {
 }
 
 export type ScreenPermissionToast = {
-  kind: 'approved' | 'declined' | 'locked' | 'revoked' | 'stopped';
+  kind: 'approved' | 'declined' | 'locked' | 'revoked' | 'stopped' | 'busy';
   by?: string;
 } | null;
 
@@ -156,7 +157,14 @@ interface LiveRoomContextValue {
   ) => Promise<boolean>;
   setMediaAudioTrack: (track: MediaStreamTrack | null) => Promise<void>;
   pushMediaAudioFrame: (ch0: Float32Array, ch1: Float32Array | null, sampleRate: number) => void;
-  pushScreenFrame: (dataUrl: string, label?: string) => void;
+  pushScreenFrame: (dataUrl: string, label?: string, force?: boolean) => void;
+  newsState: RoomNewsState | null;
+  sendNewsState: (
+    state:
+      | null
+      | ({ full: true } & Omit<RoomNewsState, 'updatedAt'>)
+      | { full?: false; playing: boolean; timeSec: number }
+  ) => void;
   stageResyncSignal: number;
   nudgeStage: () => void;
   getScreenFrameAgeMs: () => number;
@@ -521,6 +529,7 @@ export const LiveRoomProvider: React.FC<{
   const [screenShareLocked, setScreenShareLocked] = useState(false);
   const [screenRequests, setScreenRequests] = useState<ScreenShareRequest[]>([]);
   const [screenPermissionToast, setScreenPermissionToast] = useState<ScreenPermissionToast>(null);
+  const [newsState, setNewsState] = useState<RoomNewsState | null>(null);
 
   // Camera state (§3 & §4)
   const [cameraState, setCameraState] = useState<'off' | 'on' | 'requesting' | 'locked' | 'error'>('off');
@@ -629,6 +638,7 @@ export const LiveRoomProvider: React.FC<{
     setScreenRequestState('idle');
     setScreenShareLocked(false);
     setScreenRequests([]);
+    setNewsState(null);
     showScreenToast(null);
     setLocalCameraStream(null);
     setRemoteCameraStreams({});
@@ -755,6 +765,7 @@ export const LiveRoomProvider: React.FC<{
         setMyIsModerator(you.role === 'host' || Boolean(you.isModerator));
         setScreenShareApproved(you.role === 'host' || Boolean(you.screenShareApproved));
         updateActiveScreenShare(screenShare || null);
+        setNewsState(screenShare?.newsState || null);
         setScreenShareLocked(Boolean(locked));
         setScreenRequests(Array.isArray(reqs) ? reqs : []);
         setScreenRequestState('idle');
@@ -1079,9 +1090,12 @@ export const LiveRoomProvider: React.FC<{
         setScreenShareLocked(locked);
         if (!share) {
           setScreenFrame(null);
+          setNewsState(null);
           setRemoteScreenStreams({});
           setRemoteMediaAudioStreams({});
           setLocalScreenStream(null);
+        } else if (share.newsState !== undefined) {
+          setNewsState(share.newsState || null);
         }
         if (stoppedByHost && stoppedUserId && stoppedUserId === myUserIdOf()) {
           setLocalScreenStream(null);
@@ -1122,6 +1136,30 @@ export const LiveRoomProvider: React.FC<{
         }
         if (byHost) {
           showScreenToast({ kind: 'stopped', by });
+        }
+      },
+      onScreenShareBusy: ({ sharerName }) => {
+        setScreenRequestState('idle');
+        showScreenToast({ kind: 'busy', by: sharerName });
+      },
+      onNewsState: ({ from, state, tick }) => {
+        const cur = activeScreenShareRef.current;
+        if (!cur || cur.sharerUserId !== from) return;
+        if (state === null) {
+          setNewsState(null);
+        } else if (state) {
+          setNewsState(state);
+        } else if (tick) {
+          setNewsState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  playing: tick.playing,
+                  timeSec: tick.timeSec,
+                  updatedAt: tick.updatedAt,
+                }
+              : prev
+          );
         }
       },
       onScreenFrame: (frame) => {
@@ -1393,15 +1431,44 @@ export const LiveRoomProvider: React.FC<{
     []
   );
 
-  const pushScreenFrame = useCallback((dataUrl: string, label?: string) => {
-    sessionRef.current?.pushScreenFrame(dataUrl, label);
+  const pushScreenFrame = useCallback((dataUrl: string, label?: string, force = false) => {
+    sessionRef.current?.pushScreenFrame(dataUrl, label, force);
   }, []);
+
+  const sendNewsState = useCallback(
+    (
+      state:
+        | null
+        | ({ full: true } & Omit<RoomNewsState, 'updatedAt'>)
+        | { full?: false; playing: boolean; timeSec: number }
+    ) => {
+      if (!state) {
+        setNewsState(null);
+      } else if (state.full) {
+        setNewsState({
+          title: state.title,
+          audioUrl: state.audioUrl,
+          segments: state.segments,
+          playing: state.playing,
+          timeSec: state.timeSec,
+          updatedAt: Date.now(),
+        });
+      } else {
+        setNewsState((prev) =>
+          prev ? { ...prev, playing: state.playing, timeSec: state.timeSec, updatedAt: Date.now() } : prev
+        );
+      }
+      sessionRef.current?.sendNewsState(state);
+    },
+    []
+  );
 
   const stopScreenShare = useCallback(() => {
     updateActiveScreenShare(null);
     setLocalScreenStream(null);
     setHasPresentationAudio(false);
     setScreenFrame(null);
+    setNewsState(null);
     setRemoteScreenStreams({});
     setRemoteMediaAudioStreams({});
     sessionRef.current?.stopScreenShare();
@@ -2297,6 +2364,8 @@ export const LiveRoomProvider: React.FC<{
       getScreenFrameAgeMs: () =>
         screenFrameAtRef.current ? Date.now() - screenFrameAtRef.current : Number.MAX_SAFE_INTEGER,
       pushScreenFrame,
+      newsState,
+      sendNewsState,
       stopScreenShare,
       hostForceStopScreenShare,
       cameraState,
@@ -2424,6 +2493,8 @@ export const LiveRoomProvider: React.FC<{
       setMediaAudioTrack,
       pushMediaAudioFrame,
       pushScreenFrame,
+      newsState,
+      sendNewsState,
       stopScreenShare,
       hostForceStopScreenShare,
       cameraState,

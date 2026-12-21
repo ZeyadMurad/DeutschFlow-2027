@@ -58,6 +58,15 @@ export interface RoomRecordingState {
   consents: Record<string, 'pending' | 'accepted' | 'declined'>;
 }
 
+export interface RoomNewsState {
+  title: string;
+  audioUrl: string;
+  segments: Array<{ tSec: number; endSec?: number; textDe: string }>;
+  playing: boolean;
+  timeSec: number;
+  updatedAt: number;
+}
+
 export interface RoomScreenShareState {
   sharerUserId: string;
   sharerName: string;
@@ -69,6 +78,7 @@ export interface RoomScreenShareState {
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
+  newsState?: RoomNewsState | null;
 }
 
 export interface ScreenShareRequestItem {
@@ -257,6 +267,7 @@ function publicSharePayload(roomId: string, includeFrame = false): Record<string
     title: s.title,
     startedAt: s.startedAt,
     ...(s.mediaMeta ? { mediaMeta: s.mediaMeta } : {}),
+    ...(s.newsState ? { newsState: s.newsState } : {}),
     ...(includeFrame && s.lastFrame ? { lastFrame: s.lastFrame, lastSeq: s.lastSeq || 0, lastLabel: s.lastLabel || '' } : {}),
   };
 }
@@ -1280,6 +1291,16 @@ export function attachLiveSignaling(server: http.Server): void {
             sendTo(client, { type: 'screen_share_permission', approved: false, reason: 'locked' });
             break;
           }
+          const existingShare = roomScreenShares.get(client.roomId);
+          if (existingShare && existingShare.sharerUserId !== client.userId) {
+            sendTo(client, {
+              type: 'screen_share_busy',
+              sharerUserId: existingShare.sharerUserId,
+              sharerName: existingShare.sharerName,
+              title: existingShare.title,
+            });
+            break;
+          }
           if (client.screenShareApproved) {
             sendTo(client, { type: 'screen_share_permission', approved: true });
             break;
@@ -1328,6 +1349,18 @@ export function attachLiveSignaling(server: http.Server): void {
           const targetUserId = String(msg.targetUserId || '');
           const decision = msg.decision === 'approved' ? 'approved' : msg.decision === 'declined' ? 'declined' : '';
           if (!targetUserId || !decision) break;
+          if (decision === 'approved') {
+            const activeOther = roomScreenShares.get(client.roomId);
+            if (activeOther && activeOther.sharerUserId !== targetUserId) {
+              sendTo(client, {
+                type: 'screen_share_busy',
+                sharerUserId: activeOther.sharerUserId,
+                sharerName: activeOther.sharerName,
+                title: activeOther.title,
+              });
+              break;
+            }
+          }
           roomScreenRequests.get(client.roomId)?.delete(targetUserId);
           notifyHostsOnly(client.roomId, {
             type: 'screen_share_requests',
@@ -1364,16 +1397,16 @@ export function attachLiveSignaling(server: http.Server): void {
             break;
           }
           const prev = roomScreenShares.get(client.roomId);
+          // Strict single-presenter lock: NEVER overwrite another active presenter's screen/board.
+          // The active screen must be closed first (or force-stopped explicitly by host).
           if (prev && prev.sharerUserId !== client.userId) {
-            const prevClient = rooms.get(client.roomId)?.get(prev.sharerUserId);
-            if (prevClient) {
-              if (prevClient.role !== 'host') prevClient.screenShareApproved = false;
-              sendTo(prevClient, {
-                type: 'screen_share_force_stopped',
-                byHost: isHost,
-                by: client.displayName,
-              });
-            }
+            sendTo(client, {
+              type: 'screen_share_busy',
+              sharerUserId: prev.sharerUserId,
+              sharerName: prev.sharerName,
+              title: prev.title,
+            });
+            break;
           }
           const mode = msg.mode === 'file' ? 'file' : 'screen';
           const title = safeText(msg.title, 90);
@@ -1384,6 +1417,7 @@ export function attachLiveSignaling(server: http.Server): void {
             mode,
             title,
             startedAt: Date.now(),
+            newsState: null,
           };
           roomScreenShares.set(client.roomId, share);
           broadcastRoom(client.roomId, {
@@ -1450,6 +1484,62 @@ export function attachLiveSignaling(server: http.Server): void {
           });
           break;
         }
+        case 'news_state': {
+          const activeShare = roomScreenShares.get(client.roomId);
+          if (!activeShare || activeShare.sharerUserId !== client.userId) break;
+          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          const raw = msg.state;
+          if (!raw) {
+            activeShare.newsState = null;
+            broadcastRoom(client.roomId, { type: 'news_state', from: client.userId, state: null }, client.userId);
+            break;
+          }
+          if (typeof raw !== 'object') break;
+          const st = raw as Record<string, unknown>;
+          const playing = Boolean(st.playing);
+          const timeSec = Math.max(0, Math.min(7200, Number(st.timeSec) || 0));
+          const updatedAt = Date.now();
+          if (st.full === true) {
+            const rawUrl = typeof st.audioUrl === 'string' ? st.audioUrl.trim() : '';
+            const safeAudioUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl.slice(0, 600) : '';
+            const segsRaw = Array.isArray(st.segments) ? st.segments.slice(0, 260) : [];
+            const segments = segsRaw
+              .filter((s) => s && typeof s === 'object')
+              .map((s) => {
+                const o = s as Record<string, unknown>;
+                const tSec = Math.max(0, Number(o.tSec) || 0);
+                const endSec = o.endSec !== undefined ? Math.max(tSec, Number(o.endSec) || tSec) : undefined;
+                return {
+                  tSec,
+                  ...(endSec !== undefined ? { endSec } : {}),
+                  textDe: safeText(o.textDe, 600),
+                };
+              })
+              .filter((s) => s.textDe.length > 0);
+            activeShare.newsState = {
+              title: safeText(st.title, 180),
+              audioUrl: safeAudioUrl,
+              segments,
+              playing,
+              timeSec,
+              updatedAt,
+            };
+            broadcastRoom(client.roomId, { type: 'news_state', from: client.userId, state: activeShare.newsState }, client.userId);
+          } else if (activeShare.newsState) {
+            activeShare.newsState = {
+              ...activeShare.newsState,
+              playing,
+              timeSec,
+              updatedAt,
+            };
+            broadcastRoom(
+              client.roomId,
+              { type: 'news_state', from: client.userId, tick: { playing, timeSec, updatedAt } },
+              client.userId
+            );
+          }
+          break;
+        }
         case 'screen_frame': {
           const activeShare = roomScreenShares.get(client.roomId);
           if (!activeShare || activeShare.sharerUserId !== client.userId) break;
@@ -1457,8 +1547,10 @@ export function attachLiveSignaling(server: http.Server): void {
           const d = typeof msg.d === 'string' ? msg.d : '';
           if (!d || d.length > 360_000 || !/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d)) break;
           const now = Date.now();
+          const force = msg.force === true;
           client.screenFrameTimes = client.screenFrameTimes.filter((t) => now - t < 1000);
-          if (client.screenFrameTimes.length >= 12) break;
+          if (!force && client.screenFrameTimes.length >= 16) break;
+          if (force && client.screenFrameTimes.length >= 24) break;
           client.screenFrameTimes.push(now);
           const seq = Number(msg.seq) || 0;
           const label = safeText(msg.label, 80);
@@ -1476,8 +1568,9 @@ export function attachLiveSignaling(server: http.Server): void {
           if (!bucket) break;
           for (const [peerId, peer] of bucket) {
             if (peerId === client.userId) continue;
-            // If peer already receives live WebRTC video from sharer, avoid redundant WS snapshot traffic
-            if (peer.rtcVideoConnectedPeers.has(client.userId)) continue;
+            // Forced updates (page turn, pen-up, source change) ALWAYS deliver to every
+            // participant so viewers never lag behind WebRTC video delay.
+            if (!force && peer.rtcVideoConnectedPeers.has(client.userId)) continue;
             if (peer.ws.readyState === WebSocket.OPEN) {
               try {
                 peer.ws.send(payload);

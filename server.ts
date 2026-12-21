@@ -2286,15 +2286,17 @@ async function startServer() {
               'انضم الآن بدون تسجيل دخول',
             ].filter(Boolean);
             const desc = descBits.join(' · ');
+            const safeShareUrl = escapeHtml(shareUrl);
+            const safeImageAbs = escapeHtml(imageAbs);
             const html = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8')
               .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(title)}</title>`)
               .replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/, `$1${escapeHtml(title)}$2`)
               .replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/, `$1${escapeHtml(title)}$2`)
               .replace(/(<meta\s+property="og:description"\s+content=")[\s\S]*?(")/, `$1${escapeHtml(desc)}$2`)
               .replace(/(<meta\s+name="twitter:description"\s+content=")[\s\S]*?(")/, `$1${escapeHtml(desc)}$2`)
-              .replace(/(<meta\s+property="og:image"\s+content=")[^"]*(")/, `$1${imageAbs}$2`)
-              .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*(")/, `$1${imageAbs}$2`)
-              .replace(/<meta\s+property="og:type"\s+content="website"\s*\/?>/, `<meta property="og:type" content="website" />\n<meta property="og:url" content="${shareUrl}" />\n<meta property="og:site_name" content="DeutschFlow" />`);
+              .replace(/(<meta\s+property="og:image"\s+content=")[^"]*(")/, `$1${safeImageAbs}$2`)
+              .replace(/(<meta\s+name="twitter:image"\s+content=")[^"]*(")/, `$1${safeImageAbs}$2`)
+              .replace(/<meta\s+property="og:type"\s+content="website"\s*\/?>/, `<meta property="og:type" content="website" />\n<meta property="og:url" content="${safeShareUrl}" />\n<meta property="og:site_name" content="DeutschFlow" />\n<meta property="og:image:width" content="1200" />\n<meta property="og:image:height" content="630" />`);
             res.setHeader('Cache-Control', 'no-store');
             res.type('html').send(html);
             return;

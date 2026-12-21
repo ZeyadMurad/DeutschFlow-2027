@@ -181,6 +181,7 @@ const T = {
     shareDeclinedToast: 'رفض المضيف طلب مشاركة الشاشة حالياً.',
     shareLockedToast: 'أقفل المضيف مشاركة الشاشة للجميع.',
     shareStoppedToast: 'أوقف المضيف مشاركة الشاشة.',
+    shareBusyToast: 'توجد شاشة مشاركة حالياً — يجب إغلاقها أولاً قبل مشاركة شاشة جديدة.',
     shareReqTitle: 'يطلب مشاركة الشاشة',
     lockScreenLbl: 'قفل مشاركة الشاشة للمشاركين',
     forceStopShare: 'إيقاف مشاركة الشاشة',
@@ -323,6 +324,7 @@ const T = {
     shareDeclinedToast: 'Host declined your screen share request.',
     shareLockedToast: 'Host locked screen sharing for participants.',
     shareStoppedToast: 'Host stopped screen sharing.',
+    shareBusyToast: 'Another screen is currently being shared — close it first before starting a new share.',
     shareReqTitle: 'wants to share screen',
     lockScreenLbl: 'Lock screen sharing for participants',
     forceStopShare: 'Stop Screen Share',
@@ -465,6 +467,7 @@ const T = {
     shareDeclinedToast: 'Bildschirmfreigabe wurde abgelehnt.',
     shareLockedToast: 'Bildschirmteilen wurde vom Gastgeber gesperrt.',
     shareStoppedToast: 'Bildschirmteilen vom Gastgeber beendet.',
+    shareBusyToast: 'Ein anderer Bildschirm wird bereits geteilt — bitte zuerst schließen.',
     shareReqTitle: 'möchte Bildschirm teilen',
     lockScreenLbl: 'Bildschirmteilen für Teilnehmer sperren',
     forceStopShare: 'Bildschirmteilen beenden',
@@ -674,6 +677,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   const presenter = useLessonPresenter({
     startCustomScreenStream: ctx.startCustomScreenStream,
     pushScreenFrame: ctx.pushScreenFrame,
+    sendNewsState: ctx.sendNewsState,
     stopScreenShare: ctx.stopScreenShare,
     setMediaAudioTrack: ctx.setMediaAudioTrack,
     pushMediaAudioFrame: ctx.pushMediaAudioFrame,
@@ -1011,6 +1015,10 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         return;
       }
       presenter.stopPresenting();
+      return;
+    }
+    if (hasShare && !isMyScreenShare) {
+      // Strict single-presenter lock: nobody can request or start a share while another is open
       return;
     }
     if (isHost || ctx.screenShareApproved) {
@@ -1625,7 +1633,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                     ? t.shareDeclinedToast
                     : ctx.screenPermissionToast.kind === 'locked'
                       ? t.shareLockedToast
-                      : t.shareStoppedToast}
+                      : ctx.screenPermissionToast.kind === 'busy'
+                        ? t.shareBusyToast
+                        : t.shareStoppedToast}
               </span>
               <div className="flex shrink-0 items-center gap-1.5">
                 {ctx.screenPermissionToast.kind === 'approved' ? (
@@ -1788,6 +1798,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         remoteStream={ctx.remoteScreenStream}
                         localStream={ctx.localScreenStream}
                         frame={ctx.screenFrame}
+                        newsState={ctx.newsState}
                         presenter={presenter}
                         onStopMine={() => presenter.stopPresenting()}
                         onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}
@@ -2189,17 +2200,25 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
               <button
                 type="button"
                 onClick={handleShareButtonClick}
-                disabled={!isHost && ctx.screenShareLocked && !isMyScreenShare}
-                className={`flex flex-col items-center gap-0.5 rounded-xl border px-2.5 py-1 transition disabled:opacity-45 ${
+                disabled={(!isHost && ctx.screenShareLocked && !isMyScreenShare) || (hasShare && !isMyScreenShare)}
+                className={`flex flex-col items-center gap-0.5 rounded-xl border px-2.5 py-1 transition disabled:opacity-45 disabled:cursor-not-allowed ${
                   isMyScreenShare
                     ? 'border-red-400 bg-red-600/85 text-white shadow'
-                    : ctx.screenRequestState === 'pending'
-                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                      : 'border-[#E5B94F]/85 bg-[#092C2B] text-[#F3CF68] shadow-[0_0_16px_rgba(229,185,79,0.22)] hover:bg-[#0D3B39]'
+                    : hasShare && !isMyScreenShare
+                      ? 'border-white/20 bg-white/5 text-white/50'
+                      : ctx.screenRequestState === 'pending'
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-[#E5B94F]/85 bg-[#092C2B] text-[#F3CF68] shadow-[0_0_16px_rgba(229,185,79,0.22)] hover:bg-[#0D3B39]'
                 }`}
-                title={isMyScreenShare ? t.forceStopShare : t.shareBtn}
+                title={
+                  isMyScreenShare
+                    ? t.forceStopShare
+                    : hasShare && !isMyScreenShare
+                      ? t.shareBusyToast
+                      : t.shareBtn
+                }
               >
-                {ctx.screenShareLocked && !isHost && !isMyScreenShare ? (
+                {(ctx.screenShareLocked && !isHost && !isMyScreenShare) || (hasShare && !isMyScreenShare) ? (
                   <Lock className="h-4 w-4" />
                 ) : (
                   <MonitorUp className="h-4 w-4" />

@@ -102,6 +102,15 @@ export interface RoomChatPayload {
   at: string;
 }
 
+export interface RoomNewsState {
+  title: string;
+  audioUrl: string;
+  segments: Array<{ tSec: number; endSec?: number; textDe: string }>;
+  playing: boolean;
+  timeSec: number;
+  updatedAt: number;
+}
+
 export interface ActiveScreenShare {
   sharerUserId: string;
   sharerName: string;
@@ -113,6 +122,7 @@ export interface ActiveScreenShare {
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
+  newsState?: RoomNewsState | null;
 }
 
 export interface ScreenShareRequest {
@@ -210,6 +220,12 @@ export interface LiveAudioHandlers {
   onScreenShareRequestStatus?: (status: 'idle' | 'pending') => void;
   onScreenShareRequests?: (requests: ScreenShareRequest[], latest?: ScreenShareRequest) => void;
   onScreenShareForceStopped?: (info: { byHost: boolean; by?: string }) => void;
+  onScreenShareBusy?: (info: { sharerUserId: string; sharerName: string; title?: string }) => void;
+  onNewsState?: (info: {
+    from: string;
+    state?: RoomNewsState | null;
+    tick?: { playing: boolean; timeSec: number; updatedAt: number };
+  }) => void;
   onStageResync?: () => void;
   onScreenFrame?: (info: { from: string; seq: number; dataUrl: string; label?: string }) => void;
   onLocalCameraStream?: (stream: MediaStream | null) => void;
@@ -1631,9 +1647,9 @@ export class LiveAudioSession {
     }
   }
 
-  pushScreenFrame(dataUrl: string, label?: string): void {
+  pushScreenFrame(dataUrl: string, label?: string, force = false): void {
     if (!this.screenStream && this.role !== 'host' && !this.screenShareApproved) return;
-    if (this.presentationBudget.disableSnapshots && this.screenFrameSeq > 1) return;
+    if (!force && this.presentationBudget.disableSnapshots && this.screenFrameSeq > 1) return;
     if (!dataUrl || dataUrl.length > 360_000) return;
     this.screenFrameSeq += 1;
     this.wsSend({
@@ -1641,6 +1657,20 @@ export class LiveAudioSession {
       seq: this.screenFrameSeq,
       d: dataUrl,
       label: label ? label.slice(0, 80) : '',
+      ...(force ? { force: true } : {}),
+    });
+  }
+
+  sendNewsState(
+    state:
+      | null
+      | ({ full: true } & Omit<RoomNewsState, 'updatedAt'>)
+      | { full?: false; playing: boolean; timeSec: number }
+  ): void {
+    if (!this.screenStream && this.role !== 'host' && !this.screenShareApproved) return;
+    this.wsSend({
+      type: 'news_state',
+      state,
     });
   }
 
@@ -3054,6 +3084,22 @@ export class LiveAudioSession {
         this.handlers.onScreenShareForceStopped?.({
           byHost: msg.byHost !== false,
           by: msg.by ? String(msg.by) : undefined,
+        });
+        break;
+      }
+      case 'screen_share_busy': {
+        this.handlers.onScreenShareBusy?.({
+          sharerUserId: String(msg.sharerUserId || ''),
+          sharerName: String(msg.sharerName || ''),
+          title: msg.title ? String(msg.title) : undefined,
+        });
+        break;
+      }
+      case 'news_state': {
+        this.handlers.onNewsState?.({
+          from: String(msg.from || ''),
+          state: msg.state === null ? null : (msg.state as RoomNewsState | undefined),
+          tick: msg.tick as { playing: boolean; timeSec: number; updatedAt: number } | undefined,
         });
         break;
       }

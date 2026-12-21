@@ -182,6 +182,30 @@ function parseRels(xmlText: string | null, baseDir: string): Record<string, { ta
   return out;
 }
 
+function getZipFile(zip: JSZip, path: string): JSZip.JSZipObject | null {
+  const exact = zip.file(path);
+  if (exact) return exact;
+  const clean = path.replace(/^\/+/, '').toLowerCase();
+  const keys = Object.keys(zip.files);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!zip.files[k]?.dir && k.replace(/^\/+/, '').toLowerCase() === clean) {
+      return zip.files[k];
+    }
+  }
+  return null;
+}
+
+function getBlipEmbedId(blip: Element | null): string {
+  if (!blip) return '';
+  return (
+    blip.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') ||
+    blip.getAttribute('r:embed') ||
+    blip.getAttribute('embed') ||
+    ''
+  );
+}
+
 async function loadImageFromZip(
   zip: JSZip,
   path: string,
@@ -190,16 +214,26 @@ async function loadImageFromZip(
 ): Promise<HTMLImageElement | null> {
   const cached = cache.get(path);
   if (cached) return cached;
-  const entry = zip.file(path);
+  // Skip vector/legacy Office image formats that browsers cannot decode directly
+  if (/\.(emf|wmf|tif|tiff|bin)$/i.test(path)) return null;
+  const entry = getZipFile(zip, path);
   if (!entry) return null;
   try {
     const blob = await entry.async('blob');
     const url = URL.createObjectURL(blob);
     blobUrls.push(url);
     const img = new Image();
+    img.decoding = 'async';
     await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('img-load-fail'));
+      const timer = window.setTimeout(() => reject(new Error('img-load-timeout')), 6000);
+      img.onload = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('img-load-fail'));
+      };
       img.src = url;
     });
     cache.set(path, img);
@@ -333,18 +367,18 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
   const blobUrls: string[] = [];
   const imageCache = new Map<string, HTMLImageElement>();
 
-  const themeXml = await zip.file('ppt/theme/theme1.xml')?.async('string') || null;
+  const themeXml = (await getZipFile(zip, 'ppt/theme/theme1.xml')?.async('string')) || null;
   const themeColors = parseThemeColors(themeXml);
 
-  const presXmlText = await zip.file('ppt/presentation.xml')?.async('string');
+  const presXmlText = await getZipFile(zip, 'ppt/presentation.xml')?.async('string');
   if (!presXmlText) throw new Error('Invalid PPTX');
   const presDoc = new DOMParser().parseFromString(presXmlText, 'application/xml');
 
   const sldSz = presDoc.getElementsByTagNameNS('*', 'sldSz')[0];
-  const slideW = Number(sldSz?.getAttribute('cx') || 12192000);
-  const slideH = Number(sldSz?.getAttribute('cy') || 6858000);
+  const slideW = Number(sldSz?.getAttribute('cx') || 12192000) || 12192000;
+  const slideH = Number(sldSz?.getAttribute('cy') || 6858000) || 6858000;
 
-  const presRelsText = await zip.file('ppt/_rels/presentation.xml.rels')?.async('string') || null;
+  const presRelsText = (await getZipFile(zip, 'ppt/_rels/presentation.xml.rels')?.async('string')) || null;
   const presRels = parseRels(presRelsText, 'ppt');
 
   const sldIds = presDoc.getElementsByTagNameNS('*', 'sldId');
@@ -368,11 +402,14 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
 
   for (let idx = 0; idx < slidePaths.length; idx++) {
     const spath = slidePaths[idx];
-    const slideXmlText = await zip.file(spath)?.async('string');
+    const slideXmlText = await getZipFile(zip, spath)?.async('string');
     if (!slideXmlText) continue;
     const sDoc = new DOMParser().parseFromString(slideXmlText, 'application/xml');
-    const relsFile = spath.replace('ppt/slides/', 'ppt/slides/_rels/') + '.rels';
-    const rels = parseRels(await zip.file(relsFile)?.async('string') || null, 'ppt/slides');
+    if (sDoc.getElementsByTagName('parsererror').length > 0) continue;
+    const spathDir = spath.includes('/') ? spath.slice(0, spath.lastIndexOf('/')) : 'ppt/slides';
+    const spathName = spath.includes('/') ? spath.slice(spath.lastIndexOf('/') + 1) : spath;
+    const relsFile = `${spathDir}/_rels/${spathName}.rels`;
+    const rels = parseRels((await getZipFile(zip, relsFile)?.async('string')) || null, spathDir);
 
     // Slide background
     let bgColor = '#FFFFFF';
@@ -385,10 +422,7 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
       if (parsedBg) bgColor = parsedBg;
       const blipFill = firstChild(bgPr, 'blipFill');
       const blip = blipFill ? firstChild(blipFill, 'blip') : null;
-      const embedId =
-        blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') ||
-        blip?.getAttribute('r:embed') ||
-        '';
+      const embedId = getBlipEmbedId(blip);
       if (embedId && rels[embedId]) {
         bgImage = await loadImageFromZip(zip, rels[embedId].target, imageCache, blobUrls);
       }
@@ -399,7 +433,7 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
     let audioName: string | null = null;
     for (const rel of Object.values(rels)) {
       if (/\.(mp3|wav|m4a|ogg|aac|webm)$/i.test(rel.target)) {
-        const audioEntry = zip.file(rel.target);
+        const audioEntry = getZipFile(zip, rel.target);
         if (audioEntry) {
           const blob = await audioEntry.async('blob');
           audioUrl = URL.createObjectURL(blob);
@@ -414,7 +448,7 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
     let notes = '';
     for (const rel of Object.values(rels)) {
       if (rel.type.includes('notesSlide') || /notesSlide\d+\.xml$/i.test(rel.target)) {
-        const notesText = await zip.file(rel.target)?.async('string');
+        const notesText = await getZipFile(zip, rel.target)?.async('string');
         if (notesText) {
           const nDoc = new DOMParser().parseFromString(notesText, 'application/xml');
           const tNodes = nDoc.getElementsByTagNameNS('*', 't');
@@ -444,10 +478,7 @@ export async function parsePptxFile(file: File): Promise<ParsedPptxDeck> {
           const box = parseXfrm(spPr, slideW, slideH, offsetScale);
           const blipFill = firstChild(node, 'blipFill');
           const blip = blipFill ? firstChild(blipFill, 'blip') : null;
-          const embedId =
-            blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') ||
-            blip?.getAttribute('r:embed') ||
-            '';
+          const embedId = getBlipEmbedId(blip);
           if (box && embedId && rels[embedId]) {
             const img = await loadImageFromZip(zip, rels[embedId].target, imageCache, blobUrls);
             if (img) {
@@ -644,8 +675,9 @@ export function renderPptxSlideToCanvas(
       const padX = 12;
       const maxW = Math.max(40, pw - padX * 2);
       for (const para of el.paragraphs) {
-        const fullText = `${para.bullet}${para.runs.map((r) => r.text).join('')}`;
         const leadRun = para.runs[0];
+        if (!leadRun) continue;
+        const fullText = `${para.bullet}${para.runs.map((r) => r.text).join('')}`;
         const fontPx = Math.max(15, Math.min(58, Math.round(leadRun.fontSizePt * (W / 720))));
         g.font = `${leadRun.italic ? 'italic ' : ''}${leadRun.bold ? '700' : '500'} ${fontPx}px system-ui, -apple-system, sans-serif`;
         g.fillStyle = leadRun.color || '#111827';
