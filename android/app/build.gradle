@@ -48,7 +48,7 @@ android {
                 // debug-signed APK is NEVER published to GitHub Releases.
                 signingConfig signingConfigs.debug
             }
-            isMinifyEnabled = false
+            minifyEnabled = false  // Groovy DSL name
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
