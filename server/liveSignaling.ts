@@ -67,6 +67,15 @@ export interface RoomNewsState {
   updatedAt: number;
 }
 
+export interface RoomBoardMediaState {
+  kind: 'board' | 'video' | 'pdf' | 'pptx' | 'docx' | 'text' | 'image' | 'news' | 'screen';
+  playing?: boolean;
+  timeSec?: number;
+  durationSec?: number;
+  title?: string;
+  updatedAt: number;
+}
+
 export interface RoomScreenShareState {
   sharerUserId: string;
   sharerName: string;
@@ -74,11 +83,13 @@ export interface RoomScreenShareState {
   mode: 'screen' | 'file';
   title: string;
   startedAt: number;
+  clientStartId?: number;
   mediaMeta?: { streamId: string; trackId: string; mid?: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
   newsState?: RoomNewsState | null;
+  mediaState?: RoomBoardMediaState | null;
 }
 
 export interface ScreenShareRequestItem {
@@ -266,8 +277,10 @@ function publicSharePayload(roomId: string, includeFrame = false): Record<string
     mode: s.mode,
     title: s.title,
     startedAt: s.startedAt,
+    ...(s.clientStartId ? { clientStartId: s.clientStartId } : {}),
     ...(s.mediaMeta ? { mediaMeta: s.mediaMeta } : {}),
     ...(s.newsState ? { newsState: s.newsState } : {}),
+    ...(s.mediaState ? { mediaState: s.mediaState } : {}),
     ...(includeFrame && s.lastFrame ? { lastFrame: s.lastFrame, lastSeq: s.lastSeq || 0, lastLabel: s.lastLabel || '' } : {}),
   };
 }
@@ -600,7 +613,7 @@ export function closeRoom(roomId: string, reason: string): void {
 export function forceClearRoomScreenShare(
   roomId: string,
   requesterUserId: string,
-  opts: { isHost?: boolean; targetUserId?: string; lockRoom?: boolean } = {}
+  opts: { isHost?: boolean; targetUserId?: string; lockRoom?: boolean; voluntary?: boolean } = {}
 ): boolean {
   const bucket = rooms.get(roomId);
   const activeShare = roomScreenShares.get(roomId);
@@ -637,7 +650,9 @@ export function forceClearRoomScreenShare(
     stoppedUserId = activeShare.sharerUserId;
     roomScreenShares.delete(roomId);
     const targetClient = bucket?.get(stoppedUserId);
-    if (targetClient && targetClient.role !== 'host') {
+    // Preserve presenter approval on voluntary stop so they can close & reopen freely without leaving the room.
+    const isVoluntarySelfStop = Boolean(opts.voluntary) && requesterUserId === stoppedUserId && typeof opts.lockRoom !== 'boolean';
+    if (!isVoluntarySelfStop && targetClient && targetClient.role !== 'host') {
       targetClient.screenShareApproved = false;
     }
     if (isHost && stoppedUserId !== requesterUserId && targetClient) {
@@ -1410,6 +1425,7 @@ export function attachLiveSignaling(server: http.Server): void {
           }
           const mode = msg.mode === 'file' ? 'file' : 'screen';
           const title = safeText(msg.title, 90);
+          const clientStartId = Math.max(0, Number(msg.clientStartId) || 0);
           const share: RoomScreenShareState = {
             sharerUserId: client.userId,
             sharerName: client.displayName,
@@ -1417,7 +1433,9 @@ export function attachLiveSignaling(server: http.Server): void {
             mode,
             title,
             startedAt: Date.now(),
+            ...(clientStartId ? { clientStartId } : {}),
             newsState: null,
+            mediaState: null,
           };
           roomScreenShares.set(client.roomId, share);
           broadcastRoom(client.roomId, {
@@ -1431,6 +1449,16 @@ export function attachLiveSignaling(server: http.Server): void {
         case 'screen_share_stop': {
           const activeShare = roomScreenShares.get(client.roomId);
           if (activeShare && (activeShare.sharerUserId === client.userId || client.role === 'host')) {
+            // Ignore stale voluntary stop packets from an earlier share attempt after a rapid reopen.
+            const stopClientStartId = Number(msg.clientStartId) || 0;
+            if (
+              stopClientStartId > 0 &&
+              activeShare.clientStartId &&
+              stopClientStartId < activeShare.clientStartId &&
+              activeShare.sharerUserId === client.userId
+            ) {
+              break;
+            }
             const stoppedSharerId = activeShare.sharerUserId;
             roomScreenShares.delete(client.roomId);
             // Voluntary stop (by the sharer or host relay) must NOT revoke the
@@ -1501,7 +1529,7 @@ export function attachLiveSignaling(server: http.Server): void {
           const updatedAt = Date.now();
           if (st.full === true) {
             const rawUrl = typeof st.audioUrl === 'string' ? st.audioUrl.trim() : '';
-            const safeAudioUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl.slice(0, 600) : '';
+            const safeAudioUrl = /^(https?:\/\/|\/api\/)/i.test(rawUrl) ? rawUrl.slice(0, 600) : '';
             const segsRaw = Array.isArray(st.segments) ? st.segments.slice(0, 260) : [];
             const segments = segsRaw
               .filter((s) => s && typeof s === 'object')
@@ -1540,6 +1568,34 @@ export function attachLiveSignaling(server: http.Server): void {
           }
           break;
         }
+        case 'media_state': {
+          const activeShare = roomScreenShares.get(client.roomId);
+          if (!activeShare || activeShare.sharerUserId !== client.userId) break;
+          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          const raw = msg.state;
+          if (!raw) {
+            activeShare.mediaState = null;
+            broadcastRoom(client.roomId, { type: 'media_state', from: client.userId, state: null }, client.userId);
+            break;
+          }
+          if (typeof raw !== 'object') break;
+          const st = raw as Record<string, unknown>;
+          const allowedKinds = new Set(['board', 'video', 'pdf', 'pptx', 'docx', 'text', 'image', 'news', 'screen']);
+          const kind = allowedKinds.has(String(st.kind))
+            ? (String(st.kind) as RoomBoardMediaState['kind'])
+            : 'board';
+          const mediaState: RoomBoardMediaState = {
+            kind,
+            ...(typeof st.playing === 'boolean' ? { playing: st.playing } : {}),
+            ...(Number.isFinite(Number(st.timeSec)) ? { timeSec: Math.max(0, Math.min(36000, Number(st.timeSec))) } : {}),
+            ...(Number.isFinite(Number(st.durationSec)) ? { durationSec: Math.max(0, Math.min(36000, Number(st.durationSec))) } : {}),
+            ...(st.title ? { title: safeText(st.title, 120) } : {}),
+            updatedAt: Date.now(),
+          };
+          activeShare.mediaState = mediaState;
+          broadcastRoom(client.roomId, { type: 'media_state', from: client.userId, state: mediaState }, client.userId);
+          break;
+        }
         case 'screen_frame': {
           const activeShare = roomScreenShares.get(client.roomId);
           if (!activeShare || activeShare.sharerUserId !== client.userId) break;
@@ -1549,8 +1605,8 @@ export function attachLiveSignaling(server: http.Server): void {
           const now = Date.now();
           const force = msg.force === true;
           client.screenFrameTimes = client.screenFrameTimes.filter((t) => now - t < 1000);
-          if (!force && client.screenFrameTimes.length >= 16) break;
-          if (force && client.screenFrameTimes.length >= 24) break;
+          if (!force && client.screenFrameTimes.length >= 20) break;
+          if (force && client.screenFrameTimes.length >= 28) break;
           client.screenFrameTimes.push(now);
           const seq = Number(msg.seq) || 0;
           const label = safeText(msg.label, 80);

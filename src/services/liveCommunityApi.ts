@@ -373,7 +373,7 @@ export function endLiveRoom(roomId: string): Promise<{ ok: boolean }> {
 
 export function stopRoomScreenShareApi(
   roomId: string,
-  opts: { targetUserId?: string; lockRoom?: boolean } = {}
+  opts: { targetUserId?: string; lockRoom?: boolean; voluntary?: boolean } = {}
 ): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/screen-share/stop`, {
     method: 'POST',

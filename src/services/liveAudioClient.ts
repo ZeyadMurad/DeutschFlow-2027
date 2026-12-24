@@ -111,6 +111,15 @@ export interface RoomNewsState {
   updatedAt: number;
 }
 
+export interface RoomBoardMediaState {
+  kind: 'board' | 'video' | 'pdf' | 'pptx' | 'docx' | 'text' | 'image' | 'news' | 'screen';
+  playing?: boolean;
+  timeSec?: number;
+  durationSec?: number;
+  title?: string;
+  updatedAt: number;
+}
+
 export interface ActiveScreenShare {
   sharerUserId: string;
   sharerName: string;
@@ -118,11 +127,13 @@ export interface ActiveScreenShare {
   mode: 'screen' | 'file';
   title: string;
   startedAt: number;
+  clientStartId?: number;
   mediaMeta?: { streamId: string; trackId: string; mid?: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
   newsState?: RoomNewsState | null;
+  mediaState?: RoomBoardMediaState | null;
 }
 
 export interface ScreenShareRequest {
@@ -226,6 +237,7 @@ export interface LiveAudioHandlers {
     state?: RoomNewsState | null;
     tick?: { playing: boolean; timeSec: number; updatedAt: number };
   }) => void;
+  onMediaState?: (info: { from: string; state: RoomBoardMediaState | null }) => void;
   onStageResync?: () => void;
   onScreenFrame?: (info: { from: string; seq: number; dataUrl: string; label?: string }) => void;
   onLocalCameraStream?: (stream: MediaStream | null) => void;
@@ -470,6 +482,8 @@ export class LiveAudioSession {
   private screenCaptureCanvas: HTMLCanvasElement | null = null;
   private screenCaptureVideo: HTMLVideoElement | null = null;
   private screenFrameSeq = 0;
+  private localShareStartId = 0;
+  private localShareStartAtMs = 0;
   private activeSharerUserId = '';
   private micEnabled = false;
   private roomId = '';
@@ -576,6 +590,10 @@ export class LiveAudioSession {
 
   get isScreenSharing(): boolean {
     return Boolean(this.screenStream);
+  }
+
+  get isWsOpen(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
   }
 
   get isCameraEnabled(): boolean {
@@ -1524,15 +1542,22 @@ export class LiveAudioSession {
     this.screenStream = stream;
     this.screenMode = opts.mode;
     this.screenFrameSeq = 0;
+    this.localShareStartId += 1;
+    this.localShareStartAtMs = Date.now();
+    const myStartId = this.localShareStartId;
 
     videoTrack.onended = () => {
-      this.stopScreenShare();
+      // Only stop if this ended track still belongs to the active screen share session
+      if (this.localShareStartId === myStartId && this.screenStream === stream) {
+        this.stopScreenShare();
+      }
     };
 
     this.wsSend({
       type: 'screen_share_start',
       mode: opts.mode,
       title: opts.title.slice(0, 90),
+      clientStartId: myStartId,
     });
     this.diagnostics.record(
       'screen_share_started',
@@ -1629,7 +1654,7 @@ export class LiveAudioSession {
     this.mediaPcmFracPos = pos - len;
     this.mediaPcmPrevSample = ch1 ? (ch0[len - 1] + ch1[len - 1]) * 0.5 : ch0[len - 1];
 
-    const useMulaw = this.currentTier === 'fair' || this.currentTier === 'poor' || this.currentTier === 'critical';
+    const useMulaw = this.currentTier === 'poor' || this.currentTier === 'critical';
     while (this.mediaPcmDownBuf.length >= RELAY_FRAME_SAMPLES) {
       const frame = this.mediaPcmDownBuf.splice(0, RELAY_FRAME_SAMPLES);
       let peak = 0;
@@ -1674,6 +1699,14 @@ export class LiveAudioSession {
     });
   }
 
+  sendMediaState(state: null | Omit<RoomBoardMediaState, 'updatedAt'>): void {
+    if (!this.screenStream && this.role !== 'host' && !this.screenShareApproved) return;
+    this.wsSend({
+      type: 'media_state',
+      state,
+    });
+  }
+
   /** Ask the current presenter (via server) to re-emit the stage composite. */
   nudgeStage(): void {
     this.wsSend({ type: 'stage_nudge' });
@@ -1681,12 +1714,13 @@ export class LiveAudioSession {
 
   stopScreenShare(): void {
     const hadShare = Boolean(this.screenStream);
+    const stoppedStartId = this.localShareStartId;
     this.stopLocalScreenOnly();
     void this.unpublishScreenTrack();
     // Voluntary stop keeps the host's approval — the presenter may re-open the
     // board / screen share freely (fix: "closed once → could never reopen").
     // Only the host's explicit force-stop / lock revokes approval (server-side).
-    this.wsSend({ type: 'screen_share_stop' });
+    this.wsSend({ type: 'screen_share_stop', clientStartId: stoppedStartId });
     if (hadShare) {
       this.diagnostics.record('screen_share_stopped', 'presentation_overload', 'info', 'Screen share stopped');
     }
@@ -2159,7 +2193,7 @@ export class LiveAudioSession {
             if (a > peak) peak = a;
           }
           if (peak <= 0.0002) return;
-          const useMulaw = this.currentTier === 'fair' || this.currentTier === 'poor' || this.currentTier === 'critical';
+          const useMulaw = this.currentTier === 'poor' || this.currentTier === 'critical';
           this.wsSend({
             type: 'media_pcm',
             sr,
@@ -2364,16 +2398,18 @@ export class LiveAudioSession {
 
       const now = this.playbackCtx.currentTime;
       let nextAt = this.mediaPcmNextTime.get(from) || 0;
-      const isGap = nextAt < now + 0.006;
+      const isGap = nextAt < now + 0.008;
       if (isGap) {
-        nextAt = now + 0.03;
-        const ramp = Math.min(48, samples.length);
+        // Generous 95ms media jitter buffer prevents choppy underruns on mobile/Render WS
+        nextAt = now + 0.095;
+        const ramp = Math.min(64, samples.length);
         for (let i = 0; i < ramp; i++) {
           samples[i] *= i / ramp;
         }
-      } else if (nextAt > now + 0.16) {
-        nextAt = now + 0.032;
-        const ramp = Math.min(48, samples.length);
+      } else if (nextAt > now + 0.34) {
+        // Smooth catch-up instead of harsh truncation
+        nextAt = now + 0.11;
+        const ramp = Math.min(64, samples.length);
         for (let i = 0; i < ramp; i++) {
           samples[i] *= i / ramp;
         }
@@ -2999,6 +3035,12 @@ export class LiveAudioSession {
         const locked = Boolean(msg.locked);
         this.activeSharerUserId = share?.sharerUserId || '';
         if (!share) {
+          // Guard against delayed share:null echo arriving right after a rapid reopen.
+          const recentlyRestarted =
+            Boolean(this.screenStream) && Date.now() - this.localShareStartAtMs < 1500;
+          if (recentlyRestarted) {
+            break;
+          }
           for (const [peerId] of this.remoteScreenStreams) {
             this.handlers.onPeerScreenStream?.(peerId, null);
           }
@@ -3100,6 +3142,13 @@ export class LiveAudioSession {
           from: String(msg.from || ''),
           state: msg.state === null ? null : (msg.state as RoomNewsState | undefined),
           tick: msg.tick as { playing: boolean; timeSec: number; updatedAt: number } | undefined,
+        });
+        break;
+      }
+      case 'media_state': {
+        this.handlers.onMediaState?.({
+          from: String(msg.from || ''),
+          state: (msg.state || null) as RoomBoardMediaState | null,
         });
         break;
       }
@@ -4051,28 +4100,31 @@ export class LiveAudioSession {
     for (const [otherUserId, ctx] of this.peers) {
       try {
         const pc = ctx.pc;
-        const tr =
-          (ctx.screenSender ? pc.getTransceivers().find((t) => t.sender === ctx.screenSender) : undefined) ||
-          pc
+        let tr = ctx.screenSender
+          ? pc.getTransceivers().find((t) => t.sender === ctx.screenSender && t.direction !== 'stopped')
+          : undefined;
+        if (!tr) {
+          tr = pc
             .getTransceivers()
             .find(
               (t) =>
+                t.direction !== 'stopped' &&
                 t.sender !== ctx.cameraSender &&
-                (t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video') &&
-                t.direction !== 'recvonly'
+                (t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video')
             );
+        }
         if (tr) {
           ctx.screenSender = tr.sender;
           if (tr.direction !== 'sendrecv' && tr.direction !== 'sendonly') {
             tr.direction = 'sendonly';
           }
           await tr.sender.replaceTrack(track);
-          this.tuneVideoSenderQuality(tr.sender, 1_650_000, 24, 'maintain-resolution');
+          this.tuneVideoSenderQuality(tr.sender, 1_800_000, 24, 'maintain-resolution');
           this.requestNegotiation(otherUserId, ctx);
         } else {
           const sender = pc.addTrack(track, stream);
           ctx.screenSender = sender;
-          this.tuneVideoSenderQuality(sender, 1_650_000, 24, 'maintain-resolution');
+          this.tuneVideoSenderQuality(sender, 1_800_000, 24, 'maintain-resolution');
           this.requestNegotiation(otherUserId, ctx);
         }
       } catch {

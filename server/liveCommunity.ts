@@ -1203,7 +1203,8 @@ export function createLiveCommunityRouter(): express.Router {
         : undefined;
     const lockRoom =
       typeof (req.body || {}).lockRoom === 'boolean' ? Boolean((req.body || {}).lockRoom) : undefined;
-    forceClearRoomScreenShare(room.id, session.sub, { isHost, targetUserId, lockRoom });
+    const voluntary = Boolean((req.body || {}).voluntary) && !targetUserId && typeof lockRoom !== 'boolean';
+    forceClearRoomScreenShare(room.id, session.sub, { isHost, targetUserId, lockRoom, voluntary });
     res.json({ ok: true });
   });
 

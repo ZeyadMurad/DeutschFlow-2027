@@ -678,6 +678,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     startCustomScreenStream: ctx.startCustomScreenStream,
     pushScreenFrame: ctx.pushScreenFrame,
     sendNewsState: ctx.sendNewsState,
+    sendMediaState: ctx.sendMediaState,
     stopScreenShare: ctx.stopScreenShare,
     setMediaAudioTrack: ctx.setMediaAudioTrack,
     pushMediaAudioFrame: ctx.pushMediaAudioFrame,
@@ -992,14 +993,17 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [isMyScreenShare, presenter.resyncNow]);
 
-  // Viewer-side stale-frame watchdog: nudge the presenter when frames stall (fix 2+4)
+  // Viewer-side stale-frame watchdog: nudge the presenter quickly when frames haven't arrived (instant late-joiner heal)
   useEffect(() => {
     if (!ctx.activeScreenShare || isMyScreenShare) return;
+    if (ctx.newsState) return;
     const id = window.setInterval(() => {
-      if (ctx.activeScreenShare && ctx.getScreenFrameAgeMs() > 14_000) ctx.nudgeStage();
-    }, 6000);
+      if (ctx.activeScreenShare && !ctx.newsState && ctx.getScreenFrameAgeMs() > 5000) {
+        ctx.nudgeStage();
+      }
+    }, 3000);
     return () => window.clearInterval(id);
-  }, [ctx.activeScreenShare, isMyScreenShare, ctx.nudgeStage, ctx.getScreenFrameAgeMs]);
+  }, [ctx.activeScreenShare, isMyScreenShare, ctx.newsState, ctx.nudgeStage, ctx.getScreenFrameAgeMs]);
 
   const canFlipCamera =
     ctx.videoDevices.hasFrontAndRear || ctx.videoDevices.cameras.length > 1 || ctx.cameraState === 'on';
@@ -1799,6 +1803,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         localStream={ctx.localScreenStream}
                         frame={ctx.screenFrame}
                         newsState={ctx.newsState}
+                        mediaState={ctx.mediaState}
                         presenter={presenter}
                         onStopMine={() => presenter.stopPresenting()}
                         onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}

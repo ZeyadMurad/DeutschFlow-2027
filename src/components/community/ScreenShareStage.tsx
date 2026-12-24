@@ -58,7 +58,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import type { ActiveScreenShare, RoomNewsState } from '../../services/liveAudioClient';
+import type { ActiveScreenShare, RoomBoardMediaState, RoomNewsState } from '../../services/liveAudioClient';
 import type { ScreenFrameState } from '../../services/liveRoomContext';
 import { DwNewsStagePanel } from './DwNewsStagePanel';
 import {
@@ -833,6 +833,7 @@ export function useLessonPresenter(opts: {
       | ({ full: true } & Omit<RoomNewsState, 'updatedAt'>)
       | { full?: false; playing: boolean; timeSec: number }
   ) => void;
+  sendMediaState?: (state: null | Omit<RoomBoardMediaState, 'updatedAt'>) => void;
   stopScreenShare: () => void;
   presentationBudget?: PresentationBudget;
   audioRouteKind?: AudioRouteKind;
@@ -849,6 +850,7 @@ export function useLessonPresenter(opts: {
     pushMediaAudioFrame,
     pushScreenFrame,
     sendNewsState,
+    sendMediaState,
     stopScreenShare,
     presentationBudget,
     audioRouteKind,
@@ -858,6 +860,8 @@ export function useLessonPresenter(opts: {
   pushMediaAudioFrameRef.current = pushMediaAudioFrame;
   const sendNewsStateRef = useRef(sendNewsState);
   sendNewsStateRef.current = sendNewsState;
+  const sendMediaStateRef = useRef(sendMediaState);
+  sendMediaStateRef.current = sendMediaState;
   const presentationBudgetRef = useRef(presentationBudget);
   presentationBudgetRef.current = presentationBudget;
   const audioRouteKindRef = useRef<AudioRouteKind>(audioRouteKind || 'speaker');
@@ -969,6 +973,9 @@ export function useLessonPresenter(opts: {
   const snapshotBusyRef = useRef(false);
   const pendingSnapshotRef = useRef<{ force: boolean } | null>(null);
   const [newsDuration, setNewsDuration] = useState(0);
+  const [newsBuffering, setNewsBuffering] = useState(false);
+  const [newsPlayBlocked, setNewsPlayBlocked] = useState(false);
+  const newsAudioUrlRef = useRef('');
   const pdfCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const sourceRef = useRef<PresentationSource | null>(null);
@@ -1456,6 +1463,8 @@ export function useLessonPresenter(opts: {
 
   const flushComposite = useCallback(
     (forceSnapshot = false, throttleMs = 140) => {
+      // DW Slow News renders as native synchronized HTML synced via news_state — NEVER burn CPU encoding hidden canvas frames.
+      if (sourceRef.current?.kind === 'news') return;
       renderCompositeOnly();
       const { canvas } = ensureCanvases();
       const now = Date.now();
@@ -1606,15 +1615,13 @@ export function useLessonPresenter(opts: {
     [renderCompositeOnly, ensureCanvases, pushScreenFrame, currentLabel]
   );
 
-  // Sync composite whenever structural/ink UI layers change (exclude 1s timerRemaining to avoid heavy redraws)
+  // Sync composite whenever structural/ink UI layers change (exclude DW news HTML ticks & 1s timerRemaining!)
   useEffect(() => {
-    if (!source) return;
+    if (!source || source.kind === 'news') return;
     redrawInkLayer();
     flushComposite(true, 0);
   }, [
     source,
-    newsTime,
-    newsPlaying,
     stickers,
     boardVideos,
     activeVideoId,
@@ -1651,7 +1658,7 @@ export function useLessonPresenter(opts: {
 
   // Render static base layer (high-DPI LRU-cached PDF + neighbor preload, 1080p PPTX slide, text, or board)
   useEffect(() => {
-    if (!source) return;
+    if (!source || source.kind === 'news') return;
     let cancelled = false;
     let preloadTimer: number | null = null;
 
@@ -1779,100 +1786,6 @@ export function useLessonPresenter(opts: {
             g.fillText(source.title, base.width / 2, base.height / 2);
           }
         }
-      } else if (source.kind === 'news') {
-        const { base } = ensureCanvases();
-        const g = base.getContext('2d');
-        if (!g) return;
-        const W = base.width;
-        const H = base.height;
-        const uiScale = W / 1280;
-        const grad = g.createLinearGradient(0, 0, W, H);
-        grad.addColorStop(0, '#04202C');
-        grad.addColorStop(1, '#03231E');
-        g.fillStyle = grad;
-        g.fillRect(0, 0, W, H);
-        g.textAlign = 'start';
-        g.fillStyle = '#3EF2DF';
-        g.font = `800 ${Math.round(30 * uiScale)}px system-ui, -apple-system, sans-serif`;
-        g.fillText('🔊 🐢 DW — Langsam gesprochene Nachrichten', 54 * uiScale, 66 * uiScale, W - 108 * uiScale);
-        // top player bar: audio state + time + episode title
-        g.fillStyle = 'rgba(62,242,223,0.12)';
-        drawRoundedRect(g, 54 * uiScale, 92 * uiScale, W - 108 * uiScale, 64 * uiScale, 18 * uiScale);
-        g.fill();
-        const playingNow = newsPlayingRef.current;
-        const cx = 100 * uiScale;
-        const cy = 124 * uiScale;
-        g.fillStyle = '#E5B94F';
-        g.beginPath();
-        if (playingNow) {
-          g.fillRect(cx - 12 * uiScale, cy - 15 * uiScale, 9 * uiScale, 30 * uiScale);
-          g.fillRect(cx + 5 * uiScale, cy - 15 * uiScale, 9 * uiScale, 30 * uiScale);
-        } else {
-          g.moveTo(cx - 11 * uiScale, cy - 15 * uiScale);
-          g.lineTo(cx + 17 * uiScale, cy);
-          g.lineTo(cx - 11 * uiScale, cy + 15 * uiScale);
-          g.closePath();
-        }
-        g.fill();
-        const tNow = newsTimeRef.current;
-        const mm = Math.floor(tNow / 60);
-        const ss = Math.floor(tNow % 60);
-        g.fillStyle = '#F8F6EF';
-        g.font = `700 ${Math.round(24 * uiScale)}px ui-monospace, SFMono-Regular, monospace`;
-        g.fillText(`${mm}:${String(ss).padStart(2, '0')}`, 134 * uiScale, 132 * uiScale);
-        g.fillStyle = 'rgba(248,246,239,0.75)';
-        g.font = `600 ${Math.round(22 * uiScale)}px system-ui, -apple-system, sans-serif`;
-        g.textAlign = 'end';
-        g.fillText(source.title, W - 80 * uiScale, 130 * uiScale, W / 2 - 40 * uiScale);
-        g.textAlign = 'start';
-        // karaoke segments window around the active segment
-        const segs = source.segments;
-        let activeIdx = -1;
-        for (let i = 0; i < segs.length; i++) {
-          const sg = segs[i];
-          if (tNow >= sg.tSec && tNow < (sg.endSec || sg.tSec + 6)) {
-            activeIdx = i;
-            break;
-          }
-        }
-        if (activeIdx < 0) {
-          for (let i = 0; i < segs.length; i++) {
-            if (segs[i].tSec > tNow) {
-              activeIdx = i;
-              break;
-            }
-          }
-          if (activeIdx < 0) activeIdx = Math.max(0, segs.length - 1);
-        }
-        const fontSize = Math.round(30 * uiScale);
-        const lineH = fontSize * 1.6;
-        const maxVisible = Math.max(3, Math.floor((H - 210 * uiScale) / lineH));
-        const startIdx = Math.max(0, Math.min(activeIdx - Math.floor(maxVisible / 2), Math.max(0, segs.length - maxVisible)));
-        newsLayoutRef.current = [];
-        let y = 208 * uiScale;
-        g.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
-        for (let i = startIdx; i < Math.min(segs.length, startIdx + maxVisible); i++) {
-          const seg = segs[i];
-          const isActive = i === activeIdx;
-          const wrapped = wrapCanvasLines(g, seg.textDe, W - 200 * uiScale);
-          if (isActive) {
-            g.fillStyle = 'rgba(229,185,79,0.28)';
-            g.fillRect(70 * uiScale, y - fontSize, W - 140 * uiScale, wrapped.length * lineH + fontSize * 0.7);
-            g.fillStyle = '#FFE9A8';
-          } else {
-            g.fillStyle = 'rgba(248,246,239,0.62)';
-          }
-          const yStart = y - fontSize;
-          for (const ln of wrapped) {
-            g.fillText(ln, 96 * uiScale, y, W - 192 * uiScale);
-            y += lineH;
-          }
-          newsLayoutRef.current.push({ t0: seg.tSec, y0: yStart, y1: y });
-          y += fontSize * 0.5;
-        }
-        g.fillStyle = 'rgba(62,242,223,0.55)';
-        g.font = `600 ${Math.round(18 * uiScale)}px system-ui, -apple-system, sans-serif`;
-        g.fillText('DW Deutsch lernen · تدريب السمع — النص متزامن مع الصوت', 54 * uiScale, H - 40 * uiScale);
       } else if (source.kind === 'docx') {
         const docW = 1654;
         const docH = 2339;
@@ -1984,12 +1897,12 @@ export function useLessonPresenter(opts: {
       cancelled = true;
       if (preloadTimer !== null) window.clearTimeout(preloadTimer);
     };
-  }, [source, page, newsTime, newsPlaying, stageAspect, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
+  }, [source, page, stageAspect, ensureCanvases, setStageResolution, redrawInkLayer, flushComposite]);
 
   // Video rAF playback loop (paced by adaptive PresentationBudget) + periodic WS heartbeat
   const anyVideoPlaying = videoPlaying || boardVideos.some((v) => !v.el.paused);
   useEffect(() => {
-    if (!source) return;
+    if (!source || source.kind === 'news') return;
     if (boardVideo && anyVideoPlaying) {
       let rafId = 0;
       let lastTick = 0;
@@ -2284,7 +2197,7 @@ export function useLessonPresenter(opts: {
         pdfCacheRef.current.clear();
       }
       let stream = streamRef.current;
-      if (!stream || stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
+      if (!stream || stream.getVideoTracks().length === 0 || stream.getVideoTracks().every((t) => t.readyState === 'ended')) {
         const capFps = Math.min(24, presentationBudgetRef.current?.targetFps || 24);
         const cap =
           (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }).captureStream?.(capFps) ||
@@ -2294,6 +2207,7 @@ export function useLessonPresenter(opts: {
         streamRef.current = stream;
       }
 
+      lastFrameSentRef.current = 0;
       const ok = await startCustomScreenStream(stream, {
         mode: 'file',
         title: src.title,
@@ -2302,23 +2216,42 @@ export function useLessonPresenter(opts: {
       if (!ok) {
         setSource(null);
         sourceRef.current = null;
-        streamRef.current = null;
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((tr) => tr.stop());
+          streamRef.current = null;
+        }
         return false;
+      }
+      sendMediaStateRef.current?.({
+        kind: src.kind,
+        playing: src.kind === 'news',
+        title: src.title,
+      });
+      if (src.kind !== 'news') {
+        window.setTimeout(() => flushComposite(true, 0), 40);
       }
       return true;
     },
-    [ensureCanvases, redrawInkLayer, startCustomScreenStream]
+    [ensureCanvases, flushComposite, redrawInkLayer, startCustomScreenStream]
   );
 
-  const stopNewsAudio = useCallback(() => {
+  const stopNewsAudio = useCallback((notifyRemote = true) => {
     if (newsTickRef.current !== null) {
       window.clearInterval(newsTickRef.current);
       newsTickRef.current = null;
     }
     if (newsAudioRef.current) {
       try {
+        newsAudioRef.current.onended = null;
+        newsAudioRef.current.ontimeupdate = null;
+        newsAudioRef.current.onloadedmetadata = null;
+        newsAudioRef.current.onwaiting = null;
+        newsAudioRef.current.onplaying = null;
+        newsAudioRef.current.oncanplay = null;
+        newsAudioRef.current.onerror = null;
         newsAudioRef.current.pause();
-        newsAudioRef.current.src = '';
+        newsAudioRef.current.removeAttribute('src');
+        newsAudioRef.current.load();
       } catch {
         // ignore
       }
@@ -2338,21 +2271,84 @@ export function useLessonPresenter(opts: {
       }
       newsCtxRef.current = null;
     }
+    newsAudioUrlRef.current = '';
     newsPlayingRef.current = false;
     setNewsPlaying(false);
+    setNewsBuffering(false);
+    setNewsPlayBlocked(false);
     newsTimeRef.current = 0;
     setNewsTime(0);
     setNewsDuration(0);
-    sendNewsStateRef.current?.(null);
+    if (notifyRemote) {
+      sendNewsStateRef.current?.(null);
+    }
     void setMediaAudioTrack(null);
   }, [setMediaAudioTrack]);
+
+  const attachNewsListeners = useCallback((aud: HTMLAudioElement) => {
+    aud.onloadedmetadata = () => {
+      if (Number.isFinite(aud.duration) && aud.duration > 0) {
+        setNewsDuration(aud.duration);
+      }
+    };
+    aud.ontimeupdate = () => {
+      newsTimeRef.current = aud.currentTime || 0;
+      setNewsTime(newsTimeRef.current);
+    };
+    aud.onwaiting = () => setNewsBuffering(true);
+    aud.oncanplay = () => setNewsBuffering(false);
+    aud.onplaying = () => {
+      setNewsBuffering(false);
+      setNewsPlayBlocked(false);
+      newsPlayingRef.current = true;
+      setNewsPlaying(true);
+      sendNewsStateRef.current?.({ playing: true, timeSec: aud.currentTime || newsTimeRef.current });
+    };
+    aud.onpause = () => {
+      if (aud.ended) return;
+      newsPlayingRef.current = false;
+      setNewsPlaying(false);
+      setNewsBuffering(false);
+      sendNewsStateRef.current?.({ playing: false, timeSec: aud.currentTime || newsTimeRef.current });
+    };
+    aud.onended = () => {
+      newsPlayingRef.current = false;
+      setNewsPlaying(false);
+      setNewsBuffering(false);
+      sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
+    };
+    aud.onerror = () => {
+      setNewsBuffering(false);
+      newsPlayingRef.current = false;
+      setNewsPlaying(false);
+    };
+  }, []);
 
   const playNewsEpisode = useCallback(
     async (
       ep: { title: string; audioUrl: string },
       segments: Array<{ tSec: number; endSec?: number; textDe: string }>
     ): Promise<boolean> => {
-      stopNewsAudio();
+      // Switching episodes directly: don't flash null to viewers before the new episode arrives.
+      stopNewsAudio(false);
+
+      // Build & start loading direct native MP3 immediately (no createMediaElementSource CORS silence trap!)
+      const aud = new Audio();
+      aud.preload = 'auto';
+      aud.setAttribute('playsinline', '');
+      aud.src = ep.audioUrl;
+      newsAudioRef.current = aud;
+      newsAudioUrlRef.current = ep.audioUrl;
+      attachNewsListeners(aud);
+      setNewsBuffering(true);
+      setNewsPlayBlocked(false);
+      // Kick off loading & play synchronously while user click gesture is still active
+      const playPromise = aud.play().catch(() => {
+        setNewsPlayBlocked(true);
+        setNewsBuffering(false);
+        return undefined;
+      });
+
       const ok = await beginPresentingSource({
         kind: 'news',
         title: ep.title,
@@ -2361,9 +2357,12 @@ export function useLessonPresenter(opts: {
         episodeId: ep.title,
         numPages: 1,
       });
-      if (!ok) return false;
+      if (!ok) {
+        stopNewsAudio(true);
+        return false;
+      }
       setTool('select');
-      // Immediately push the full synchronized DW transcript & audio state to all viewers
+      // Broadcast full DW transcript + native audio URL immediately so viewers buffer in parallel!
       sendNewsStateRef.current?.({
         full: true,
         title: ep.title,
@@ -2372,126 +2371,128 @@ export function useLessonPresenter(opts: {
         playing: true,
         timeSec: 0,
       });
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        const actx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
-        if (actx) {
-          if (actx.state === 'suspended') {
-            await actx.resume().catch(() => undefined);
-          }
-          const aud = new Audio();
-          aud.crossOrigin = 'anonymous';
-          aud.src = ep.audioUrl;
-          newsAudioRef.current = aud;
-          const srcNode = actx.createMediaElementSource(aud);
-          const monitorGain = actx.createGain();
-          monitorGain.gain.value = audioRouteKindRef.current === 'speaker' ? 0.42 : 0.6;
-          srcNode.connect(monitorGain);
-          monitorGain.connect(actx.destination);
-          const dest = actx.createMediaStreamDestination();
-          srcNode.connect(dest);
-          const audioTrack = dest.stream.getAudioTracks()[0] || null;
-          const worklet = await createPcmWorkletCapture({
-            ctx: actx,
-            source: srcNode,
-            targetSr: 24000,
-            frameSamples: 480,
-            highPass: false,
-            onFrame: (frame, sr) => {
-              pushMediaAudioFrameRef.current?.(frame, null, sr);
-            },
-          });
-          newsWorkletRef.current = worklet;
-          newsCtxRef.current = actx;
-          await setMediaAudioTrack(audioTrack);
-          aud.onloadedmetadata = () => {
-            if (Number.isFinite(aud.duration) && aud.duration > 0) {
-              setNewsDuration(aud.duration);
-            }
-          };
-          aud.ontimeupdate = () => {
-            newsTimeRef.current = aud.currentTime || 0;
-            setNewsTime(newsTimeRef.current);
-          };
-          aud.onended = () => {
-            newsPlayingRef.current = false;
-            setNewsPlaying(false);
-            sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
-          };
-          newsPlayingRef.current = true;
-          setNewsPlaying(true);
-          try {
-            await aud.play();
-          } catch {
-            newsPlayingRef.current = false;
-            setNewsPlaying(false);
-            sendNewsStateRef.current?.({ playing: false, timeSec: 0 });
-          }
-          newsTickRef.current = window.setInterval(() => {
-            const cur = newsAudioRef.current?.currentTime ?? newsTimeRef.current;
-            newsTimeRef.current = cur;
-            setNewsTime(cur);
-            sendNewsStateRef.current?.({ playing: newsPlayingRef.current, timeSec: cur });
-          }, 450);
-        }
-      } catch {
-        // audio graph failed — synced HTML transcript still displays cleanly
+      newsPlayingRef.current = true;
+      setNewsPlaying(true);
+      void playPromise;
+
+      if (newsTickRef.current !== null) {
+        window.clearInterval(newsTickRef.current);
       }
-      flushComposite(true, 0);
+      newsTickRef.current = window.setInterval(() => {
+        const curEl = newsAudioRef.current;
+        if (!curEl) return;
+        const cur = curEl.currentTime || newsTimeRef.current;
+        newsTimeRef.current = cur;
+        setNewsTime(cur);
+        if (newsPlayingRef.current) {
+          sendNewsStateRef.current?.({ playing: true, timeSec: cur });
+        }
+      }, 1000);
       return true;
     },
-    [beginPresentingSource, flushComposite, setMediaAudioTrack, stopNewsAudio]
+    [attachNewsListeners, beginPresentingSource, stopNewsAudio]
   );
 
   const pauseNewsAudio = useCallback(() => {
-    try {
-      newsAudioRef.current?.pause();
-    } catch {
-      // ignore
+    const aud = newsAudioRef.current;
+    if (aud) {
+      try {
+        aud.pause();
+      } catch {
+        // ignore
+      }
     }
     newsPlayingRef.current = false;
     setNewsPlaying(false);
-    sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
-    flushComposite(true, 0);
-  }, [flushComposite]);
+    setNewsBuffering(false);
+    sendNewsStateRef.current?.({ playing: false, timeSec: aud?.currentTime ?? newsTimeRef.current });
+  }, []);
 
   const resumeNewsAudio = useCallback(async () => {
-    const aud = newsAudioRef.current;
+    let aud = newsAudioRef.current;
+    const targetUrl =
+      newsAudioUrlRef.current ||
+      (sourceRef.current?.kind === 'news' ? sourceRef.current.audioUrl : '');
+    if (!aud && targetUrl) {
+      aud = new Audio();
+      aud.preload = 'auto';
+      aud.setAttribute('playsinline', '');
+      aud.src = targetUrl;
+      newsAudioRef.current = aud;
+      newsAudioUrlRef.current = targetUrl;
+      attachNewsListeners(aud);
+    }
     if (!aud) return;
-    try {
-      if (newsCtxRef.current?.state === 'suspended') {
-        await newsCtxRef.current.resume().catch(() => undefined);
+    if (aud.ended && Number.isFinite(aud.duration) && aud.duration > 0) {
+      aud.currentTime = 0;
+      newsTimeRef.current = 0;
+      setNewsTime(0);
+    } else if (Math.abs((aud.currentTime || 0) - newsTimeRef.current) > 0.6 && newsTimeRef.current > 0) {
+      try {
+        aud.currentTime = newsTimeRef.current;
+      } catch {
+        // ignore
       }
+    }
+    setNewsPlayBlocked(false);
+    try {
       await aud.play();
       newsPlayingRef.current = true;
       setNewsPlaying(true);
+      setNewsBuffering(false);
       sendNewsStateRef.current?.({ playing: true, timeSec: aud.currentTime || newsTimeRef.current });
-      flushComposite(true, 0);
     } catch {
-      // ignore
-    }
-  }, [flushComposite]);
-
-  const seekNews = useCallback(
-    (tSec: number) => {
-      const target = Math.max(0, tSec - 0.15);
-      const aud = newsAudioRef.current;
-      if (aud) {
-        try {
-          aud.currentTime = target;
-        } catch {
-          // ignore
+      // Retry once after reload if the remote HTTP stream dropped while paused
+      try {
+        const resumeAt = newsTimeRef.current;
+        aud.load();
+        await new Promise<void>((res) => {
+          const timer = window.setTimeout(res, 1500);
+          aud!.addEventListener(
+            'canplay',
+            () => {
+              window.clearTimeout(timer);
+              res();
+            },
+            { once: true }
+          );
+        });
+        if (resumeAt > 0) {
+          try {
+            aud.currentTime = resumeAt;
+          } catch {
+            // ignore
+          }
         }
+        await aud.play();
+        newsPlayingRef.current = true;
+        setNewsPlaying(true);
+        setNewsBuffering(false);
+        sendNewsStateRef.current?.({ playing: true, timeSec: aud.currentTime || resumeAt });
+      } catch {
+        newsPlayingRef.current = false;
+        setNewsPlaying(false);
+        setNewsBuffering(false);
+        setNewsPlayBlocked(true);
+        sendNewsStateRef.current?.({ playing: false, timeSec: newsTimeRef.current });
       }
-      newsTimeRef.current = target;
-      setNewsTime(target);
-      sendNewsStateRef.current?.({ playing: newsPlayingRef.current, timeSec: target });
-      flushComposite(true, 0);
-    },
-    [flushComposite]
-  );
+    }
+  }, [attachNewsListeners]);
+
+  const seekNews = useCallback((tSec: number) => {
+    const target = Math.max(0, tSec);
+    const aud = newsAudioRef.current;
+    if (aud) {
+      try {
+        aud.currentTime = target;
+      } catch {
+        // ignore
+      }
+    }
+    newsTimeRef.current = target;
+    setNewsTime(target);
+    sendNewsStateRef.current?.({ playing: newsPlayingRef.current, timeSec: target });
+  }, []);
 
   // Leaving the news board (any other source) tears the broadcast audio down.
   useEffect(() => {
@@ -2650,7 +2651,6 @@ export function useLessonPresenter(opts: {
         vid.playsInline = true;
         vid.muted = false; // Audio is routed through WebAudio so local monitor & room broadcast share one source
         vid.preload = 'auto';
-        vid.crossOrigin = 'anonymous';
         vid.src = url;
         // Mount in hidden DOM host so mobile Chrome/Safari never throttles video audio decoding
         const host = ensureHiddenMediaHost();
@@ -2676,6 +2676,13 @@ export function useLessonPresenter(opts: {
         vid.addEventListener('ended', () => {
           if (activeVideoIdRef.current === itemId) {
             setVideoPlaying(false);
+            sendMediaStateRef.current?.({
+              kind: 'video',
+              playing: false,
+              timeSec: vid.currentTime || 0,
+              durationSec: vid.duration || 0,
+              title: file.name,
+            });
           }
           flushComposite(true, 0);
         });
@@ -2683,6 +2690,26 @@ export function useLessonPresenter(opts: {
           const g = videoAudioGraphsRef.current.get(itemId);
           if (g?.ctx.state === 'suspended') {
             void g.ctx.resume().catch(() => undefined);
+          }
+          if (activeVideoIdRef.current === itemId) {
+            sendMediaStateRef.current?.({
+              kind: 'video',
+              playing: true,
+              timeSec: vid.currentTime || 0,
+              durationSec: vid.duration || 0,
+              title: file.name,
+            });
+          }
+        });
+        vid.addEventListener('pause', () => {
+          if (activeVideoIdRef.current === itemId && !vid.ended) {
+            sendMediaStateRef.current?.({
+              kind: 'video',
+              playing: false,
+              timeSec: vid.currentTime || 0,
+              durationSec: vid.duration || 0,
+              title: file.name,
+            });
           }
         });
 
@@ -3699,7 +3726,8 @@ export function useLessonPresenter(opts: {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
     }
-  }, [disposeSlideAudio, disposeVideoOnly]);
+    lastFrameSentRef.current = 0;
+  }, [disposeSlideAudio, disposeVideoOnly, stopNewsAudio]);
 
   /** Re-render + re-push the current composite immediately (server resync heal, fix 2). */
   const resyncNow = useCallback(() => {
@@ -3821,6 +3849,8 @@ export function useLessonPresenter(opts: {
     newsPlaying,
     newsTime,
     newsDuration,
+    newsBuffering,
+    newsPlayBlocked,
     playNewsEpisode,
     pauseNewsAudio,
     resumeNewsAudio,
@@ -3900,6 +3930,7 @@ export const ScreenShareStage: React.FC<{
   localStream: MediaStream | null;
   frame: ScreenFrameState | null;
   newsState?: RoomNewsState | null;
+  mediaState?: RoomBoardMediaState | null;
   presenter: ReturnType<typeof useLessonPresenter>;
   hasPresentationAudio?: boolean;
   onStopMine: () => void;
@@ -3916,6 +3947,7 @@ export const ScreenShareStage: React.FC<{
   localStream,
   frame,
   newsState,
+  mediaState,
   presenter,
   hasPresentationAudio = false,
   onStopMine,
@@ -4652,6 +4684,8 @@ export const ScreenShareStage: React.FC<{
               }}
               isPresenter
               durationSec={presenter.newsDuration}
+              buffering={presenter.newsBuffering}
+              playBlocked={presenter.newsPlayBlocked}
               onTogglePlay={() =>
                 presenter.newsPlaying ? presenter.pauseNewsAudio() : void presenter.resumeNewsAudio()
               }
@@ -4950,43 +4984,61 @@ export const ScreenShareStage: React.FC<{
             </div>
           ) : (
             <>
-              {/* File mode: the presenter's canvas snapshot IS the board — same
-                  fit, same quality, synced on every page/zoom/ink change. The
-                  WebRTC track is only the instant fallback while frames load
-                  (its fixed aspect would letterbox portrait files into a strip). */}
-              {fallbackDataUrl && (activeShare.mode === 'file' || !activeVideoStream) ? (
-                <img
-                  key={fallbackDataUrl.slice(-48)}
-                  src={fallbackDataUrl}
-                  alt={slideLabel || activeShare.title}
-                  onLoad={(e) => {
-                    const el = e.currentTarget;
-                    setFileSnapshotPortrait(el.naturalHeight > el.naturalWidth * 1.02);
-                  }}
-                  className={
-                    viewerSnapshotScroll
-                      ? 'w-full h-auto select-none'
-                      : 'h-full w-full object-contain select-none'
-                  }
-                />
-              ) : null}
-              {activeVideoStream && !(activeShare.mode === 'file' && fallbackDataUrl) ? (
-                <video
-                  key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  disableRemotePlayback
-                  onLoadedMetadata={() => setVideoReady(true)}
-                  onLoadedData={() => setVideoReady(true)}
-                  onCanPlay={() => setVideoReady(true)}
-                  onPlaying={() => setVideoReady(true)}
-                  className={`h-full w-full object-contain transition-opacity duration-150 ${
-                    videoReady ? 'opacity-100 relative z-[1]' : 'opacity-0 pointer-events-none absolute inset-0'
-                  }`}
-                />
-              ) : null}
+              {/* Smooth hybrid viewer rendering:
+                  - When a board video is actively playing AND live WebRTC video stream is flowing,
+                    show the 24fps WebRTC <video> directly (butter-smooth Zoom-grade motion!).
+                  - For static/annotated content (slides, PDF, PPTX, DOCX, board, ink) OR while
+                    WebRTC video is still connecting, show crisp snapshots updated IN PLACE (no key remount flash!). */}
+              {(() => {
+                const preferLiveVideo = Boolean(
+                  activeVideoStream &&
+                    (activeShare.mode === 'screen' ||
+                      (mediaState?.kind === 'video' && mediaState.playing))
+                );
+                return (
+                  <>
+                    {fallbackDataUrl && !preferLiveVideo ? (
+                      <img
+                        src={fallbackDataUrl}
+                        alt={slideLabel || activeShare.title}
+                        onLoad={(e) => {
+                          const el = e.currentTarget;
+                          setFileSnapshotPortrait(el.naturalHeight > el.naturalWidth * 1.02);
+                        }}
+                        className={
+                          viewerSnapshotScroll
+                            ? 'w-full h-auto select-none'
+                            : 'h-full w-full object-contain select-none'
+                        }
+                      />
+                    ) : null}
+                    {activeVideoStream && (preferLiveVideo || !fallbackDataUrl) ? (
+                      <video
+                        key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        disableRemotePlayback
+                        onLoadedMetadata={() => setVideoReady(true)}
+                        onLoadedData={() => setVideoReady(true)}
+                        onCanPlay={() => setVideoReady(true)}
+                        onPlaying={() => setVideoReady(true)}
+                        className={`h-full w-full object-contain transition-opacity duration-150 ${
+                          videoReady ? 'opacity-100 relative z-[1]' : 'opacity-0 pointer-events-none absolute inset-0'
+                        }`}
+                      />
+                    ) : null}
+                    {fallbackDataUrl && preferLiveVideo && !videoReady ? (
+                      <img
+                        src={fallbackDataUrl}
+                        alt={slideLabel || activeShare.title}
+                        className="absolute inset-0 h-full w-full object-contain select-none"
+                      />
+                    ) : null}
+                  </>
+                );
+              })()}
               {!fallbackDataUrl && !activeVideoStream ? (
                 <div className="flex flex-col items-center gap-2 text-center px-4 text-white/65">
                   <MonitorUp className="h-8 w-8 text-[#3EF2DF] animate-pulse" />
