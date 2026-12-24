@@ -86,6 +86,11 @@ import {
   subscribeNativeBroadcastState,
   type NativeScreenShareCapabilities,
 } from './nativeScreenShare';
+import {
+  buildDeviceCapabilitySnapshot,
+  subscribeDeviceCapabilityChanges,
+  type DeviceCapabilitySnapshot,
+} from './deviceCapabilities';
 import { useUserData } from '../context/UserDataContext';
 import type { CEFRLevel, UILanguage } from '../types/media';
 
@@ -174,6 +179,7 @@ interface LiveRoomContextValue {
   }>;
   screenCaptureCaps: ScreenCaptureCapabilities;
   nativeScreenCaps: NativeScreenShareCapabilities;
+  deviceCapabilitySnapshot: DeviceCapabilitySnapshot;
   hasPresentationAudio: boolean;
   startCustomScreenStream: (
     stream: MediaStream,
@@ -584,7 +590,7 @@ export const LiveRoomProvider: React.FC<{
   const [recordingDurationSec, setRecordingDurationSec] = useState(0);
   const [recordingUploadBytes, setRecordingUploadBytes] = useState(0);
   const [recordingError, setRecordingError] = useState('');
-  const [screenCaptureCaps] = useState<ScreenCaptureCapabilities>(() => detectScreenCaptureCapabilities());
+  const [screenCaptureCaps, setScreenCaptureCaps] = useState<ScreenCaptureCapabilities>(() => detectScreenCaptureCapabilities());
   const [nativeScreenCaps, setNativeScreenCaps] = useState<NativeScreenShareCapabilities>({
     available: false,
     platform: 'web',
@@ -594,11 +600,22 @@ export const LiveRoomProvider: React.FC<{
   const nativeScreenActiveRef = useRef(false);
   const [hasPresentationAudio, setHasPresentationAudio] = useState(false);
 
+  const deviceCapabilitySnapshot = useMemo(
+    () => buildDeviceCapabilitySnapshot(nativeScreenCaps, screenCaptureCaps),
+    [nativeScreenCaps, screenCaptureCaps]
+  );
+
   useEffect(() => {
     let alive = true;
-    void getNativeScreenShareCapabilities().then((caps) => {
-      if (alive) setNativeScreenCaps(caps);
-    });
+    const refreshCaps = () => {
+      if (!alive) return;
+      setScreenCaptureCaps(detectScreenCaptureCapabilities());
+      void getNativeScreenShareCapabilities().then((caps) => {
+        if (alive) setNativeScreenCaps(caps);
+      });
+    };
+    refreshCaps();
+    const unsubResume = subscribeDeviceCapabilityChanges(refreshCaps);
     const unsub = subscribeNativeBroadcastState((event) => {
       if (!alive) return;
       if (event.state === 'live') {
@@ -614,6 +631,7 @@ export const LiveRoomProvider: React.FC<{
     });
     return () => {
       alive = false;
+      unsubResume();
       unsub();
     };
   }, []);
@@ -2596,6 +2614,7 @@ export const LiveRoomProvider: React.FC<{
       startNativeScreenShare,
       screenCaptureCaps,
       nativeScreenCaps,
+      deviceCapabilitySnapshot,
       hasPresentationAudio,
       startCustomScreenStream,
       setMediaAudioTrack,
@@ -2734,6 +2753,7 @@ export const LiveRoomProvider: React.FC<{
       startNativeScreenShare,
       screenCaptureCaps,
       nativeScreenCaps,
+      deviceCapabilitySnapshot,
       hasPresentationAudio,
       startCustomScreenStream,
       setMediaAudioTrack,

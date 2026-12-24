@@ -269,7 +269,44 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl(APP_URL)
+        webView.loadUrl(resolveLaunchUrl(intent))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val target = resolveLaunchUrl(intent, onlyIfDeepLink = true) ?: return
+        val uri = Uri.parse(target)
+        if (uri.scheme == "https" && uri.host == ALLOWED_HOST) {
+            webView.loadUrl(target)
+        }
+    }
+
+    /**
+     * Parses a verified DeutschFlow deep link (deutschflow://live/room?roomId=...&share=request
+     * or https://deutschflow-304k.onrender.com/live/room?roomId=...) into a safe HTTPS URL.
+     * NEVER accepts or forwards tokens, secrets, or arbitrary hosts/URLs.
+     */
+    private fun resolveLaunchUrl(launchIntent: Intent?, onlyIfDeepLink: Boolean = false): String? {
+        val data = launchIntent?.data
+        if (data == null || launchIntent.action != Intent.ACTION_VIEW) {
+            return if (onlyIfDeepLink) null else APP_URL
+        }
+        val isCustom = data.scheme == "deutschflow" && data.host == "live" && (data.path?.startsWith("/room") == true)
+        val isHttps = data.scheme == "https" && data.host == ALLOWED_HOST && (data.path?.startsWith("/live/room") == true)
+        if (!isCustom && !isHttps) {
+            return if (onlyIfDeepLink) null else APP_URL
+        }
+        val rawRoomId = data.getQueryParameter("roomId")?.trim().orEmpty()
+        val safeRoomId = if (Regex("^[a-zA-Z0-9_-]{1,80}$").matches(rawRoomId)) rawRoomId else ""
+        val requestShare = data.getQueryParameter("share") == "request"
+        if (safeRoomId.isEmpty() && !requestShare) {
+            return APP_URL
+        }
+        val builder = Uri.parse(APP_URL).buildUpon()
+        if (safeRoomId.isNotEmpty()) builder.appendQueryParameter("df_room", safeRoomId)
+        if (requestShare) builder.appendQueryParameter("df_native_share", "1")
+        return builder.build().toString()
     }
 
     override fun onDestroy() {

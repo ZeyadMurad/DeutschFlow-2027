@@ -47,6 +47,7 @@ import { LiveCommunitySection } from './components/community/LiveCommunitySectio
 import { RoomInviteGateModal } from './components/community/RoomInviteGateModal';
 import { LiveRoomProvider } from './services/liveRoomContext';
 import { captureInviteFromCurrentUrl, clearPendingInviteToken } from './services/roomInviteHelper';
+import { captureNativeHandoffFromUrl } from './services/deviceCapabilities';
 import { NewsSection } from './components/sections/NewsSection';
 import { NewspapersSection } from './components/sections/NewspapersSection';
 import { YouTubeSection } from './components/sections/YouTubeSection';
@@ -331,6 +332,9 @@ const DeutschFlowWorkspace: React.FC = () => {
   const [libraryMode, setLibraryMode] = useState<'hub' | 'full'>('full');
   const [journeyTab, setJourneyTab] = useState<'overview' | 'cefr' | 'reports'>('overview');
   const [communityRoomId, setCommunityRoomId] = useState<string | undefined>(undefined);
+  const [pendingNativeHandoff, setPendingNativeHandoff] = useState<{ roomId: string | null; requestSharePicker: boolean }>(() =>
+    captureNativeHandoffFromUrl(true)
+  );
   const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => captureInviteFromCurrentUrl(true));
   const [inviteGateToken, setInviteGateToken] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -350,6 +354,22 @@ const DeutschFlowWorkspace: React.FC = () => {
       setAccountOpen(false);
     }
   }, [initializing, session]);
+
+  useEffect(() => {
+    if (showLanding || !session) return;
+    if (!pendingNativeHandoff.roomId && !pendingNativeHandoff.requestSharePicker) return;
+    const targetRoomId = pendingNativeHandoff.roomId || undefined;
+    if (pendingNativeHandoff.requestSharePicker && typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem('df_native_share_pending', '1');
+      } catch {
+        // ignore restricted storage
+      }
+    }
+    setPendingNativeHandoff({ roomId: null, requestSharePicker: false });
+    setActiveSection('community');
+    if (targetRoomId) setCommunityRoomId(targetRoomId);
+  }, [showLanding, session, pendingNativeHandoff]);
 
   // Active modals
   const [readingArticle, setReadingArticle] = useState<NewsArticle | null>(null);
@@ -411,8 +431,21 @@ const DeutschFlowWorkspace: React.FC = () => {
       navigateTo('community');
       return;
     }
+    if (pendingNativeHandoff.roomId || pendingNativeHandoff.requestSharePicker) {
+      const targetRoomId = pendingNativeHandoff.roomId || undefined;
+      if (pendingNativeHandoff.requestSharePicker && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem('df_native_share_pending', '1');
+        } catch {
+          // ignore restricted storage
+        }
+      }
+      setPendingNativeHandoff({ roomId: null, requestSharePicker: false });
+      navigateTo('community', { communityRoomId: targetRoomId });
+      return;
+    }
     navigateTo('home');
-  }, [navigateTo, pendingInviteToken]);
+  }, [navigateTo, pendingInviteToken, pendingNativeHandoff]);
 
   const ui = UI_TEXT[lang];
   const isRtl = lang === 'ar';

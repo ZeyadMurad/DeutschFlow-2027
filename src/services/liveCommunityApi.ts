@@ -395,6 +395,21 @@ export function mintNativeScreenTokenApi(roomId: string): Promise<{
   });
 }
 
+export interface NativeAppStatus {
+  packageId: string;
+  appLinkScheme: string;
+  androidApkAvailable: boolean;
+  androidApkUrl: string | null;
+  androidApkSource: 'env' | 'github-release' | 'none';
+  verifiedAppLinks: boolean;
+  iosReplayKitAvailable: false;
+  reason?: 'not_published';
+}
+
+export function fetchNativeAppStatusApi(): Promise<NativeAppStatus> {
+  return jsonFetch('/api/live/native-app-status', { method: 'GET' });
+}
+
 export function changeParticipantRole(roomId: string, target: string, role: 'speaker' | 'listener'): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/role`, { method: 'POST', body: JSON.stringify({ target, role }) });
 }

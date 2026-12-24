@@ -1255,6 +1255,68 @@ export function createLiveCommunityRouter(): express.Router {
     });
   });
 
+  // ----- native app publication status (truthful: never invents an APK URL) -----
+  let nativeReleaseCache: { checkedAt: number; apkUrl: string | null } = { checkedAt: 0, apkUrl: null };
+  router.get('/api/live/native-app-status', async (_req, res) => {
+    const rawEnvUrl = String(process.env.ANDROID_APK_URL || '').trim();
+    const validEnvUrl = /^https:\/\/\S+/i.test(rawEnvUrl) ? rawEnvUrl : null;
+    const shaList = String(process.env.ANDROID_APP_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$/.test(s));
+
+    let apkUrl: string | null = validEnvUrl;
+    let source: 'env' | 'github-release' | 'none' = validEnvUrl ? 'env' : 'none';
+
+    if (!apkUrl) {
+      const now = Date.now();
+      if (now - nativeReleaseCache.checkedAt > 5 * 60 * 1000) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 3500);
+          const r = await fetch('https://api.github.com/repos/ZeyadMurad/DeutschFlow-2027/releases/latest', {
+            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'DeutschFlow-Server' },
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          if (r.ok) {
+            const rel = (await r.json()) as {
+              assets?: Array<{ name?: string; browser_download_url?: string }>;
+            };
+            const asset = (rel.assets || []).find(
+              (a) =>
+                typeof a.name === 'string' &&
+                /\.apk$/i.test(a.name) &&
+                typeof a.browser_download_url === 'string' &&
+                /^https:\/\/github\.com\//i.test(a.browser_download_url)
+            );
+            nativeReleaseCache = { checkedAt: now, apkUrl: asset?.browser_download_url || null };
+          } else {
+            nativeReleaseCache = { checkedAt: now, apkUrl: null };
+          }
+        } catch {
+          nativeReleaseCache = { checkedAt: now, apkUrl: null };
+        }
+      }
+      if (nativeReleaseCache.apkUrl) {
+        apkUrl = nativeReleaseCache.apkUrl;
+        source = 'github-release';
+      }
+    }
+
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.json({
+      packageId: 'com.deutschflow.live',
+      appLinkScheme: 'deutschflow',
+      androidApkAvailable: Boolean(apkUrl),
+      androidApkUrl: apkUrl,
+      androidApkSource: source,
+      verifiedAppLinks: shaList.length > 0,
+      iosReplayKitAvailable: false,
+      ...(apkUrl ? {} : { reason: 'not_published' }),
+    });
+  });
+
   // ----- rooms: participant role change (host or moderator) -----
   router.post('/api/live/rooms/:id/role', requireUserSession, async (req: RouterRequest, res) => {
     const session = req.userSession!;

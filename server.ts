@@ -2233,6 +2233,30 @@ async function startServer() {
     res.json({ ok: true, report });
   });
 
+  // Android Digital Asset Links for verified HTTPS App Links (active once signing SHA-256 is set)
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const fingerprints = String(process.env.ANDROID_APP_SHA256_FINGERPRINTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){31}$/.test(s));
+    if (fingerprints.length === 0) {
+      res.status(404).json({ error: 'Android App Links signing fingerprint not configured' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: 'com.deutschflow.live',
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
   // Guarantee /api/* requests NEVER fall through to Vite or SPA HTML index fallback
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });

@@ -59,13 +59,24 @@ function getPlugin(): DeutschFlowScreenSharePlugin | null {
   if (typeof window === 'undefined') return null;
   const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
   if (!cap?.isNativePlatform?.()) return null;
-  return cap.Plugins?.DeutschFlowScreenShare || null;
+  const plugin = cap.Plugins?.DeutschFlowScreenShare;
+  if (
+    !plugin ||
+    typeof plugin.getCapabilities !== 'function' ||
+    typeof plugin.startBroadcast !== 'function' ||
+    typeof plugin.stopBroadcast !== 'function'
+  ) {
+    return null;
+  }
+  return plugin;
+}
+
+export function isDeutschFlowNativeBridgeVerified(): boolean {
+  return Boolean(getPlugin());
 }
 
 export function isDeutschFlowNativeShell(): boolean {
-  if (typeof window === 'undefined') return false;
-  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
-  return Boolean(cap?.isNativePlatform?.());
+  return isDeutschFlowNativeBridgeVerified();
 }
 
 export async function getNativeScreenShareCapabilities(): Promise<NativeScreenShareCapabilities> {

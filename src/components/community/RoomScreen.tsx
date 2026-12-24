@@ -1038,6 +1038,23 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     ctx.requestScreenShare();
   };
 
+  // Safe post-handoff picker trigger: when launched via deutschflow://live/room?share=request
+  // inside the verified native app, open the picker modal for explicit user action (never auto-start MediaProjection).
+  useEffect(() => {
+    if (!ctx.deviceCapabilitySnapshot.hasVerifiedNativeBridge) return;
+    if (typeof window === 'undefined') return;
+    try {
+      if (window.sessionStorage.getItem('df_native_share_pending') !== '1') return;
+      if (hasShare && !isMyScreenShare) return;
+      if (!isHost && !ctx.screenShareApproved) return;
+      window.sessionStorage.removeItem('df_native_share_pending');
+      setShareBoardEditMode(false);
+      setSharePickerOpen(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, [ctx.deviceCapabilitySnapshot.hasVerifiedNativeBridge, hasShare, isMyScreenShare, isHost, ctx.screenShareApproved]);
+
   const handleResyncAudio = async () => {
     setAudioResyncBusy(true);
     setAudioResyncDone(false);
@@ -3302,9 +3319,11 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         lang={lang}
         open={sharePickerOpen}
         onClose={() => setSharePickerOpen(false)}
+        roomId={room.id}
         nativeSupported={nativeShareSupported}
         captureCaps={ctx.screenCaptureCaps}
         nativeShellCaps={ctx.nativeScreenCaps}
+        deviceCaps={ctx.deviceCapabilitySnapshot}
         startNativeShare={(opts) => ctx.startNativeScreenShare(room.title, opts)}
         presenter={presenter}
         initialBoardMode={shareBoardEditMode}

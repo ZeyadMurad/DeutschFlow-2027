@@ -35,6 +35,26 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Custom scheme handoff from Android browser to resume the same room safely (no tokens in URL). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="live"
+                    android:pathPrefix="/room"
+                    android:scheme="deutschflow" />
+            </intent-filter>
+            <!-- HTTPS App Link (flip autoVerify="true" once ANDROID_APP_SHA256_FINGERPRINTS serves assetlinks.json). -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="deutschflow-304k.onrender.com"
+                    android:pathPrefix="/live/room"
+                    android:scheme="https" />
+            </intent-filter>
         </activity>
 
         <service

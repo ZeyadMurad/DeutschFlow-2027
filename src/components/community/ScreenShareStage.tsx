@@ -44,6 +44,7 @@ import {
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Square,
   Trash2,
@@ -66,6 +67,13 @@ import {
   type ScreenCaptureCapabilities,
 } from '../../services/audioDeviceManager';
 import type { NativeScreenShareCapabilities } from '../../services/nativeScreenShare';
+import {
+  attemptOpenAndroidApp,
+  dismissHandoffForSession,
+  isHandoffDismissedForSession,
+  type DeviceCapabilitySnapshot,
+} from '../../services/deviceCapabilities';
+import { fetchNativeAppStatusApi, type NativeAppStatus } from '../../services/liveCommunityApi';
 import type { UILanguage } from '../../types/media';
 import { createPcmWorkletCapture, type PcmCaptureHandle } from '../../services/audioWorkletCapture';
 import type {
@@ -118,6 +126,17 @@ const T_SHARE = {
     nativePublishFailed: 'تعذر بث مسار الشاشة للغرفة حالياً — تحقق من الاتصال وأعد المحاولة.',
     nativeBusy: 'توجد مشاركة شاشة نشطة حالياً — يجب إيقافها أولاً قبل بدء مشاركة جديدة.',
     nativeRecheck: 'تحقق مجدداً',
+    androidHandoffSub: 'اضغط لخيارات تطبيق DeutschFlow لأندرويد',
+    androidHandoffMsg:
+      'لمشاركة شاشة جهاز Android بالكامل والتنقل بين التطبيقات، استخدم تطبيق DeutschFlow. يمكنك الاستمرار في الانضمام للغرف ومشاهدة الشاشات المشتركة داخل المتصفح.',
+    androidOpenApp: 'فتح في تطبيق DeutschFlow',
+    androidOpeningApp: 'جارٍ محاولة فتح التطبيق...',
+    androidInstallApp: 'تثبيت تطبيق DeutschFlow',
+    androidAppNotOpened:
+      'تعذر فتح التطبيق — تأكد من تثبيت تطبيق DeutschFlow على هذا الجهاز أو تابع المشاركة عبر السبورة والعروض داخل المتصفح.',
+    androidApkPending:
+      'حزمة APK لم تُنشر بعد كإصدار رسمي قابل للتحميل — بمجرد نشرها سيظهر زر التثبيت تلقائياً هنا.',
+    androidDismiss: 'المتابعة في المتصفح',
     boardTitle: 'سبورة الشرح الذكية (كتابة، ملصقات، فيديو)',
     boardSub: 'قلم سلس، نصوص طبيعية، إضافة صور وفيديو وتحريكها وتصغيرها كملصقات',
     boardInstant: 'فتح السبورة الفارغة فوراً',
@@ -231,6 +250,17 @@ const T_SHARE = {
     nativePublishFailed: 'Could not publish the live screen track to the room — check your connection and retry.',
     nativeBusy: 'Another participant is currently presenting — their share must stop first.',
     nativeRecheck: 'Re-check',
+    androidHandoffSub: 'Tap for DeutschFlow Android app options',
+    androidHandoffMsg:
+      'To share your entire Android screen, use the DeutschFlow app. You can still join rooms and watch shared screens in your browser.',
+    androidOpenApp: 'Open in DeutschFlow App',
+    androidOpeningApp: 'Trying to open the app...',
+    androidInstallApp: 'Install DeutschFlow App',
+    androidAppNotOpened:
+      'Could not open the app — make sure the DeutschFlow Android app is installed, or continue with Whiteboard/Slides in your browser.',
+    androidApkPending:
+      'No verified APK release is published yet — the Install button will appear automatically once an official release is published.',
+    androidDismiss: 'Continue in browser',
     boardTitle: 'Interactive Studio Whiteboard (Ink, Stickers, Video)',
     boardSub: 'Apple-Pencil-smooth ink, free-moving text, pinnable resizable image & video stickers',
     boardInstant: 'Open Blank Whiteboard Now',
@@ -344,6 +374,17 @@ const T_SHARE = {
     nativePublishFailed: 'Bildschirm-Stream konnte nicht gesendet werden — Verbindung prüfen und erneut versuchen.',
     nativeBusy: 'Es läuft bereits eine Präsentation — sie muss zuerst beendet werden.',
     nativeRecheck: 'Erneut prüfen',
+    androidHandoffSub: 'Tippen für DeutschFlow Android-App-Optionen',
+    androidHandoffMsg:
+      'Um deinen gesamten Android-Bildschirm zu teilen, nutze die DeutschFlow-App. Du kannst weiterhin im Browser teilnehmen und geteilte Bildschirme ansehen.',
+    androidOpenApp: 'In DeutschFlow-App öffnen',
+    androidOpeningApp: 'App wird geöffnet...',
+    androidInstallApp: 'DeutschFlow-App installieren',
+    androidAppNotOpened:
+      'App konnte nicht geöffnet werden — prüfe, ob die DeutschFlow Android-App installiert ist, oder nutze Tafel/Folien im Browser.',
+    androidApkPending:
+      'Noch keine verifizierte APK-Version veröffentlicht — der Installieren-Button erscheint automatisch nach Veröffentlichung.',
+    androidDismiss: 'Im Browser fortfahren',
     boardTitle: 'Studio-Whiteboard (Stift, Sticker, Video)',
     boardSub: 'Flüssige Handschrift, beweglicher Text & frei skalierbare Bild-/Video-Sticker',
     boardInstant: 'Leere Tafel sofort öffnen',
@@ -6184,17 +6225,35 @@ export const ScreenSharePickerModal: React.FC<{
   lang: UILanguage;
   open: boolean;
   onClose: () => void;
+  roomId?: string;
   nativeSupported: boolean;
   captureCaps?: ScreenCaptureCapabilities;
   nativeShellCaps?: NativeScreenShareCapabilities;
+  deviceCaps?: DeviceCapabilitySnapshot;
   startNativeShare: (opts?: { withAudio?: boolean }) => Promise<{ ok: boolean; reason?: string }>;
   presenter: ReturnType<typeof useLessonPresenter>;
   initialBoardMode?: boolean;
-}> = ({ lang, open, onClose, nativeSupported, captureCaps, nativeShellCaps, startNativeShare, presenter, initialBoardMode = false }) => {
+}> = ({
+  lang,
+  open,
+  onClose,
+  roomId,
+  nativeSupported,
+  captureCaps,
+  nativeShellCaps,
+  deviceCaps,
+  startNativeShare,
+  presenter,
+  initialBoardMode = false,
+}) => {
   const t = T_SHARE[lang];
   const [liveCaps, setLiveCaps] = useState<ScreenCaptureCapabilities>(() => captureCaps || detectScreenCaptureCapabilities());
   const caps = liveCaps;
-  const isNativeAppCapture = Boolean(nativeShellCaps?.available);
+  const isNativeAppCapture = Boolean(deviceCaps?.hasVerifiedNativeBridge || nativeShellCaps?.available);
+  const isAndroidBrowserHandoff = Boolean(
+    !isNativeAppCapture &&
+      (deviceCaps?.needsAndroidNativeAppForFullScreen || caps.reasonCode === 'android-unsupported')
+  );
   const isNativeSupported = isNativeAppCapture || caps.supported || (captureCaps ? false : nativeSupported);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -6204,11 +6263,20 @@ export const ScreenSharePickerModal: React.FC<{
   const [theme, setTheme] = useState<BoardTheme>('dark');
   const [includeAudio, setIncludeAudio] = useState(true);
   const [errMsg, setErrMsg] = useState('');
+  const [androidHandoffOpen, setAndroidHandoffOpen] = useState(false);
+  const [handoffDismissed, setHandoffDismissed] = useState(() => isHandoffDismissedForSession());
+  const [appStatus, setAppStatus] = useState<NativeAppStatus | null>(null);
+  const [openingApp, setOpeningApp] = useState(false);
+  const [appLaunchFailed, setAppLaunchFailed] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setLiveCaps(detectScreenCaptureCapabilities());
     setErrMsg('');
+    setAndroidHandoffOpen(false);
+    setAppLaunchFailed(false);
+    setOpeningApp(false);
+    setHandoffDismissed(isHandoffDismissedForSession());
     setBoardOpen(initialBoardMode);
     if (presenter.source?.kind === 'board') {
       setHeading(presenter.source.heading);
@@ -6216,6 +6284,32 @@ export const ScreenSharePickerModal: React.FC<{
       setTheme(presenter.source.theme);
     }
   }, [open, initialBoardMode, presenter.source]);
+
+  useEffect(() => {
+    if (!open || !androidHandoffOpen || appStatus) return;
+    let alive = true;
+    void fetchNativeAppStatusApi()
+      .then((res) => {
+        if (alive) setAppStatus(res);
+      })
+      .catch(() => {
+        if (alive) {
+          setAppStatus({
+            packageId: 'com.deutschflow.live',
+            appLinkScheme: 'deutschflow',
+            androidApkAvailable: false,
+            androidApkUrl: null,
+            androidApkSource: 'none',
+            verifiedAppLinks: false,
+            iosReplayKitAvailable: false,
+            reason: 'not_published',
+          });
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, androidHandoffOpen, appStatus]);
 
   if (!open) return null;
 
@@ -6392,7 +6486,7 @@ export const ScreenSharePickerModal: React.FC<{
 
         {!boardOpen ? (
           <div className="space-y-2.5">
-            {!isNativeSupported ? (
+            {!isNativeSupported && !isAndroidBrowserHandoff ? (
               <div className="rounded-2xl border border-amber-400/40 bg-amber-950/60 px-3.5 py-2.5 text-[11px] leading-relaxed font-semibold text-amber-200 flex flex-col gap-2">
                 <span>{unsupportedReasonText}</span>
                 <button
@@ -6508,6 +6602,103 @@ export const ScreenSharePickerModal: React.FC<{
                     />
                     <span>{t.nativeAudioToggle}</span>
                   </label>
+                ) : null}
+              </div>
+            ) : isAndroidBrowserHandoff ? (
+              <div className="rounded-2xl border border-[#3EF2DF]/30 bg-[#052630]/80 p-3 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppLaunchFailed(false);
+                    setHandoffDismissed(false);
+                    setAndroidHandoffOpen((prev) => !prev);
+                  }}
+                  className="flex w-full items-center gap-3 text-start transition hover:opacity-95"
+                >
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#3EF2DF]/15 text-[#3EF2DF]">
+                    <MonitorUp className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
+                    <span className="block text-[11px] text-[#3EF2DF]/85">{t.androidHandoffSub}</span>
+                  </span>
+                </button>
+
+                {androidHandoffOpen && !handoffDismissed ? (
+                  <div className="rounded-xl border border-[#3EF2DF]/25 bg-[#041A24]/90 p-3 space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#3EF2DF]/15 text-[#3EF2DF] mt-0.5">
+                        <Smartphone className="h-4 w-4" />
+                      </span>
+                      <p className="text-[11px] leading-relaxed text-white/85">{t.androidHandoffMsg}</p>
+                    </div>
+
+                    {appLaunchFailed ? (
+                      <div className="rounded-lg border border-amber-400/40 bg-amber-950/60 px-2.5 py-2 text-[11px] font-semibold text-amber-200">
+                        {t.androidAppNotOpened}
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={openingApp}
+                        onClick={async () => {
+                          setOpeningApp(true);
+                          setAppLaunchFailed(false);
+                          const { opened } = await attemptOpenAndroidApp(roomId, {
+                            fallbackApkUrl: appStatus?.androidApkUrl || null,
+                          });
+                          setOpeningApp(false);
+                          if (!opened) setAppLaunchFailed(true);
+                        }}
+                        className="inline-flex flex-1 min-w-[160px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#3EF2DF] to-[#1EB6A7] px-3 py-2 text-xs font-extrabold text-[#041B18] shadow transition hover:brightness-105 disabled:opacity-60"
+                      >
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                        <span>{openingApp ? t.androidOpeningApp : t.androidOpenApp}</span>
+                      </button>
+
+                      {appStatus?.androidApkAvailable && appStatus.androidApkUrl ? (
+                        <a
+                          href={appStatus.androidApkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex flex-1 min-w-[150px] items-center justify-center gap-1.5 rounded-xl border border-[#3EF2DF]/45 bg-[#3EF2DF]/12 px-3 py-2 text-xs font-extrabold text-[#3EF2DF] transition hover:bg-[#3EF2DF]/20"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{t.androidInstallApp}</span>
+                        </a>
+                      ) : null}
+                    </div>
+
+                    {appStatus && !appStatus.androidApkAvailable ? (
+                      <p className="text-[10px] leading-relaxed text-white/60">{t.androidApkPending}</p>
+                    ) : null}
+
+                    <div className="flex items-center justify-between pt-1 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLiveCaps(detectScreenCaptureCapabilities());
+                          setAppLaunchFailed(false);
+                        }}
+                        className="text-[10px] font-bold text-[#3EF2DF]/80 hover:text-[#3EF2DF]"
+                      >
+                        {t.nativeRecheck}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dismissHandoffForSession();
+                          setHandoffDismissed(true);
+                          setAndroidHandoffOpen(false);
+                        }}
+                        className="text-[10px] font-semibold text-white/60 hover:text-white/90"
+                      >
+                        {t.androidDismiss}
+                      </button>
+                    </div>
+                  </div>
                 ) : null}
               </div>
             ) : (
