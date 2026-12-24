@@ -85,6 +85,7 @@ export interface RoomScreenShareState {
   startedAt: number;
   clientStartId?: number;
   mediaMeta?: { streamId: string; trackId: string; mid?: string } | null;
+  screenMeta?: { streamId: string; trackId: string; mid?: string } | null;
   lastFrame?: string;
   lastSeq?: number;
   lastLabel?: string;
@@ -279,6 +280,7 @@ function publicSharePayload(roomId: string, includeFrame = false): Record<string
     startedAt: s.startedAt,
     ...(s.clientStartId ? { clientStartId: s.clientStartId } : {}),
     ...(s.mediaMeta ? { mediaMeta: s.mediaMeta } : {}),
+    ...(s.screenMeta ? { screenMeta: s.screenMeta } : {}),
     ...(s.newsState ? { newsState: s.newsState } : {}),
     ...(s.mediaState ? { mediaState: s.mediaState } : {}),
     ...(includeFrame && s.lastFrame ? { lastFrame: s.lastFrame, lastSeq: s.lastSeq || 0, lastLabel: s.lastLabel || '' } : {}),
@@ -1095,7 +1097,7 @@ export function attachLiveSignaling(server: http.Server): void {
               const videoSendCount = countSdpSendSections(d.sdp, 'video');
               if (videoSendCount > 0) {
                 const camLocked = isUserCameraLocked(client.roomId, client.userId, client.role);
-                const canScreen = client.role === 'host' || (client.screenShareApproved && !roomScreenLocked.get(client.roomId));
+                const canScreen = client.role === 'host' || isActiveApprovedSharer;
                 const canCamera = client.role !== 'listener' && !camLocked && client.cameraEnabled;
                 const maxAllowedVideo = (canScreen ? 1 : 0) + (canCamera ? 1 : 0);
                 if (camLocked && !canScreen) {
@@ -1287,6 +1289,27 @@ export function attachLiveSignaling(server: http.Server): void {
             client.roomId,
             {
               type: 'media_track_meta',
+              sharerUserId: client.userId,
+              streamId,
+              trackId,
+              ...(mid ? { mid } : {}),
+            },
+            client.userId
+          );
+          break;
+        }
+        case 'screen_track_meta': {
+          const curShare = roomScreenShares.get(client.roomId);
+          if (!curShare || curShare.sharerUserId !== client.userId) break;
+          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          const streamId = safeText(msg.streamId, 120);
+          const trackId = safeText(msg.trackId, 120);
+          const mid = safeText(msg.mid, 40);
+          curShare.screenMeta = streamId || trackId || mid ? { streamId, trackId, ...(mid ? { mid } : {}) } : null;
+          broadcastRoom(
+            client.roomId,
+            {
+              type: 'screen_track_meta',
               sharerUserId: client.userId,
               streamId,
               trackId,

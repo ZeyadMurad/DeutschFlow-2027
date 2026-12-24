@@ -1057,6 +1057,12 @@ process.on('uncaughtException', (err) => {
 
 async function startServer() {
   const app = express();
+  app.use((_req, res, next) => {
+    // Allow native getDisplayMedia screen sharing on same-origin HTTPS pages
+    // without blocking camera, microphone, or other browser features.
+    res.setHeader('Permissions-Policy', 'display-capture=(self)');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   const SERVER_BUILD_ID = new Date().toISOString();

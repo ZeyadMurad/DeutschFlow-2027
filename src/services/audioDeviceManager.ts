@@ -377,6 +377,7 @@ export interface ScreenCaptureCapabilities {
     | 'supported'
     | 'insecure-context'
     | 'iframe-blocked'
+    | 'policy-blocked'
     | 'android-unsupported'
     | 'ios-unsupported'
     | 'browser-unsupported';
@@ -594,7 +595,9 @@ export function detectScreenCaptureCapabilities(): ScreenCaptureCapabilities {
     : !isSecureContext
       ? 'insecure-context'
       : !displayCaptureAllowedByPolicy
-        ? 'iframe-blocked'
+        ? isInIframe
+          ? 'iframe-blocked'
+          : 'policy-blocked'
         : isAndroid
           ? 'android-unsupported'
           : isIOS

@@ -105,9 +105,16 @@ const T_SHARE = {
       'متصفح iOS/iPadOS لا يدعم بث شاشة النظام من صفحات الويب؛ استخدم السبورة التفاعلية أو العروض بالأسفل.',
     nativeIframeHint:
       'تم تقييد مشاركة الشاشة داخل الإطار الحالي (display-capture policy) — افتح الرابط في نافذة مستقلة أو استخدم العروض.',
+    nativePolicyHint:
+      'سياسة أمان المتصفح أو الخادم تمنع التقاط الشاشة (display-capture) — افتح الموقع مباشرة في متصفح Chrome/Edge حديث على الحاسوب أو استخدم العروض بالأسفل.',
     nativeHttpsHint: 'مشاركة الشاشة تتطلب اتصالاً آمناً (HTTPS).',
     presAudioBadge: 'صوت العرض نشط',
-    nativeDenied: 'تم إلغاء اختيار الشاشة أو رفض الإذن.',
+    nativeDenied: 'تم رفض إذن مشاركة الشاشة من المتصفح أو النظام.',
+    nativeCancelled: 'تم إلغاء اختيار الشاشة قبل البدء.',
+    nativeCaptureFailed: 'تعذر بدء التقاط الشاشة على هذا الجهاز — أغلق أي تطبيق تسجيل نشط أو جرّب متصفحاً آخر.',
+    nativePublishFailed: 'تعذر بث مسار الشاشة للغرفة حالياً — تحقق من الاتصال وأعد المحاولة.',
+    nativeBusy: 'توجد مشاركة شاشة نشطة حالياً — يجب إيقافها أولاً قبل بدء مشاركة جديدة.',
+    nativeRecheck: 'تحقق مجدداً',
     boardTitle: 'سبورة الشرح الذكية (كتابة، ملصقات، فيديو)',
     boardSub: 'قلم سلس، نصوص طبيعية، إضافة صور وفيديو وتحريكها وتصغيرها كملصقات',
     boardInstant: 'فتح السبورة الفارغة فوراً',
@@ -209,9 +216,16 @@ const T_SHARE = {
       'iOS/iPadOS web browsers do not allow OS screen capture from web pages. Use Whiteboard, PPTX/PDF, or Video below.',
     nativeIframeHint:
       'Display capture is blocked by the current frame policy — open DeutschFlow directly in its own tab or use Whiteboard/Slides.',
+    nativePolicyHint:
+      'Browser or server Permissions-Policy blocks display capture here — open directly in a modern desktop browser or use Whiteboard/Slides below.',
     nativeHttpsHint: 'Display capture requires a secure HTTPS context.',
     presAudioBadge: 'Presentation audio live',
-    nativeDenied: 'Screen selection was cancelled or permission was denied.',
+    nativeDenied: 'Screen-share permission was denied by the browser or OS.',
+    nativeCancelled: 'Screen selection was cancelled before starting.',
+    nativeCaptureFailed: 'Could not start screen capture on this device — close other capture apps or try another browser.',
+    nativePublishFailed: 'Could not publish the live screen track to the room — check your connection and retry.',
+    nativeBusy: 'Another participant is currently presenting — their share must stop first.',
+    nativeRecheck: 'Re-check',
     boardTitle: 'Interactive Studio Whiteboard (Ink, Stickers, Video)',
     boardSub: 'Apple-Pencil-smooth ink, free-moving text, pinnable resizable image & video stickers',
     boardInstant: 'Open Blank Whiteboard Now',
@@ -313,9 +327,16 @@ const T_SHARE = {
       'iOS-/iPadOS-Browser blockieren System-Bildschirmaufnahmen auf Webseiten. Nutze unten Whiteboard, PPTX/PDF oder Video.',
     nativeIframeHint:
       'Bildschirmfreigabe ist durch eine Frame-Richtlinie blockiert — öffne DeutschFlow in einem eigenen Tab.',
+    nativePolicyHint:
+      'Die Browser-/Server-Richtlinie (display-capture) blockiert die Bildschirmaufnahme — öffne DeutschFlow direkt in einem aktuellen Desktop-Browser.',
     nativeHttpsHint: 'Bildschirmfreigabe erfordert HTTPS.',
     presAudioBadge: 'Präsentations-Audio aktiv',
-    nativeDenied: 'Bildschirmauswahl abgebrochen oder Berechtigung verweigert.',
+    nativeDenied: 'Berechtigung zur Bildschirmfreigabe wurde verweigert.',
+    nativeCancelled: 'Bildschirmauswahl wurde abgebrochen.',
+    nativeCaptureFailed: 'Bildschirmaufnahme konnte nicht gestartet werden.',
+    nativePublishFailed: 'Bildschirm-Stream konnte nicht gesendet werden — Verbindung prüfen und erneut versuchen.',
+    nativeBusy: 'Es läuft bereits eine Präsentation — sie muss zuerst beendet werden.',
+    nativeRecheck: 'Erneut prüfen',
     boardTitle: 'Studio-Whiteboard (Stift, Sticker, Video)',
     boardSub: 'Flüssige Handschrift, beweglicher Text & frei skalierbare Bild-/Video-Sticker',
     boardInstant: 'Leere Tafel sofort öffnen',
@@ -4069,16 +4090,38 @@ export const ScreenShareStage: React.FC<{
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded]);
 
+  const attachViewerVideo = useCallback(
+    (el: HTMLVideoElement | null) => {
+      videoRef.current = el;
+      if (!el) return;
+      if (!activeVideoStream) {
+        el.pause();
+        el.srcObject = null;
+        return;
+      }
+      if (el.srcObject !== activeVideoStream) {
+        el.srcObject = activeVideoStream;
+      }
+      el.muted = true;
+      if (el.readyState >= 2 || el.videoWidth > 0) {
+        setVideoReady(true);
+      }
+      void el.play().catch(() => undefined);
+    },
+    [activeVideoStream]
+  );
+
   useEffect(() => {
-    setVideoReady(false);
     const el = videoRef.current;
     if (!el) return;
     if (!activeVideoStream) {
+      setVideoReady(false);
       el.pause();
       el.srcObject = null;
       return;
     }
     if (el.srcObject !== activeVideoStream) {
+      setVideoReady(false);
       el.srcObject = activeVideoStream;
     }
     el.muted = true;
@@ -4086,10 +4129,6 @@ export const ScreenShareStage: React.FC<{
       setVideoReady(true);
     }
     void el.play().catch(() => undefined);
-    return () => {
-      el.pause();
-      el.srcObject = null;
-    };
   }, [activeVideoStream, activeShare.startedAt, activeShare.sharerUserId]);
 
   const hasInteractiveBoard = isMine && Boolean(presenter.source);
@@ -5015,7 +5054,7 @@ export const ScreenShareStage: React.FC<{
                     {activeVideoStream && (preferLiveVideo || !fallbackDataUrl) ? (
                       <video
                         key={`${activeShare.sharerUserId}-${activeShare.startedAt}-${activeVideoStream.id}`}
-                        ref={videoRef}
+                        ref={attachViewerVideo}
                         autoPlay
                         playsInline
                         muted
@@ -6145,8 +6184,9 @@ export const ScreenSharePickerModal: React.FC<{
   initialBoardMode?: boolean;
 }> = ({ lang, open, onClose, nativeSupported, captureCaps, startNativeShare, presenter, initialBoardMode = false }) => {
   const t = T_SHARE[lang];
-  const caps = captureCaps || detectScreenCaptureCapabilities();
-  const isNativeSupported = captureCaps ? caps.supported : nativeSupported;
+  const [liveCaps, setLiveCaps] = useState<ScreenCaptureCapabilities>(() => captureCaps || detectScreenCaptureCapabilities());
+  const caps = liveCaps;
+  const isNativeSupported = caps.supported || (captureCaps ? false : nativeSupported);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const [boardOpen, setBoardOpen] = useState(initialBoardMode);
@@ -6158,6 +6198,7 @@ export const ScreenSharePickerModal: React.FC<{
 
   useEffect(() => {
     if (!open) return;
+    setLiveCaps(detectScreenCaptureCapabilities());
     setErrMsg('');
     setBoardOpen(initialBoardMode);
     if (presenter.source?.kind === 'board') {
@@ -6176,21 +6217,51 @@ export const ScreenSharePickerModal: React.FC<{
         ? t.nativeIosHint
         : caps.reasonCode === 'iframe-blocked'
           ? t.nativeIframeHint
-          : caps.reasonCode === 'insecure-context'
-            ? t.nativeHttpsHint
-            : t.nativeUnsupported;
+          : caps.reasonCode === 'policy-blocked'
+            ? t.nativePolicyHint
+            : caps.reasonCode === 'insecure-context'
+              ? t.nativeHttpsHint
+              : t.nativeUnsupported;
 
   const handleNative = async () => {
-    if (!isNativeSupported) {
-      setErrMsg(unsupportedReasonText);
+    const freshCaps = detectScreenCaptureCapabilities();
+    setLiveCaps(freshCaps);
+    if (!freshCaps.supported) {
+      setErrMsg(
+        freshCaps.reasonCode === 'android-unsupported'
+          ? t.nativeAndroidHint
+          : freshCaps.reasonCode === 'ios-unsupported'
+            ? t.nativeIosHint
+            : freshCaps.reasonCode === 'iframe-blocked'
+              ? t.nativeIframeHint
+              : freshCaps.reasonCode === 'policy-blocked'
+                ? t.nativePolicyHint
+                : freshCaps.reasonCode === 'insecure-context'
+                  ? t.nativeHttpsHint
+                  : t.nativeUnsupported
+      );
       return;
     }
     setErrMsg('');
-    const res = await startNativeShare({ withAudio: includeAudio && caps.supportsSystemAudioCapture });
+    const res = await startNativeShare({ withAudio: includeAudio && freshCaps.supportsSystemAudioCapture });
     if (res.ok) {
       onClose();
     } else if (res.reason === 'unsupported') {
       setErrMsg(unsupportedReasonText);
+    } else if (res.reason === 'insecure') {
+      setErrMsg(t.nativeHttpsHint);
+    } else if (res.reason === 'iframe-blocked') {
+      setErrMsg(t.nativeIframeHint);
+    } else if (res.reason === 'policy-blocked') {
+      setErrMsg(t.nativePolicyHint);
+    } else if (res.reason === 'cancelled') {
+      setErrMsg(t.nativeCancelled);
+    } else if (res.reason === 'capture-failed') {
+      setErrMsg(t.nativeCaptureFailed);
+    } else if (res.reason === 'publish-failed') {
+      setErrMsg(t.nativePublishFailed);
+    } else if (res.reason === 'busy') {
+      setErrMsg(t.nativeBusy);
     } else {
       setErrMsg(t.nativeDenied);
     }
@@ -6287,8 +6358,19 @@ export const ScreenSharePickerModal: React.FC<{
         {!boardOpen ? (
           <div className="space-y-2.5">
             {!isNativeSupported ? (
-              <div className="rounded-2xl border border-amber-400/40 bg-amber-950/60 px-3.5 py-2.5 text-[11px] leading-relaxed font-semibold text-amber-200">
-                {unsupportedReasonText}
+              <div className="rounded-2xl border border-amber-400/40 bg-amber-950/60 px-3.5 py-2.5 text-[11px] leading-relaxed font-semibold text-amber-200 flex flex-col gap-2">
+                <span>{unsupportedReasonText}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fresh = detectScreenCaptureCapabilities();
+                    setLiveCaps(fresh);
+                    setErrMsg('');
+                  }}
+                  className="self-start rounded-full border border-amber-300/40 bg-amber-500/15 px-3 py-1 text-[10px] font-bold text-amber-100 hover:bg-amber-500/25 transition"
+                >
+                  {t.nativeRecheck}
+                </button>
               </div>
             ) : null}
 

@@ -149,7 +149,20 @@ interface LiveRoomContextValue {
   startNativeScreenShare: (
     title?: string,
     opts?: { withAudio?: boolean }
-  ) => Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'unauthorized' }>;
+  ) => Promise<{
+    ok: boolean;
+    reason?:
+      | 'unsupported'
+      | 'insecure'
+      | 'iframe-blocked'
+      | 'policy-blocked'
+      | 'denied'
+      | 'cancelled'
+      | 'capture-failed'
+      | 'publish-failed'
+      | 'unauthorized'
+      | 'busy';
+  }>;
   screenCaptureCaps: ScreenCaptureCapabilities;
   hasPresentationAudio: boolean;
   startCustomScreenStream: (
@@ -1099,6 +1112,7 @@ export const LiveRoomProvider: React.FC<{
           setScreenShareLocked(locked);
           return;
         }
+        const prevShare = activeScreenShareRef.current;
         updateActiveScreenShare(share);
         setScreenShareLocked(locked);
         if (!share) {
@@ -1109,6 +1123,21 @@ export const LiveRoomProvider: React.FC<{
           setRemoteMediaAudioStreams({});
           setLocalScreenStream(null);
         } else {
+          if (prevShare && prevShare.sharerUserId !== share.sharerUserId) {
+            setRemoteScreenStreams((prev) => {
+              if (!(prevShare.sharerUserId in prev)) return prev;
+              const next = { ...prev };
+              delete next[prevShare.sharerUserId];
+              return next;
+            });
+            setRemoteMediaAudioStreams((prev) => {
+              if (!(prevShare.sharerUserId in prev)) return prev;
+              const next = { ...prev };
+              delete next[prevShare.sharerUserId];
+              return next;
+            });
+            setScreenFrame((prev) => (prev && prev.from !== share.sharerUserId ? null : prev));
+          }
           if (share.newsState !== undefined) {
             setNewsState(share.newsState || null);
           }
@@ -1159,6 +1188,8 @@ export const LiveRoomProvider: React.FC<{
         }
       },
       onScreenShareBusy: ({ sharerName }) => {
+        localScreenStartAtRef.current = 0;
+        setLocalScreenStream(null);
         setScreenRequestState('idle');
         showScreenToast({ kind: 'busy', by: sharerName });
       },
@@ -1404,18 +1435,47 @@ export const LiveRoomProvider: React.FC<{
     async (
       title?: string,
       opts?: { withAudio?: boolean }
-    ): Promise<{ ok: boolean; reason?: 'unsupported' | 'denied' | 'unauthorized' }> => {
+    ): Promise<{
+      ok: boolean;
+      reason?:
+        | 'unsupported'
+        | 'insecure'
+        | 'iframe-blocked'
+        | 'policy-blocked'
+        | 'denied'
+        | 'cancelled'
+        | 'capture-failed'
+        | 'publish-failed'
+        | 'unauthorized'
+        | 'busy';
+    }> => {
       const s = sessionRef.current;
       if (!s || !s.isScreenApproved) {
         return { ok: false, reason: 'unauthorized' };
       }
+      const curShare = activeScreenShareRef.current;
+      if (curShare && curShare.sharerUserId && curShare.sharerUserId !== myUserId) {
+        showScreenToast({ kind: 'busy', by: curShare.sharerName });
+        return { ok: false, reason: 'busy' };
+      }
       const caps = detectScreenCaptureCapabilities();
       if (!caps.supported) {
-        return { ok: false, reason: 'unsupported' };
+        return {
+          ok: false,
+          reason:
+            caps.reasonCode === 'insecure-context'
+              ? 'insecure'
+              : caps.reasonCode === 'iframe-blocked'
+                ? 'iframe-blocked'
+                : caps.reasonCode === 'policy-blocked'
+                  ? 'policy-blocked'
+                  : 'unsupported',
+        };
       }
       const wantAudio = opts?.withAudio !== false && caps.supportsSystemAudioCapture;
+      let stream: MediaStream | null = null;
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({
+        stream = await navigator.mediaDevices.getDisplayMedia({
           video: {
             frameRate: { ideal: 20, max: 30 },
             width: { ideal: 1280, max: 1920 },
@@ -1429,23 +1489,56 @@ export const LiveRoomProvider: React.FC<{
               }
             : false,
         });
-        const label =
-          (title || '').trim() ||
-          stream.getVideoTracks()[0]?.label ||
-          activeRef.current?.room.title ||
-          'Screen';
-        setHasPresentationAudio(stream.getAudioTracks().length > 0);
-        const ok = await startCustomScreenStream(stream, {
-          mode: 'screen',
-          title: label,
-          sendSnapshots: true,
-        });
-        return ok ? { ok: true } : { ok: false, reason: 'unauthorized' };
-      } catch {
-        return { ok: false, reason: 'denied' };
+      } catch (err) {
+        const name = (err as { name?: string } | null)?.name || '';
+        // Retry with minimal constraints when a device rejects strict max/audio constraints
+        if (name === 'OverconstrainedError' || name === 'TypeError' || (wantAudio && name === 'NotSupportedError')) {
+          try {
+            stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          } catch (retryErr) {
+            const retryName = (retryErr as { name?: string } | null)?.name || '';
+            if (retryName === 'AbortError') return { ok: false, reason: 'cancelled' };
+            if (retryName === 'NotAllowedError' || retryName === 'PermissionDeniedError') {
+              return { ok: false, reason: 'denied' };
+            }
+            if (retryName === 'NotSupportedError' || retryName === 'TypeError') {
+              return { ok: false, reason: 'unsupported' };
+            }
+            return { ok: false, reason: 'capture-failed' };
+          }
+        } else if (name === 'AbortError') {
+          return { ok: false, reason: 'cancelled' };
+        } else if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          return { ok: false, reason: 'denied' };
+        } else if (name === 'NotSupportedError') {
+          return { ok: false, reason: 'unsupported' };
+        } else {
+          return { ok: false, reason: 'capture-failed' };
+        }
       }
+      if (!stream || stream.getVideoTracks().length === 0) {
+        stream?.getTracks().forEach((tr) => tr.stop());
+        return { ok: false, reason: 'capture-failed' };
+      }
+      const label =
+        (title || '').trim() ||
+        stream.getVideoTracks()[0]?.label ||
+        activeRef.current?.room.title ||
+        'Screen';
+      setHasPresentationAudio(stream.getAudioTracks().length > 0);
+      const ok = await startCustomScreenStream(stream, {
+        mode: 'screen',
+        title: label,
+        sendSnapshots: true,
+      });
+      if (!ok) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        setHasPresentationAudio(false);
+        return { ok: false, reason: s.isScreenApproved ? 'publish-failed' : 'unauthorized' };
+      }
+      return { ok: true };
     },
-    [startCustomScreenStream]
+    [startCustomScreenStream, myUserId, showScreenToast]
   );
 
   const setMediaAudioTrack = useCallback(async (track: MediaStreamTrack | null) => {
