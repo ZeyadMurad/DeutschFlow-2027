@@ -269,7 +269,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        webView.loadUrl(resolveLaunchUrl(intent))
+        webView.loadUrl(resolveLaunchUrl(intent) ?: APP_URL)
     }
 
     override fun onNewIntent(intent: Intent) {
