@@ -381,6 +381,20 @@ export function stopRoomScreenShareApi(
   });
 }
 
+export function mintNativeScreenTokenApi(roomId: string): Promise<{
+  ok: boolean;
+  token: string;
+  wsPath: string;
+  publisherPeerId: string;
+  ownerUserId: string;
+  expiresInSec: number;
+}> {
+  return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/screen-share/native-token`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
 export function changeParticipantRole(roomId: string, target: string, role: 'speaker' | 'listener'): Promise<{ ok: boolean }> {
   return jsonFetch(`/api/live/rooms/${encodeURIComponent(roomId)}/role`, { method: 'POST', body: JSON.stringify({ target, role }) });
 }

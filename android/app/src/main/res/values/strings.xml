@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DeutschFlow</string>
+    <string name="screen_share_channel_name">بث الشاشة المباشر</string>
+    <string name="screen_share_channel_desc">إشعار نشط أثناء بث شاشة الجهاز داخل غرفة DeutschFlow</string>
+    <string name="screen_share_notif_title">أنت تشارك شاشتك الآن — DeutschFlow</string>
+    <string name="screen_share_notif_text">البث المباشر نشط داخل الغرفة. اضغط لإيقاف المشاركة.</string>
+    <string name="screen_share_stop_action">إيقاف المشاركة</string>
+</resources>

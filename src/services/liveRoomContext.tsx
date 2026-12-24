@@ -55,11 +55,13 @@ import {
   changeParticipantRole,
   decideSpeakingRequest,
   endLiveRoom,
+  fetchLiveIceServers,
   fetchRoomVocab,
   inviteListenerToStage,
   inviteParticipantCamera,
   joinLiveRoom,
   leaveLiveRoom,
+  mintNativeScreenTokenApi,
   pauseRoomRecording,
   respondCameraInvite,
   respondToStageInvite,
@@ -77,6 +79,13 @@ import {
   type SharedVocabItem,
   type StageInviteInfo,
 } from './liveCommunityApi';
+import {
+  getNativeScreenShareCapabilities,
+  startNativeBroadcast,
+  stopNativeBroadcast,
+  subscribeNativeBroadcastState,
+  type NativeScreenShareCapabilities,
+} from './nativeScreenShare';
 import { useUserData } from '../context/UserDataContext';
 import type { CEFRLevel, UILanguage } from '../types/media';
 
@@ -164,6 +173,7 @@ interface LiveRoomContextValue {
       | 'busy';
   }>;
   screenCaptureCaps: ScreenCaptureCapabilities;
+  nativeScreenCaps: NativeScreenShareCapabilities;
   hasPresentationAudio: boolean;
   startCustomScreenStream: (
     stream: MediaStream,
@@ -575,7 +585,38 @@ export const LiveRoomProvider: React.FC<{
   const [recordingUploadBytes, setRecordingUploadBytes] = useState(0);
   const [recordingError, setRecordingError] = useState('');
   const [screenCaptureCaps] = useState<ScreenCaptureCapabilities>(() => detectScreenCaptureCapabilities());
+  const [nativeScreenCaps, setNativeScreenCaps] = useState<NativeScreenShareCapabilities>({
+    available: false,
+    platform: 'web',
+    supportsBackgroundApps: false,
+    supportsSystemAudio: false,
+  });
+  const nativeScreenActiveRef = useRef(false);
   const [hasPresentationAudio, setHasPresentationAudio] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void getNativeScreenShareCapabilities().then((caps) => {
+      if (alive) setNativeScreenCaps(caps);
+    });
+    const unsub = subscribeNativeBroadcastState((event) => {
+      if (!alive) return;
+      if (event.state === 'live') {
+        nativeScreenActiveRef.current = true;
+      } else if (
+        event.state === 'stopped' ||
+        event.state === 'cancelled' ||
+        event.state === 'denied' ||
+        event.state === 'error'
+      ) {
+        nativeScreenActiveRef.current = false;
+      }
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
 
   const sessionRef = useRef<LiveAudioSession | null>(null);
   const activeRef = useRef<ActiveRoom | null>(null);
@@ -700,6 +741,10 @@ export const LiveRoomProvider: React.FC<{
     if (rejoinTimerRef.current) {
       window.clearTimeout(rejoinTimerRef.current);
       rejoinTimerRef.current = null;
+    }
+    if (nativeScreenActiveRef.current) {
+      nativeScreenActiveRef.current = false;
+      void stopNativeBroadcast();
     }
     const s = sessionRef.current;
     if (s) {
@@ -994,6 +1039,10 @@ export const LiveRoomProvider: React.FC<{
         finishSession(false);
       },
       onRoomEnded: (reason) => {
+        if (nativeScreenActiveRef.current) {
+          nativeScreenActiveRef.current = false;
+          void stopNativeBroadcast();
+        }
         resetScreenState();
         setClosed({ reason: reason === 'host_left' ? 'hostLeft' : 'hostEnded' });
         finishSession(false);
@@ -1155,6 +1204,10 @@ export const LiveRoomProvider: React.FC<{
         setScreenShareApproved(isAllowed);
         setScreenRequestState('idle');
         if (!approved) {
+          if (nativeScreenActiveRef.current) {
+            nativeScreenActiveRef.current = false;
+            void stopNativeBroadcast();
+          }
           setLocalScreenStream(null);
           if (activeScreenShareRef.current?.sharerUserId === myUserIdOf()) {
             updateActiveScreenShare(null);
@@ -1175,6 +1228,10 @@ export const LiveRoomProvider: React.FC<{
         setScreenRequests(requests);
       },
       onScreenShareForceStopped: ({ byHost, by }) => {
+        if (nativeScreenActiveRef.current) {
+          nativeScreenActiveRef.current = false;
+          void stopNativeBroadcast();
+        }
         setLocalScreenStream(null);
         if (activeScreenShareRef.current?.sharerUserId === myUserIdOf()) {
           updateActiveScreenShare(null);
@@ -1458,6 +1515,50 @@ export const LiveRoomProvider: React.FC<{
         showScreenToast({ kind: 'busy', by: curShare.sharerName });
         return { ok: false, reason: 'busy' };
       }
+      const act = activeRef.current;
+      // Native mobile shell path (Android MediaProjection + libwebrtc / iOS ReplayKit)
+      if (nativeScreenCaps.available && act) {
+        try {
+          const [tokenRes, iceRes] = await Promise.all([
+            mintNativeScreenTokenApi(act.room.id),
+            fetchLiveIceServers().catch(() => ({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] })),
+          ]);
+          const proto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+          const wsUrl = `${proto}${window.location.host}${tokenRes.wsPath}`;
+          const startRes = await startNativeBroadcast({
+            wsUrl,
+            token: tokenRes.token,
+            roomId: act.room.id,
+            ownerUserId: tokenRes.ownerUserId,
+            publisherPeerId: tokenRes.publisherPeerId,
+            title: (title || act.room.title || 'Screen').slice(0, 90),
+            iceServers: iceRes.iceServers || [],
+          });
+          if (!startRes.ok) {
+            const r = startRes.reason;
+            return {
+              ok: false,
+              reason:
+                r === 'cancelled' ||
+                r === 'denied' ||
+                r === 'busy' ||
+                r === 'unauthorized' ||
+                r === 'publish-failed' ||
+                r === 'unsupported'
+                  ? r
+                  : 'capture-failed',
+            };
+          }
+          nativeScreenActiveRef.current = true;
+          localScreenStartAtRef.current = Date.now();
+          return { ok: true };
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status === 409) return { ok: false, reason: 'busy' };
+          if (status === 403 || status === 401) return { ok: false, reason: 'unauthorized' };
+          return { ok: false, reason: 'publish-failed' };
+        }
+      }
       const caps = detectScreenCaptureCapabilities();
       if (!caps.supported) {
         return {
@@ -1538,7 +1639,7 @@ export const LiveRoomProvider: React.FC<{
       }
       return { ok: true };
     },
-    [startCustomScreenStream, myUserId, showScreenToast]
+    [startCustomScreenStream, myUserId, nativeScreenCaps.available, showScreenToast]
   );
 
   const setMediaAudioTrack = useCallback(async (track: MediaStreamTrack | null) => {
@@ -1600,6 +1701,10 @@ export const LiveRoomProvider: React.FC<{
     setMediaState(null);
     setRemoteScreenStreams({});
     setRemoteMediaAudioStreams({});
+    if (nativeScreenActiveRef.current) {
+      nativeScreenActiveRef.current = false;
+      void stopNativeBroadcast();
+    }
     const wsOpen = Boolean(sessionRef.current?.isWsOpen);
     sessionRef.current?.stopScreenShare();
     // Only invoke the REST fallback if WS is disconnected — avoids a racing
@@ -2490,6 +2595,7 @@ export const LiveRoomProvider: React.FC<{
       decideScreenShare,
       startNativeScreenShare,
       screenCaptureCaps,
+      nativeScreenCaps,
       hasPresentationAudio,
       startCustomScreenStream,
       setMediaAudioTrack,
@@ -2627,6 +2733,7 @@ export const LiveRoomProvider: React.FC<{
       decideScreenShare,
       startNativeScreenShare,
       screenCaptureCaps,
+      nativeScreenCaps,
       hasPresentationAudio,
       startCustomScreenStream,
       setMediaAudioTrack,

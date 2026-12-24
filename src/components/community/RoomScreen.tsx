@@ -3304,6 +3304,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         onClose={() => setSharePickerOpen(false)}
         nativeSupported={nativeShareSupported}
         captureCaps={ctx.screenCaptureCaps}
+        nativeShellCaps={ctx.nativeScreenCaps}
         startNativeShare={(opts) => ctx.startNativeScreenShare(room.title, opts)}
         presenter={presenter}
         initialBoardMode={shareBoardEditMode}

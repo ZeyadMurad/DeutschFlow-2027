@@ -43,6 +43,9 @@ interface Client {
   seatId?: string;
   lastSeen: number;
   chatTimes: number[];
+  /** True only for a scoped native Android/iOS MediaProjection/ReplayKit video-only companion socket. */
+  isScreenPublisher?: boolean;
+  ownerUserId?: string;
 }
 
 export interface RoomRecordingState {
@@ -78,6 +81,8 @@ export interface RoomBoardMediaState {
 
 export interface RoomScreenShareState {
   sharerUserId: string;
+  /** Peer ID publishing the WebRTC video track (equals sharerUserId for browser shares, or "screen:<uid>" for native companion). */
+  publisherPeerId?: string;
   sharerName: string;
   sharerUsername: string;
   mode: 'screen' | 'file';
@@ -273,6 +278,7 @@ function publicSharePayload(roomId: string, includeFrame = false): Record<string
   if (!s) return null;
   return {
     sharerUserId: s.sharerUserId,
+    publisherPeerId: s.publisherPeerId || s.sharerUserId,
     sharerName: s.sharerName,
     sharerUsername: s.sharerUsername,
     mode: s.mode,
@@ -334,7 +340,9 @@ function participantsPayload(roomId: string): Array<{
   if (seats) {
     for (const [seatId, uid] of seats) seatOf.set(uid, seatId);
   }
-  return [...bucket.values()].map((c) => {
+  return [...bucket.values()]
+    .filter((c) => !c.isScreenPublisher)
+    .map((c) => {
     const camLocked = isUserCameraLocked(roomId, c.userId, c.role);
     c.cameraLocked = camLocked;
     const sid = seatOf.get(c.userId);
@@ -361,7 +369,7 @@ function recomputeRelayDemand(roomId: string): void {
   const bucket = rooms.get(roomId);
   if (!bucket) return;
   const now = Date.now();
-  const members = [...bucket.values()];
+  const members = [...bucket.values()].filter((c) => !c.isScreenPublisher);
   const activeShare = roomScreenShares.get(roomId);
   for (const member of members) {
     const isSpeaker = member.role !== 'listener';
@@ -405,13 +413,19 @@ function removeClient(client: Client, opts: { markLeft?: boolean } = {}): void {
     notifyHostsOnly(client.roomId, { type: 'screen_share_requests', requests: screenRequestsList(client.roomId) });
   }
   const activeShare = roomScreenShares.get(client.roomId);
-  if (activeShare && activeShare.sharerUserId === client.userId) {
+  if (
+    activeShare &&
+    (activeShare.sharerUserId === client.userId || activeShare.publisherPeerId === client.userId)
+  ) {
     roomScreenShares.delete(client.roomId);
     broadcastRoom(client.roomId, {
       type: 'screen_share_state',
       share: null,
       locked: Boolean(roomScreenLocked.get(client.roomId)),
     });
+  }
+  if (!client.isScreenPublisher) {
+    stopScreenPublisherSocket(client.roomId, client.userId, 'owner_left');
   }
   if (bucket) {
     bucket.delete(client.userId);
@@ -677,6 +691,12 @@ export function forceClearRoomScreenShare(
     }
   }
 
+  if (stoppedUserId) {
+    stopScreenPublisherSocket(roomId, stoppedUserId, requesterName);
+  } else if (isHost && targetUserId) {
+    stopScreenPublisherSocket(roomId, targetUserId, requesterName);
+  }
+
   broadcastRoom(roomId, {
     type: 'screen_share_state',
     share: publicSharePayload(roomId, false),
@@ -687,13 +707,66 @@ export function forceClearRoomScreenShare(
   return canStopActive || isHost;
 }
 
+function stopScreenPublisherSocket(roomId: string, ownerUserId: string, byName: string): void {
+  if (!ownerUserId) return;
+  const pubId = `screen:${ownerUserId}`;
+  const pubClient = rooms.get(roomId)?.get(pubId);
+  if (!pubClient) return;
+  sendTo(pubClient, {
+    type: 'screen_share_force_stopped',
+    byHost: true,
+    by: byName,
+  });
+  try {
+    pubClient.ws.close(1000, 'stopped');
+  } catch {
+    // already closing
+  }
+}
+
+/** Authoritative check used by REST /screen-share/native-token before issuing a scoped screen_publisher token. */
+export function isUserAuthorizedToShareScreen(
+  roomId: string,
+  userId: string,
+  isHostHint: boolean
+): {
+  ok: boolean;
+  reason?: 'not_in_room' | 'locked' | 'unauthorized' | 'busy';
+  role?: 'host' | 'speaker' | 'listener';
+  activeSharerName?: string;
+} {
+  const client = rooms.get(roomId)?.get(userId);
+  if (!client || client.isScreenPublisher) {
+    return { ok: false, reason: 'not_in_room' };
+  }
+  const isHost = isHostHint || client.role === 'host';
+  if (!isHost && roomScreenLocked.get(roomId)) {
+    return { ok: false, reason: 'locked', role: client.role };
+  }
+  if (!isHost && !client.screenShareApproved) {
+    return { ok: false, reason: 'unauthorized', role: client.role };
+  }
+  const activeShare = roomScreenShares.get(roomId);
+  if (activeShare && activeShare.sharerUserId !== userId) {
+    return { ok: false, reason: 'busy', role: client.role, activeSharerName: activeShare.sharerName };
+  }
+  return { ok: true, role: isHost ? 'host' : client.role };
+}
+
 /** Real live presence: users currently connected inside any room. */
 export function isUserLiveNow(userId: string): boolean {
-  return byUser.has(userId);
+  const c = byUser.get(userId);
+  return Boolean(c && !c.isScreenPublisher);
 }
 
 export function getRoomLiveCount(roomId: string): number {
-  return rooms.get(roomId)?.size || 0;
+  const bucket = rooms.get(roomId);
+  if (!bucket) return 0;
+  let count = 0;
+  for (const c of bucket.values()) {
+    if (!c.isScreenPublisher) count += 1;
+  }
+  return count;
 }
 
 /** Sync display name / avatar updates into any active Live Audio Room immediately. */
@@ -946,6 +1019,84 @@ export function attachLiveSignaling(server: http.Server): void {
               }
             }
 
+            // Handle scoped native Android MediaProjection / iOS ReplayKit video-only companion socket
+            if (payload.purpose === 'screen_publisher' && payload.ownerUserId) {
+              const ownerId = payload.ownerUserId;
+              const ownerClient = rooms.get(payload.roomId)?.get(ownerId);
+              if (!ownerClient || ownerClient.isScreenPublisher) {
+                ws.send(JSON.stringify({ type: 'error', code: 'OWNER_NOT_IN_ROOM', message: 'يجب البقاء داخل الغرفة أثناء مشاركة الشاشة.' }));
+                ws.close(1008, 'owner-not-in-room');
+                return;
+              }
+              const ownerIsHost = ownerClient.role === 'host';
+              if (!ownerIsHost && (!ownerClient.screenShareApproved || roomScreenLocked.get(payload.roomId))) {
+                ws.send(JSON.stringify({ type: 'screen_share_permission', approved: false, reason: roomScreenLocked.get(payload.roomId) ? 'locked' : 'unauthorized' }));
+                ws.close(1008, 'unauthorized');
+                return;
+              }
+              const existing = roomScreenShares.get(payload.roomId);
+              if (existing && existing.sharerUserId !== ownerId) {
+                ws.send(JSON.stringify({
+                  type: 'screen_share_busy',
+                  sharerUserId: existing.sharerUserId,
+                  sharerName: existing.sharerName,
+                  title: existing.title,
+                }));
+                ws.close(1008, 'busy');
+                return;
+              }
+              const pubId = `screen:${ownerId}`;
+              const prevPub = rooms.get(payload.roomId)?.get(pubId);
+              if (prevPub) {
+                removeClient(prevPub);
+                try { prevPub.ws.close(1000, 'replaced'); } catch {}
+              }
+              client = {
+                ws,
+                roomId: payload.roomId,
+                userId: pubId,
+                role: ownerClient.role,
+                isModerator: false,
+                micMuted: true,
+                cameraEnabled: false,
+                cameraLocked: true,
+                cameraFacing: 'user',
+                cameraMeta: null,
+                screenShareApproved: true,
+                joinedAt: Date.now(),
+                rtcConnectedPeers: new Set(),
+                rtcMediaConnectedPeers: new Set(),
+                rtcVideoConnectedPeers: new Set(),
+                audioTimes: [],
+                mediaAudioTimes: [],
+                screenFrameTimes: [],
+                displayName: ownerClient.displayName,
+                username: ownerClient.username,
+                avatarV: ownerClient.avatarV,
+                lastSeen: Date.now(),
+                chatTimes: [],
+                isScreenPublisher: true,
+                ownerUserId: ownerId,
+              };
+              if (!rooms.has(client.roomId)) rooms.set(client.roomId, new Map());
+              rooms.get(client.roomId)!.set(client.userId, client);
+              sendTo(client, {
+                type: 'joined',
+                roomId: client.roomId,
+                you: {
+                  userId: client.userId,
+                  ownerUserId: ownerId,
+                  role: client.role,
+                  isScreenPublisher: true,
+                  screenShareApproved: true,
+                },
+                participants: participantsPayload(client.roomId),
+                screenShare: publicSharePayload(client.roomId, false),
+                screenShareLocked: Boolean(roomScreenLocked.get(client.roomId)),
+              });
+              return;
+            }
+
             // One live room per user: replace any previous session honestly.
             const previous = byUser.get(payload.userId);
             if (previous) {
@@ -1050,6 +1201,27 @@ export function attachLiveSignaling(server: http.Server): void {
         return;
       }
 
+      // Strictly scope native screen_publisher sockets to video screen-share messages only
+      if (client.isScreenPublisher) {
+        const allowed = new Set([
+          'ping',
+          'screen_share_start',
+          'screen_share_stop',
+          'screen_track_meta',
+          'screen_frame',
+          'media_state',
+          'signal',
+        ]);
+        if (!allowed.has(type)) {
+          sendTo(client, {
+            type: 'error',
+            code: 'SCREEN_PUBLISHER_SCOPE',
+            message: 'هذا الاتصال مخصص لبث الشاشة فقط.',
+          });
+          return;
+        }
+      }
+
       client.lastSeen = Date.now();
 
       switch (type) {
@@ -1075,46 +1247,69 @@ export function attachLiveSignaling(server: http.Server): void {
           const bucket = rooms.get(client.roomId);
           const target = bucket?.get(to);
           if (!target) break;
+          if (client.isScreenPublisher && target.isScreenPublisher) break;
           const data = msg.data;
           if (JSON.stringify(data ?? {}).length > 96 * 1024) break;
           if (data && typeof data === 'object') {
             const d = data as Record<string, unknown>;
             if (d.kind === 'offer' || d.kind === 'answer') {
+              const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
+              const ownerClient = client.isScreenPublisher ? bucket?.get(ownerId) : client;
               const curShare = roomScreenShares.get(client.roomId);
               const isActiveApprovedSharer = Boolean(
-                (client.role === 'host' || (client.screenShareApproved && !roomScreenLocked.get(client.roomId))) &&
+                ownerClient &&
+                  (ownerClient.role === 'host' || (ownerClient.screenShareApproved && !roomScreenLocked.get(client.roomId))) &&
                   curShare &&
-                  curShare.sharerUserId === client.userId
+                  curShare.sharerUserId === ownerId
               );
-              if (client.role === 'listener' && !isActiveApprovedSharer && sdpPublishesAudio(d.sdp)) {
-                sendTo(client, {
-                  type: 'error',
-                  code: 'LISTENER_NO_PUBLISH',
-                  message: 'المستمعون لا يمكنهم إرسال الصوت قبل موافقة المضيف.',
-                });
-                break;
-              }
-              const videoSendCount = countSdpSendSections(d.sdp, 'video');
-              if (videoSendCount > 0) {
-                const camLocked = isUserCameraLocked(client.roomId, client.userId, client.role);
-                const canScreen = client.role === 'host' || isActiveApprovedSharer;
-                const canCamera = client.role !== 'listener' && !camLocked && client.cameraEnabled;
-                const maxAllowedVideo = (canScreen ? 1 : 0) + (canCamera ? 1 : 0);
-                if (camLocked && !canScreen) {
+              if (client.isScreenPublisher) {
+                if (sdpPublishesAudio(d.sdp)) {
                   sendTo(client, {
                     type: 'error',
-                    code: 'CAMERA_LOCKED',
-                    message: 'الكاميرا مقفلة حالياً من قِبل المضيف أو المشرف.',
+                    code: 'SCREEN_PUBLISHER_NO_AUDIO',
+                    message: 'اتصال مشاركة الشاشة الأصلي للفيديو فقط.',
                   });
                   break;
                 }
-                if (videoSendCount > Math.max(maxAllowedVideo, client.role === 'host' ? 2 : 0)) {
+                if (countSdpSendSections(d.sdp, 'video') > (isActiveApprovedSharer ? 1 : 0)) {
                   sendTo(client, {
                     type: 'error',
                     code: 'VIDEO_PUBLISH_UNAUTHORIZED',
-                    message: 'غير مصرح ببث مسار فيديو إضافي حالياً.',
+                    message: 'غير مصرح ببث مسار الشاشة حالياً.',
                   });
                   break;
+                }
+              } else {
+                if (client.role === 'listener' && !isActiveApprovedSharer && sdpPublishesAudio(d.sdp)) {
+                  sendTo(client, {
+                    type: 'error',
+                    code: 'LISTENER_NO_PUBLISH',
+                    message: 'المستمعون لا يمكنهم إرسال الصوت قبل موافقة المضيف.',
+                  });
+                  break;
+                }
+                const videoSendCount = countSdpSendSections(d.sdp, 'video');
+                if (videoSendCount > 0) {
+                  const camLocked = isUserCameraLocked(client.roomId, client.userId, client.role);
+                  const canScreen = client.role === 'host' || isActiveApprovedSharer;
+                  const canCamera = client.role !== 'listener' && !camLocked && client.cameraEnabled;
+                  const maxAllowedVideo = (canScreen ? 1 : 0) + (canCamera ? 1 : 0);
+                  if (camLocked && !canScreen) {
+                    sendTo(client, {
+                      type: 'error',
+                      code: 'CAMERA_LOCKED',
+                      message: 'الكاميرا مقفلة حالياً من قِبل المضيف أو المشرف.',
+                    });
+                    break;
+                  }
+                  if (videoSendCount > Math.max(maxAllowedVideo, client.role === 'host' ? 2 : 0)) {
+                    sendTo(client, {
+                      type: 'error',
+                      code: 'VIDEO_PUBLISH_UNAUTHORIZED',
+                      message: 'غير مصرح ببث مسار فيديو إضافي حالياً.',
+                    });
+                    break;
+                  }
                 }
               }
             }
@@ -1299,9 +1494,11 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'screen_track_meta': {
+          const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
+          const ownerClient = client.isScreenPublisher ? rooms.get(client.roomId)?.get(ownerId) : client;
           const curShare = roomScreenShares.get(client.roomId);
-          if (!curShare || curShare.sharerUserId !== client.userId) break;
-          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          if (!curShare || !ownerClient || curShare.sharerUserId !== ownerId) break;
+          if (ownerClient.role !== 'host' && (!ownerClient.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
           const streamId = safeText(msg.streamId, 120);
           const trackId = safeText(msg.trackId, 120);
           const mid = safeText(msg.mid, 40);
@@ -1310,7 +1507,8 @@ export function attachLiveSignaling(server: http.Server): void {
             client.roomId,
             {
               type: 'screen_track_meta',
-              sharerUserId: client.userId,
+              sharerUserId: ownerId,
+              publisherPeerId: curShare.publisherPeerId || ownerId,
               streamId,
               trackId,
               ...(mid ? { mid } : {}),
@@ -1415,6 +1613,7 @@ export function attachLiveSignaling(server: http.Server): void {
             });
           } else {
             target.screenShareApproved = false;
+            stopScreenPublisherSocket(client.roomId, targetUserId, client.displayName);
             sendTo(target, {
               type: 'screen_share_permission',
               approved: false,
@@ -1425,8 +1624,14 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'screen_share_start': {
-          const isHost = client.role === 'host';
-          if (!isHost && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) {
+          const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
+          const ownerClient = client.isScreenPublisher ? rooms.get(client.roomId)?.get(ownerId) : client;
+          if (!ownerClient) {
+            sendTo(client, { type: 'error', code: 'OWNER_NOT_IN_ROOM', message: 'يجب البقاء داخل الغرفة أثناء مشاركة الشاشة.' });
+            break;
+          }
+          const isHost = ownerClient.role === 'host';
+          if (!isHost && (!ownerClient.screenShareApproved || roomScreenLocked.get(client.roomId))) {
             sendTo(client, {
               type: 'screen_share_permission',
               approved: false,
@@ -1436,8 +1641,7 @@ export function attachLiveSignaling(server: http.Server): void {
           }
           const prev = roomScreenShares.get(client.roomId);
           // Strict single-presenter lock: NEVER overwrite another active presenter's screen/board.
-          // The active screen must be closed first (or force-stopped explicitly by host).
-          if (prev && prev.sharerUserId !== client.userId) {
+          if (prev && prev.sharerUserId !== ownerId) {
             sendTo(client, {
               type: 'screen_share_busy',
               sharerUserId: prev.sharerUserId,
@@ -1446,13 +1650,14 @@ export function attachLiveSignaling(server: http.Server): void {
             });
             break;
           }
-          const mode = msg.mode === 'file' ? 'file' : 'screen';
+          const mode = client.isScreenPublisher ? 'screen' : msg.mode === 'file' ? 'file' : 'screen';
           const title = safeText(msg.title, 90);
           const clientStartId = Math.max(0, Number(msg.clientStartId) || 0);
           const share: RoomScreenShareState = {
-            sharerUserId: client.userId,
-            sharerName: client.displayName,
-            sharerUsername: client.username,
+            sharerUserId: ownerId,
+            publisherPeerId: client.userId,
+            sharerName: ownerClient.displayName,
+            sharerUsername: ownerClient.username,
             mode,
             title,
             startedAt: Date.now(),
@@ -1470,26 +1675,26 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'screen_share_stop': {
+          const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
           const activeShare = roomScreenShares.get(client.roomId);
-          if (activeShare && (activeShare.sharerUserId === client.userId || client.role === 'host')) {
+          if (activeShare && (activeShare.sharerUserId === ownerId || (!client.isScreenPublisher && client.role === 'host'))) {
             // Ignore stale voluntary stop packets from an earlier share attempt after a rapid reopen.
             const stopClientStartId = Number(msg.clientStartId) || 0;
             if (
               stopClientStartId > 0 &&
               activeShare.clientStartId &&
               stopClientStartId < activeShare.clientStartId &&
-              activeShare.sharerUserId === client.userId
+              activeShare.sharerUserId === ownerId
             ) {
               break;
             }
             const stoppedSharerId = activeShare.sharerUserId;
             roomScreenShares.delete(client.roomId);
-            // Voluntary stop (by the sharer or host relay) must NOT revoke the
-            // presenter's approval — host/moderator/approved users may close and
-            // re-open their board freely (fix: "closed once → could never reopen").
-            // Only screen_share_force_stop / room lock revokes approval.
+            if (!client.isScreenPublisher) {
+              stopScreenPublisherSocket(client.roomId, stoppedSharerId, client.displayName);
+            }
             const sharerClient = rooms.get(client.roomId)?.get(stoppedSharerId);
-            if (client.role === 'host' && stoppedSharerId !== client.userId && sharerClient) {
+            if (!client.isScreenPublisher && client.role === 'host' && stoppedSharerId !== client.userId && sharerClient) {
               sendTo(sharerClient, {
                 type: 'screen_share_force_stopped',
                 byHost: true,
@@ -1592,13 +1797,15 @@ export function attachLiveSignaling(server: http.Server): void {
           break;
         }
         case 'media_state': {
+          const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
+          const ownerClient = client.isScreenPublisher ? rooms.get(client.roomId)?.get(ownerId) : client;
           const activeShare = roomScreenShares.get(client.roomId);
-          if (!activeShare || activeShare.sharerUserId !== client.userId) break;
-          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          if (!activeShare || !ownerClient || activeShare.sharerUserId !== ownerId) break;
+          if (ownerClient.role !== 'host' && (!ownerClient.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
           const raw = msg.state;
           if (!raw) {
             activeShare.mediaState = null;
-            broadcastRoom(client.roomId, { type: 'media_state', from: client.userId, state: null }, client.userId);
+            broadcastRoom(client.roomId, { type: 'media_state', from: ownerId, state: null }, client.userId);
             break;
           }
           if (typeof raw !== 'object') break;
@@ -1616,13 +1823,15 @@ export function attachLiveSignaling(server: http.Server): void {
             updatedAt: Date.now(),
           };
           activeShare.mediaState = mediaState;
-          broadcastRoom(client.roomId, { type: 'media_state', from: client.userId, state: mediaState }, client.userId);
+          broadcastRoom(client.roomId, { type: 'media_state', from: ownerId, state: mediaState }, client.userId);
           break;
         }
         case 'screen_frame': {
+          const ownerId = client.isScreenPublisher ? (client.ownerUserId || '') : client.userId;
+          const ownerClient = client.isScreenPublisher ? rooms.get(client.roomId)?.get(ownerId) : client;
           const activeShare = roomScreenShares.get(client.roomId);
-          if (!activeShare || activeShare.sharerUserId !== client.userId) break;
-          if (client.role !== 'host' && (!client.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
+          if (!activeShare || !ownerClient || activeShare.sharerUserId !== ownerId) break;
+          if (ownerClient.role !== 'host' && (!ownerClient.screenShareApproved || roomScreenLocked.get(client.roomId))) break;
           const d = typeof msg.d === 'string' ? msg.d : '';
           if (!d || d.length > 360_000 || !/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(d)) break;
           const now = Date.now();
@@ -1638,7 +1847,7 @@ export function attachLiveSignaling(server: http.Server): void {
           activeShare.lastLabel = label;
           const payload = JSON.stringify({
             type: 'screen_frame',
-            from: client.userId,
+            from: ownerId,
             seq,
             d,
             label,
@@ -1646,10 +1855,10 @@ export function attachLiveSignaling(server: http.Server): void {
           const bucket = rooms.get(client.roomId);
           if (!bucket) break;
           for (const [peerId, peer] of bucket) {
-            if (peerId === client.userId) continue;
+            if (peerId === client.userId || peerId === ownerId) continue;
             // Forced updates (page turn, pen-up, source change) ALWAYS deliver to every
             // participant so viewers never lag behind WebRTC video delay.
-            if (!force && peer.rtcVideoConnectedPeers.has(client.userId)) continue;
+            if (!force && peer.rtcVideoConnectedPeers.has(activeShare.publisherPeerId || ownerId)) continue;
             if (peer.ws.readyState === WebSocket.OPEN) {
               try {
                 peer.ws.send(payload);

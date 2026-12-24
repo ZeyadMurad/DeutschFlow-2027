@@ -13,6 +13,9 @@ export interface LiveJoinPayload {
   userId: string;
   role: 'host' | 'speaker' | 'listener';
   isModerator?: boolean;
+  /** Optional scoped purpose: 'screen_publisher' binds a native capture socket to ownerUserId (video-only). */
+  purpose?: 'room' | 'screen_publisher';
+  ownerUserId?: string;
   exp: number; // epoch ms
 }
 
@@ -27,12 +30,17 @@ export function signLiveJoinToken(params: {
   userId: string;
   role: LiveJoinPayload['role'];
   isModerator?: boolean;
+  purpose?: 'room' | 'screen_publisher';
+  ownerUserId?: string;
 }): string {
   const payload: LiveJoinPayload = {
     roomId: params.roomId,
     userId: params.userId,
     role: params.role,
     isModerator: params.role === 'host' ? true : Boolean(params.isModerator),
+    ...(params.purpose === 'screen_publisher' && params.ownerUserId
+      ? { purpose: 'screen_publisher', ownerUserId: params.ownerUserId }
+      : {}),
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -53,6 +61,7 @@ export function verifyLiveJoinToken(token: string | undefined | null): LiveJoinP
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as LiveJoinPayload;
     if (typeof payload.exp !== 'number' || payload.exp <= Date.now()) return null;
     if (!payload.roomId || !payload.userId) return null;
+    if (payload.purpose === 'screen_publisher' && !payload.ownerUserId) return null;
     return payload;
   } catch {
     return null;

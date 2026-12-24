@@ -65,6 +65,7 @@ import {
   detectScreenCaptureCapabilities,
   type ScreenCaptureCapabilities,
 } from '../../services/audioDeviceManager';
+import type { NativeScreenShareCapabilities } from '../../services/nativeScreenShare';
 import type { UILanguage } from '../../types/media';
 import { createPcmWorkletCapture, type PcmCaptureHandle } from '../../services/audioWorkletCapture';
 import type {
@@ -97,12 +98,14 @@ const T_SHARE = {
     shareSubtitle: 'اختر مشاركة شاشتك أو سبورة تفاعلية أو عرض PowerPoint أو PDF أو صور وفيديو',
     nativeTitle: 'مشاركة شاشة الجهاز / التبويب',
     nativeSub: 'بث حي مع صوت التبويب لنافذة المتصفح أو الشاشة كاملة',
+    nativeAndroidAppSub: 'بث حقيقي كامل لشاشة الجهاز والتطبيقات الأخرى (Android MediaProjection)',
+    nativeIosAppSub: 'بث حقيقي كامل لشاشة الجهاز عبر Apple ReplayKit Broadcast Extension',
     nativeAudioToggle: 'تضمين صوت التبويب / النظام (معزول عن الميكروفون)',
     nativeUnsupported: 'متصفح هذا الجهاز لا يدعم بث شاشة النظام مباشرة — استخدم السبورة أو العروض بالأسفل.',
     nativeAndroidHint:
-      'متصفح أندرويد لا يتيح واجهة getDisplayMedia لبث شاشة النظام عبر الويب (يتطلب تطبيق أندرويد أصلي عبر MediaProjection). استخدم السبورة التفاعلية أو PowerPoint / PDF / الفيديو بالأسفل.',
+      'متصفح أندرويد لا يتيح واجهة getDisplayMedia لبث شاشة النظام عبر الويب. لبث شاشة الجهاز كاملة والتنقل بين التطبيقات استخدم تطبيق DeutschFlow الأصلي لأندرويد (MediaProjection)، أو استخدم السبورة / PowerPoint / PDF / الفيديو بالأسفل.',
     nativeIosHint:
-      'متصفح iOS/iPadOS لا يدعم بث شاشة النظام من صفحات الويب؛ استخدم السبورة التفاعلية أو العروض بالأسفل.',
+      'متصفح iOS/iPadOS لا يدعم بث شاشة النظام من صفحات الويب؛ يتطلب تطبيق DeutschFlow الأصلي مع ReplayKit Broadcast Extension، أو استخدم السبورة والعروض بالأسفل.',
     nativeIframeHint:
       'تم تقييد مشاركة الشاشة داخل الإطار الحالي (display-capture policy) — افتح الرابط في نافذة مستقلة أو استخدم العروض.',
     nativePolicyHint:
@@ -208,12 +211,14 @@ const T_SHARE = {
     shareSubtitle: 'Present your screen, studio whiteboard, PowerPoint (.pptx), PDF, images, or video',
     nativeTitle: 'Share Device Screen / Tab',
     nativeSub: 'Live capture of a browser tab, app window, or entire screen with audio',
+    nativeAndroidAppSub: 'Full-device live broadcast across apps (Android MediaProjection)',
+    nativeIosAppSub: 'Full-device live broadcast via Apple ReplayKit Broadcast Extension',
     nativeAudioToggle: 'Share tab/system audio (kept separate from mic)',
     nativeUnsupported: 'This browser does not support native display capture — use Whiteboard, PPTX, PDF, Images, or Video below.',
     nativeAndroidHint:
-      'Android web browsers do not expose OS-level screen capture (getDisplayMedia); full device broadcasting on Android requires a native app using Android MediaProjection. Use Whiteboard, PPTX/PDF, or Video below.',
+      'Android web browsers do not expose getDisplayMedia for OS-level screen capture. For full-device broadcasting across apps, use the native DeutschFlow Android app (MediaProjection), or use Whiteboard, PPTX/PDF, or Video below.',
     nativeIosHint:
-      'iOS/iPadOS web browsers do not allow OS screen capture from web pages. Use Whiteboard, PPTX/PDF, or Video below.',
+      'iOS/iPadOS web browsers do not allow OS screen capture from web pages; full-device capture requires the native DeutschFlow iOS app with ReplayKit Broadcast Extension. Use Whiteboard, PPTX/PDF, or Video below.',
     nativeIframeHint:
       'Display capture is blocked by the current frame policy — open DeutschFlow directly in its own tab or use Whiteboard/Slides.',
     nativePolicyHint:
@@ -319,12 +324,14 @@ const T_SHARE = {
     shareSubtitle: 'Bildschirm, interaktive Tafel, PowerPoint (.pptx), PDF, Bilder oder Video teilen',
     nativeTitle: 'Bildschirm / Tab teilen',
     nativeSub: 'Live-Übertragung eines Browser-Tabs oder Fensters inkl. Audio',
+    nativeAndroidAppSub: 'Live-Vollbildschirm-Übertragung über Apps hinweg (Android MediaProjection)',
+    nativeIosAppSub: 'Live-Vollbildschirm-Übertragung über Apple ReplayKit Broadcast Extension',
     nativeAudioToggle: 'Tab-/System-Audio mitübertragen (vom Mikrofon getrennt)',
     nativeUnsupported: 'Dieser Browser unterstützt keine native Bildschirmaufnahme — nutze Tafel, PPTX, PDF, Bilder oder Video unten.',
     nativeAndroidHint:
-      'Android-Browser bieten im Web kein getDisplayMedia für System-Bildschirmaufnahmen (für vollständige Mobil-Übertragung wäre eine native Android-App mit MediaProjection nötig). Nutze unten Whiteboard, PPTX/PDF oder Video.',
+      'Android-Browser bieten im Web kein getDisplayMedia für System-Bildschirmaufnahmen. Für vollständige Übertragung über Apps hinweg nutze die native DeutschFlow Android-App (MediaProjection) oder unten Tafel, PPTX/PDF oder Video.',
     nativeIosHint:
-      'iOS-/iPadOS-Browser blockieren System-Bildschirmaufnahmen auf Webseiten. Nutze unten Whiteboard, PPTX/PDF oder Video.',
+      'iOS-/iPadOS-Browser blockieren System-Bildschirmaufnahmen auf Webseiten; dafür wird die native iOS-App mit ReplayKit Broadcast Extension benötigt. Nutze unten Tafel, PPTX/PDF oder Video.',
     nativeIframeHint:
       'Bildschirmfreigabe ist durch eine Frame-Richtlinie blockiert — öffne DeutschFlow in einem eigenen Tab.',
     nativePolicyHint:
@@ -6179,14 +6186,16 @@ export const ScreenSharePickerModal: React.FC<{
   onClose: () => void;
   nativeSupported: boolean;
   captureCaps?: ScreenCaptureCapabilities;
+  nativeShellCaps?: NativeScreenShareCapabilities;
   startNativeShare: (opts?: { withAudio?: boolean }) => Promise<{ ok: boolean; reason?: string }>;
   presenter: ReturnType<typeof useLessonPresenter>;
   initialBoardMode?: boolean;
-}> = ({ lang, open, onClose, nativeSupported, captureCaps, startNativeShare, presenter, initialBoardMode = false }) => {
+}> = ({ lang, open, onClose, nativeSupported, captureCaps, nativeShellCaps, startNativeShare, presenter, initialBoardMode = false }) => {
   const t = T_SHARE[lang];
   const [liveCaps, setLiveCaps] = useState<ScreenCaptureCapabilities>(() => captureCaps || detectScreenCaptureCapabilities());
   const caps = liveCaps;
-  const isNativeSupported = caps.supported || (captureCaps ? false : nativeSupported);
+  const isNativeAppCapture = Boolean(nativeShellCaps?.available);
+  const isNativeSupported = isNativeAppCapture || caps.supported || (captureCaps ? false : nativeSupported);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const [boardOpen, setBoardOpen] = useState(initialBoardMode);
@@ -6224,26 +6233,52 @@ export const ScreenSharePickerModal: React.FC<{
               : t.nativeUnsupported;
 
   const handleNative = async () => {
-    const freshCaps = detectScreenCaptureCapabilities();
-    setLiveCaps(freshCaps);
-    if (!freshCaps.supported) {
-      setErrMsg(
-        freshCaps.reasonCode === 'android-unsupported'
-          ? t.nativeAndroidHint
-          : freshCaps.reasonCode === 'ios-unsupported'
-            ? t.nativeIosHint
-            : freshCaps.reasonCode === 'iframe-blocked'
-              ? t.nativeIframeHint
-              : freshCaps.reasonCode === 'policy-blocked'
-                ? t.nativePolicyHint
-                : freshCaps.reasonCode === 'insecure-context'
-                  ? t.nativeHttpsHint
-                  : t.nativeUnsupported
-      );
+    if (!isNativeAppCapture) {
+      const freshCaps = detectScreenCaptureCapabilities();
+      setLiveCaps(freshCaps);
+      if (!freshCaps.supported) {
+        setErrMsg(
+          freshCaps.reasonCode === 'android-unsupported'
+            ? t.nativeAndroidHint
+            : freshCaps.reasonCode === 'ios-unsupported'
+              ? t.nativeIosHint
+              : freshCaps.reasonCode === 'iframe-blocked'
+                ? t.nativeIframeHint
+                : freshCaps.reasonCode === 'policy-blocked'
+                  ? t.nativePolicyHint
+                  : freshCaps.reasonCode === 'insecure-context'
+                    ? t.nativeHttpsHint
+                    : t.nativeUnsupported
+        );
+        return;
+      }
+      setErrMsg('');
+      const res = await startNativeShare({ withAudio: includeAudio && freshCaps.supportsSystemAudioCapture });
+      if (res.ok) {
+        onClose();
+      } else if (res.reason === 'unsupported') {
+        setErrMsg(unsupportedReasonText);
+      } else if (res.reason === 'insecure') {
+        setErrMsg(t.nativeHttpsHint);
+      } else if (res.reason === 'iframe-blocked') {
+        setErrMsg(t.nativeIframeHint);
+      } else if (res.reason === 'policy-blocked') {
+        setErrMsg(t.nativePolicyHint);
+      } else if (res.reason === 'cancelled') {
+        setErrMsg(t.nativeCancelled);
+      } else if (res.reason === 'capture-failed') {
+        setErrMsg(t.nativeCaptureFailed);
+      } else if (res.reason === 'publish-failed') {
+        setErrMsg(t.nativePublishFailed);
+      } else if (res.reason === 'busy') {
+        setErrMsg(t.nativeBusy);
+      } else {
+        setErrMsg(t.nativeDenied);
+      }
       return;
     }
     setErrMsg('');
-    const res = await startNativeShare({ withAudio: includeAudio && freshCaps.supportsSystemAudioCapture });
+    const res = await startNativeShare({ withAudio: false });
     if (res.ok) {
       onClose();
     } else if (res.reason === 'unsupported') {
@@ -6441,23 +6476,29 @@ export const ScreenSharePickerModal: React.FC<{
               </span>
             </button>
 
-            {/* Option 4: Native Display Share (only enabled when runtime actually supports getDisplayMedia) */}
+            {/* Option 4: Native Display Share (Web getDisplayMedia on desktop, or OS MediaProjection/ReplayKit inside native app) */}
             {isNativeSupported ? (
-              <div className="rounded-2xl border border-white/20 bg-white/5 p-3 space-y-2">
+              <div className="rounded-2xl border border-[#3EF2DF]/35 bg-[#3EF2DF]/8 p-3 space-y-2">
                 <button
                   type="button"
                   onClick={() => void handleNative()}
                   className="flex w-full items-center gap-3 text-start transition hover:opacity-90"
                 >
-                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#3EF2DF]/15 text-[#3EF2DF]">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#3EF2DF]/20 text-[#3EF2DF]">
                     <MonitorUp className="h-5 w-5" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
-                    <span className="block text-[11px] text-white/65">{t.nativeSub}</span>
+                    <span className="block text-[11px] text-white/75">
+                      {isNativeAppCapture
+                        ? nativeShellCaps?.platform === 'ios-native'
+                          ? t.nativeIosAppSub
+                          : t.nativeAndroidAppSub
+                        : t.nativeSub}
+                    </span>
                   </span>
                 </button>
-                {caps.supportsSystemAudioCapture ? (
+                {!isNativeAppCapture && caps.supportsSystemAudioCapture ? (
                   <label className="flex items-center gap-2 pt-1 border-t border-white/10 text-[11px] text-white/80 cursor-pointer">
                     <input
                       type="checkbox"
@@ -6479,7 +6520,7 @@ export const ScreenSharePickerModal: React.FC<{
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-extrabold text-white">{t.nativeTitle}</span>
-                  <span className="block text-[11px] text-white/65">{t.nativeUnsupported}</span>
+                  <span className="block text-[11px] text-white/65">{unsupportedReasonText}</span>
                 </span>
               </div>
             )}

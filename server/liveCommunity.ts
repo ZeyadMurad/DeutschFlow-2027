@@ -46,6 +46,7 @@ import {
   forceStopUserCamera,
   getRoomLiveCount,
   getRoomRecordingSnapshot,
+  isUserAuthorizedToShareScreen,
   isUserLiveNow,
   kickUser,
   notifyModerators,
@@ -1206,6 +1207,52 @@ export function createLiveCommunityRouter(): express.Router {
     const voluntary = Boolean((req.body || {}).voluntary) && !targetUserId && typeof lockRoom !== 'boolean';
     forceClearRoomScreenShare(room.id, session.sub, { isHost, targetUserId, lockRoom, voluntary });
     res.json({ ok: true });
+  });
+
+  // ----- rooms: scoped token for native Android MediaProjection / iOS ReplayKit screen publisher -----
+  router.post('/api/live/rooms/:id/screen-share/native-token', requireUserSession, async (req: RouterRequest, res) => {
+    const session = req.userSession!;
+    const room = await loadRoom(req.params.id);
+    if (!room || room.status !== 'live') {
+      res.status(404).json({ error: 'الغرفة لم تعد نشطة.' });
+      return;
+    }
+    const isHost = room.owner_id === session.sub;
+    const auth = isUserAuthorizedToShareScreen(room.id, session.sub, isHost);
+    if (!auth.ok) {
+      if (auth.reason === 'busy') {
+        res.status(409).json({
+          error: 'توجد مشاركة شاشة نشطة حالياً.',
+          code: 'busy',
+          sharerName: auth.activeSharerName || '',
+        });
+        return;
+      }
+      res.status(403).json({
+        error: auth.reason === 'locked' ? 'مشاركة الشاشة مقفلة من قِبل المضيف.' : 'غير مصرح لك بمشاركة الشاشة حالياً.',
+        code: auth.reason || 'unauthorized',
+      });
+      return;
+    }
+    const publisherPeerId = `screen:${session.sub}`;
+    const token = signLiveJoinToken({
+      roomId: room.id,
+      userId: publisherPeerId,
+      role: auth.role || (isHost ? 'host' : 'listener'),
+      isModerator: false,
+      purpose: 'screen_publisher',
+      ownerUserId: session.sub,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      token,
+      wsPath: '/ws/live',
+      roomId: room.id,
+      ownerUserId: session.sub,
+      publisherPeerId,
+      expiresInSec: 600,
+    });
   });
 
   // ----- rooms: participant role change (host or moderator) -----
