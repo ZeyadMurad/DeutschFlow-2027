@@ -10,3 +10,8 @@ data/
 .deutschflow-admin.json
 package-lock.json
 core/
+
+# Android signing material — never commit
+android/keystore/
+*.jks
+*.keystore

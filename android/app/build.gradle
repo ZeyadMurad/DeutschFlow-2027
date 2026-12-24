@@ -3,6 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Release signing is supplied through CI secrets (DF_KEYSTORE_* env vars).
+// The keystore file itself is NEVER committed to the repository.
+def dfKeystoreFile = System.getenv("DF_KEYSTORE_FILE")
+def dfKeystorePass = System.getenv("DF_KEYSTORE_PASSWORD")
+def dfKeyAlias = System.getenv("DF_KEY_ALIAS")
+def dfKeyPass = System.getenv("DF_KEY_PASSWORD")
+def dfSigningReady = dfKeystoreFile != null && file(dfKeystoreFile).exists() &&
+        dfKeystorePass != null && dfKeyAlias != null && dfKeyPass != null
+
 android {
     namespace = "com.deutschflow.live"
     compileSdk = 34
@@ -19,8 +28,26 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (dfSigningReady) {
+                storeFile file(dfKeystoreFile)
+                storePassword dfKeystorePass
+                keyAlias dfKeyAlias
+                keyPassword dfKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (dfSigningReady) {
+                signingConfig signingConfigs.release
+            } else {
+                // Fallback keeps CI green without secrets — an unsigned or
+                // debug-signed APK is NEVER published to GitHub Releases.
+                signingConfig signingConfigs.debug
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

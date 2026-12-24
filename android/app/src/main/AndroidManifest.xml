@@ -46,7 +46,7 @@
                     android:scheme="deutschflow" />
             </intent-filter>
             <!-- HTTPS App Link (flip autoVerify="true" once ANDROID_APP_SHA256_FINGERPRINTS serves assetlinks.json). -->
-            <intent-filter android:autoVerify="false">
+            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
