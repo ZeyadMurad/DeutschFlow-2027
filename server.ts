@@ -20,6 +20,7 @@ import {
 } from './server/admin.js';
 import { lookupGermanDictionary } from './server/dictionary.js';
 import { isSentenceLike } from './server/dictionary.js';
+import { lastSentenceDiag } from './server/dictionary.js';
 
 const isSentenceLikeText = (t: string): boolean => {
   try {
@@ -1683,6 +1684,7 @@ async function startServer() {
         res.status(503).json({
           error: 'تعذرت ترجمة الجملة الكاملة حالياً — أعد المحاولة بعد لحظات.',
           retryable: true,
+          ...(lastSentenceDiag() ? { reason: lastSentenceDiag() } : {}),
         });
         return;
       }

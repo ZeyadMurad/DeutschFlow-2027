@@ -1013,7 +1013,16 @@ export async function translateSentenceFree(text: string, target: 'ar' | 'en'): 
  *  blocked or quota-exhausted from cloud IPs, so sentence translation must try
  *  Gemini first and only then fall back to the free providers. Several model ids
  *  are attempted so a key that cannot see the newest model still works. */
-const GEMINI_SENTENCE_MODELS = ['gemini-4-hydrogen', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+const GEMINI_SENTENCE_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'];
+
+/** Set on the last sentence-path failure and surfaced to the API caller as a
+ *  short diagnostic reason (e.g. geo restriction) alongside the retryable error. */
+let lastGeminiSentenceError = '';
+
+/** Short diagnostic of the last Gemini sentence-path failure ('' when none). */
+export function lastSentenceDiag(): string {
+  return lastGeminiSentenceError;
+}
 
 async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en'): Promise<string | null> {
   const geminiKey = process.env.GEMINI_API_KEY;
@@ -1049,6 +1058,7 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
     lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
   }
   console.warn('[translate] gemini sentence path failed:', lastErr);
+  lastGeminiSentenceError = lastErr.slice(0, 160);
   return null;
 }
 
