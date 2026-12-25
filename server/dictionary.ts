@@ -1024,6 +1024,34 @@ export function lastSentenceDiag(): string {
   return lastGeminiSentenceError;
 }
 
+async function geminiRestTranslate(prompt: string, model: string, key: string): Promise<string | null> {
+  const startedAt = Date.now();
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json', 'User-Agent': 'aistudio-build' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 512 },
+      }),
+      signal: AbortSignal.timeout(60000),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} after ${Math.round((Date.now() - startedAt) / 1000)}s: ${(await res.text()).slice(0, 120)}`);
+  }
+  const data = (await res.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const out = (data.candidates?.[0]?.content?.parts || [])
+    .map((p) => p.text || '')
+    .join('')
+    .trim();
+  if (!out) throw new Error(`empty response after ${Math.round((Date.now() - startedAt) / 1000)}s`);
+  return out.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim() || null;
+}
+
 async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en'): Promise<string | null> {
   const geminiKey = process.env.GEMINI_API_KEY;
   if (!geminiKey || geminiKey === 'MY_GEMINI_API_KEY') return null;
@@ -1034,46 +1062,18 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
     `Translate the following German text into natural, concise ${targetLang} for a language learner. ` +
     `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`;
   let lastErr = '';
-  try {
-    const ai = new GoogleGenAI({
-      apiKey: geminiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    for (const model of GEMINI_SENTENCE_MODELS) {
-      try {
-        const response = await Promise.race([
-          ai.models.generateContent({ model, contents: prompt }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 25000)),
-        ]);
-        const raw = response.text?.trim() || '';
-        const out = raw.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
-        if (out && out.length <= 1200) return out;
-        lastErr = 'empty response';
-      } catch (err) {
-        lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
-        if (/timeout/i.test(lastErr)) {
-          // Endpoint reachable but slow — give the same model one more try rather
-          // than cycling through the rest (cold-start latency dominates).
-          try {
-            const retry = await Promise.race([
-              ai.models.generateContent({ model, contents: prompt }),
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 25000)),
-            ]);
-            const raw2 = retry.text?.trim() || '';
-            const out2 = raw2.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
-            if (out2 && out2.length <= 1200) return out2;
-          } catch (err2) {
-            lastErr = err2 instanceof Error ? err2.message.slice(0, 140) : 'unknown';
-          }
-          break;
-        }
+  for (const model of GEMINI_SENTENCE_MODELS) {
+    try {
+      return await geminiRestTranslate(prompt, model, geminiKey);
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message.slice(0, 180) : 'unknown';
+      if (/not supported|FAILED_PRECONDITION/i.test(lastErr)) {
+        break; // geo-restricted key — no point trying other models
       }
     }
-  } catch (err) {
-    lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
   }
   console.warn('[translate] gemini sentence path failed:', lastErr);
-  lastGeminiSentenceError = lastErr.slice(0, 160);
+  lastGeminiSentenceError = lastErr.slice(0, 180);
   return null;
 }
 
