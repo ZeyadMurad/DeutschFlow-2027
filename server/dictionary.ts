@@ -1033,7 +1033,7 @@ async function geminiRestTranslate(prompt: string, model: string, key: string): 
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json', 'User-Agent': 'aistudio-build' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 512 },
+        generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
       }),
       signal: AbortSignal.timeout(60000),
     }
@@ -1062,18 +1062,20 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
     `Translate the following German text into natural, concise ${targetLang} for a language learner. ` +
     `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`;
   let lastErr = '';
+  const errs: string[] = [];
   for (const model of GEMINI_SENTENCE_MODELS) {
     try {
       return await geminiRestTranslate(prompt, model, geminiKey);
     } catch (err) {
-      lastErr = err instanceof Error ? err.message.slice(0, 180) : 'unknown';
+      lastErr = `${model}: ${err instanceof Error ? err.message.slice(0, 160) : 'unknown'}`;
+      errs.push(lastErr);
       if (/not supported|FAILED_PRECONDITION/i.test(lastErr)) {
         break; // geo-restricted key — no point trying other models
       }
     }
   }
-  console.warn('[translate] gemini sentence path failed:', lastErr);
-  lastGeminiSentenceError = lastErr.slice(0, 180);
+  console.warn('[translate] gemini sentence path failed:', errs.join(' || '));
+  lastGeminiSentenceError = errs.join(' || ').slice(0, 400);
   return null;
 }
 
