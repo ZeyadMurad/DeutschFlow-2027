@@ -513,7 +513,13 @@ export function createRadioKaraokeRouter(): express.Router {
           });
           return;
         }
-        const segments: TranscriptSegment[] = sentences.map((textDe, idx) => ({
+        // Group sentences pairwise and cap the line count so the whiteboard canvas
+        // stays readable; the full official text remains available in textDe.
+        const lines: string[] = [];
+        for (let i = 0; i < sentences.length && lines.length < 20; i += 2) {
+          lines.push(sentences.slice(i, i + 2).join(' '));
+        }
+        const segments: TranscriptSegment[] = lines.map((textDe, idx) => ({
           tSec: 0,
           textDe,
           sequence: idx + 1,
