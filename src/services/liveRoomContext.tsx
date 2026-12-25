@@ -2297,6 +2297,7 @@ export const LiveRoomProvider: React.FC<{
   }, []);
 
   const handleVoicePlaybackStart = useCallback((peerId: string) => {
+    sessionRef.current?.noteVoicePlaybackActive(peerId);
     sessionRef.current?.recordDiagnostic(
       'remote_playback_started',
       'playback',

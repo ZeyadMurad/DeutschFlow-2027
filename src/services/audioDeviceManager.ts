@@ -148,7 +148,7 @@ export function buildSafeMicConstraints(opts: {
     c.sampleSize = { ideal: 16 };
   }
   if ('voiceIsolation' in supported && (supported as Record<string, boolean>).voiceIsolation) {
-    c.voiceIsolation = true;
+    c.voiceIsolation = { ideal: true };
   }
   return c;
 }

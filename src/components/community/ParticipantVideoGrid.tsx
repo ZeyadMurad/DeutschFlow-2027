@@ -87,12 +87,16 @@ const PeerVideoElement: React.FC<{
     };
     tryPlay();
     el.addEventListener('loadedmetadata', tryPlay);
+    el.addEventListener('loadeddata', tryPlay);
+    el.addEventListener('canplay', tryPlay);
     const vTrack = stream.getVideoTracks()[0];
     if (vTrack) {
       vTrack.addEventListener('unmute', tryPlay);
     }
     return () => {
       el.removeEventListener('loadedmetadata', tryPlay);
+      el.removeEventListener('loadeddata', tryPlay);
+      el.removeEventListener('canplay', tryPlay);
       if (vTrack) {
         vTrack.removeEventListener('unmute', tryPlay);
       }

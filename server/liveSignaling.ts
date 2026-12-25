@@ -222,7 +222,7 @@ function claimSeat(
   return { ok: true };
 }
 const MAX_CHAT_HISTORY = 60;
-const P2P_RELAY_GRACE_MS = 2600;
+const P2P_RELAY_GRACE_MS = 5000;
 
 const CHAT_WINDOW_MS = 10_000;
 const CHAT_MAX = 10;

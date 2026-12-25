@@ -1764,6 +1764,12 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                                   void el.play().catch(() => undefined);
                                 }
                               }}
+                              onLoadedMetadata={(e) => {
+                                if (e.currentTarget.paused) void e.currentTarget.play().catch(() => undefined);
+                              }}
+                              onCanPlay={(e) => {
+                                if (e.currentTarget.paused) void e.currentTarget.play().catch(() => undefined);
+                              }}
                               className={`h-full w-full object-cover ${isMe && peer.cameraFacing !== 'environment' ? '-scale-x-100' : ''}`}
                             />
                           ) : (
