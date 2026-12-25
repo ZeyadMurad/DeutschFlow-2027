@@ -1064,15 +1064,19 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
   let lastErr = '';
   const errs: string[] = [];
   for (const model of GEMINI_SENTENCE_MODELS) {
-    try {
-      return await geminiRestTranslate(prompt, model, geminiKey);
-    } catch (err) {
-      lastErr = `${model}: ${err instanceof Error ? err.message.slice(0, 160) : 'unknown'}`;
-      errs.push(lastErr);
-      if (/not supported|FAILED_PRECONDITION/i.test(lastErr)) {
-        break; // geo-restricted key — no point trying other models
+    // Transient 503s (capacity spikes) get two quick same-model retries — cheap
+    // and usually enough; a hard 429 quota error is never retried.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await geminiRestTranslate(prompt, model, geminiKey);
+      } catch (err) {
+        lastErr = `${model}: ${err instanceof Error ? err.message.slice(0, 160) : 'unknown'}`;
+        if (attempt === 0) errs.push(lastErr);
+        if (/quota|429|not supported|FAILED_PRECONDITION/i.test(lastErr)) break;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 + attempt * 1500));
       }
     }
+    if (/not supported|FAILED_PRECONDITION/i.test(lastErr)) break;
   }
   console.warn('[translate] gemini sentence path failed:', errs.join(' || '));
   lastGeminiSentenceError = errs.join(' || ').slice(0, 400);
