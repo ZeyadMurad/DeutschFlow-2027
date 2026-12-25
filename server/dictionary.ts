@@ -1008,6 +1008,38 @@ export async function translateSentenceFree(text: string, target: 'ar' | 'en'): 
   return (await googleTranslateFree(clean, target)) || (await myMemoryTranslateFree(clean, target));
 }
 
+/** Gemini full-sentence translation — primary server-side path when GEMINI_API_KEY
+ *  is configured. The keyless public MT fallbacks (clients5 / gtx / MyMemory) are
+ *  blocked or quota-exhausted from cloud IPs, so sentence translation must try
+ *  Gemini first and only then fall back to the free providers. */
+async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en'): Promise<string | null> {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  if (!geminiKey || geminiKey === 'MY_GEMINI_API_KEY') return null;
+  const clean = text.trim().slice(0, 900);
+  if (!clean) return null;
+  try {
+    const ai = new GoogleGenAI({
+      apiKey: geminiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    const targetLang = target === 'en' ? 'English' : 'Arabic';
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents:
+          `Translate the following German text into natural, concise ${targetLang} for a language learner. ` +
+          `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`,
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 9000)),
+    ]);
+    const raw = response.text?.trim() || '';
+    const out = raw.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
+    return out && out.length <= 1200 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function lookupGermanDictionary(params: {
   text: string;
   sentence?: string;
@@ -1029,11 +1061,13 @@ export async function lookupGermanDictionary(params: {
     return exactLocal;
   }
 
-  // 1b. Full-sentence path: keyless free machine translation (Google gtx ->
-  // MyMemory). The steps below are word-lookup oriented and would return null
-  // for multi-word sentences, which used to surface as a silent 404.
+  // 1b. Full-sentence path: Gemini first (reliable from cloud IPs), then the
+  // keyless free machine translation fallbacks (Google gtx -> MyMemory). The
+  // steps below are word-lookup oriented and would return null for multi-word
+  // sentences, which used to surface as a silent 404.
   if (isSentenceLike(cleanWord)) {
-    const translated = await translateSentenceFree(cleanWord, target);
+    const translated =
+      (await queryGeminiSentenceTranslation(cleanWord, target)) || (await translateSentenceFree(cleanWord, target));
     if (translated) {
       const result: DictionaryLookupResult = {
         word: cleanWord,
