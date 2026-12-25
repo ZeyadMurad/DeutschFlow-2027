@@ -1043,7 +1043,7 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
       try {
         const response = await Promise.race([
           ai.models.generateContent({ model, contents: prompt }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 9000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 25000)),
         ]);
         const raw = response.text?.trim() || '';
         const out = raw.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
@@ -1051,7 +1051,22 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
         lastErr = 'empty response';
       } catch (err) {
         lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
-        if (/timeout/i.test(lastErr)) break; // endpoint reachable but slow — don't punish other models
+        if (/timeout/i.test(lastErr)) {
+          // Endpoint reachable but slow — give the same model one more try rather
+          // than cycling through the rest (cold-start latency dominates).
+          try {
+            const retry = await Promise.race([
+              ai.models.generateContent({ model, contents: prompt }),
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 25000)),
+            ]);
+            const raw2 = retry.text?.trim() || '';
+            const out2 = raw2.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
+            if (out2 && out2.length <= 1200) return out2;
+          } catch (err2) {
+            lastErr = err2 instanceof Error ? err2.message.slice(0, 140) : 'unknown';
+          }
+          break;
+        }
       }
     }
   } catch (err) {
