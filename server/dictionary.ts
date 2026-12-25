@@ -1024,7 +1024,7 @@ export function lastSentenceDiag(): string {
   return lastGeminiSentenceError;
 }
 
-async function geminiRestTranslate(prompt: string, model: string, key: string): Promise<string | null> {
+async function geminiRestTranslate(prompt: string, model: string, key: string, budgetMs = 60000): Promise<string | null> {
   const startedAt = Date.now();
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -1035,7 +1035,7 @@ async function geminiRestTranslate(prompt: string, model: string, key: string): 
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(Math.max(4000, budgetMs)),
     }
   );
   if (!res.ok) {
@@ -1063,20 +1063,26 @@ async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en')
     `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`;
   let lastErr = '';
   const errs: string[] = [];
+  // Hard wall-clock cap so one slow lookup can never hold an HTTP request open
+  // for minutes: the whole model/retry loop must finish inside ~48 s.
+  const deadline = Date.now() + 48_000;
   for (const model of GEMINI_SENTENCE_MODELS) {
     // Transient 503s (capacity spikes) get two quick same-model retries — cheap
     // and usually enough; a hard 429 quota error is never retried.
     for (let attempt = 0; attempt < 3; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining < 6000) break;
       try {
-        return await geminiRestTranslate(prompt, model, geminiKey);
+        return await geminiRestTranslate(prompt, model, geminiKey, remaining);
       } catch (err) {
         lastErr = `${model}: ${err instanceof Error ? err.message.slice(0, 160) : 'unknown'}`;
         if (attempt === 0) errs.push(lastErr);
         if (/quota|429|not supported|FAILED_PRECONDITION/i.test(lastErr)) break;
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 1500 + attempt * 1500));
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1200 + attempt * 1200));
       }
     }
     if (/not supported|FAILED_PRECONDITION/i.test(lastErr)) break;
+    if (Date.now() >= deadline - 6000) break;
   }
   console.warn('[translate] gemini sentence path failed:', errs.join(' || '));
   lastGeminiSentenceError = errs.join(' || ').slice(0, 400);
