@@ -1737,7 +1737,8 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                   {speakers.slice(0, 2).map((peer) => {
                     const isMe = peer.userId === ctx.myUserId;
                     const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
-                    const camOn = isMe ? Boolean(ctx.localCameraStream) : Boolean(ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
+                    const hasLiveCam = Boolean(camStream && camStream.getVideoTracks().some((tr) => tr.readyState === 'live'));
+                    const camOn = isMe ? hasLiveCam : Boolean(hasLiveCam || ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
                     const micOpen = isMe ? ctx.micState === 'on' : ctx.micMutedPeers[peer.userId] === false;
                     return (
                       <button
@@ -1748,16 +1749,22 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         className="pointer-events-auto relative flex min-h-0 flex-1 overflow-hidden rounded-[10px] border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
                       >
                         <span className="block h-full w-full">
-                          {camStream && camOn ? (
+                          {camStream && hasLiveCam && camOn ? (
                             <video
                               autoPlay
                               playsInline
                               muted
                               disableRemotePlayback
                               ref={(el) => {
-                                if (el && el.srcObject !== camStream) el.srcObject = camStream;
+                                if (!el) return;
+                                if (el.srcObject !== camStream) {
+                                  el.srcObject = camStream;
+                                }
+                                if (el.paused) {
+                                  void el.play().catch(() => undefined);
+                                }
                               }}
-                              className="h-full w-full object-cover"
+                              className={`h-full w-full object-cover ${isMe && peer.cameraFacing !== 'environment' ? '-scale-x-100' : ''}`}
                             />
                           ) : (
                             <span className="grid h-full w-full place-items-center bg-[#06231F]">

@@ -696,21 +696,25 @@ export const LiveRoomProvider: React.FC<{
     sessionRef.current = null;
   }, []);
 
-  /** Fresh REST join token + reconnect if socket fails to self-heal. */
+  /** Fresh REST join token + reconnect ONLY if socket self-heal actually failed/expired. */
   const scheduleRejoin = useCallback(() => {
     if (rejoinTimerRef.current) return;
     const attempt = rejoinAttemptsRef.current + 1;
     if (attempt > 24) return;
-    const delay = Math.min(12000, 2000 * Math.min(attempt, 6));
+    const delay = Math.min(14000, 4500 * Math.min(attempt, 3));
     rejoinTimerRef.current = window.setTimeout(async () => {
       rejoinTimerRef.current = null;
       const act = activeRef.current;
       const s = sessionRef.current;
       if (!act || !s || rejoinAttemptsRef.current >= 24) return;
-      if (s.connectionState === 'connected') return;
+      // Do NOT interrupt a healthy or actively connecting/auto-reconnecting WS session!
+      if (s.connectionState === 'connected' || s.connectionState === 'connecting' || s.isWsOpen) return;
       rejoinAttemptsRef.current += 1;
       try {
         const res = await joinLiveRoom(act.room.id);
+        // Re-check after async REST round-trip so we never tear down a socket that just recovered.
+        const stateAfterJoin: string = s.connectionState;
+        if (stateAfterJoin === 'connected' || stateAfterJoin === 'connecting' || s.isWsOpen) return;
         s.connect({ joinToken: res.joinToken, wsPath: res.wsPath, roomId: act.room.id });
       } catch (err) {
         const code = (err as { code?: string })?.code;
@@ -727,8 +731,9 @@ export const LiveRoomProvider: React.FC<{
   useEffect(() => {
     const onOnline = () => {
       if (!activeRef.current || !sessionRef.current) return;
-      void sessionRef.current.handleNetworkRecovery();
-      if (sessionRef.current.connectionState !== 'connected') {
+      const s = sessionRef.current;
+      void s.handleNetworkRecovery();
+      if (s.connectionState === 'failed' || s.connectionState === 'closed' || s.connectionState === 'idle') {
         rejoinAttemptsRef.current = 0;
         if (rejoinTimerRef.current) {
           window.clearTimeout(rejoinTimerRef.current);
@@ -857,12 +862,24 @@ export const LiveRoomProvider: React.FC<{
           }
           return next;
         });
-        setCameraEnabledPeers((prev) => {
-          const next = { ...prev };
+        setCameraEnabledPeers(() => {
+          const next: Record<string, boolean> = {};
           for (const p of ps) {
             if (typeof p.cameraEnabled === 'boolean') next[p.userId] = p.cameraEnabled;
           }
           return next;
+        });
+        setRemoteCameraStreams((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          const present = new Set(ps.map((p) => p.userId));
+          for (const uid of Object.keys(next)) {
+            if (!present.has(uid)) {
+              delete next[uid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
       },
       onSeatState: (seats) => {
@@ -1044,6 +1061,14 @@ export const LiveRoomProvider: React.FC<{
       },
       onCameraState: ({ userId, enabled }) => {
         setCameraEnabledPeers((prev) => ({ ...prev, [userId]: enabled }));
+        if (!enabled) {
+          setRemoteCameraStreams((prev) => {
+            if (!(userId in prev)) return prev;
+            const next = { ...prev };
+            delete next[userId];
+            return next;
+          });
+        }
       },
       onCameraInvite: (info) => {
         setIncomingCameraInvite(info);
@@ -1219,7 +1244,7 @@ export const LiveRoomProvider: React.FC<{
       },
       onConnectionState: (s) => {
         setConnState(s);
-        if (s === 'reconnecting') scheduleRejoin();
+        if (s === 'failed') scheduleRejoin();
         if (s === 'connected' && rejoinTimerRef.current) {
           window.clearTimeout(rejoinTimerRef.current);
           rejoinTimerRef.current = null;

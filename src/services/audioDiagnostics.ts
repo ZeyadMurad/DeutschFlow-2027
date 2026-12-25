@@ -19,7 +19,11 @@ export type AudioDiagnosticEventType =
   | 'mic_publishing'
   | 'mic_muted'
   | 'mic_unmuted'
+  | 'camera_capture_started'
+  | 'camera_published'
+  | 'camera_stopped'
   | 'remote_subscribed'
+  | 'remote_camera_subscribed'
   | 'remote_playback_started'
   | 'remote_playback_blocked'
   | 'ice_state'
@@ -34,6 +38,7 @@ export type AudioDiagnosticEventType =
   | 'screen_share_stopped'
   | 'quality_degraded'
   | 'quality_recovered'
+  | 'video_bitrate_adapted'
   | 'presentation_overload';
 
 export type AudioDiagnosticSeverity = 'info' | 'warn' | 'error';
@@ -60,6 +65,14 @@ export interface NetworkStatsSnapshot {
   lossPct: number;
   concealedPct: number;
   availableOutKbps: number;
+  inAudioKbps: number;
+  outAudioKbps: number;
+  inVideoKbps: number;
+  outVideoKbps: number;
+  framesPerSecond: number;
+  framesDropped: number;
+  videoWidth: number;
+  videoHeight: number;
   retransmitPct: number;
   packetsLostTotal: number;
   packetsReceivedTotal: number;
@@ -99,6 +112,14 @@ export function emptyNetworkStats(): NetworkStatsSnapshot {
     lossPct: 0,
     concealedPct: 0,
     availableOutKbps: 0,
+    inAudioKbps: 0,
+    outAudioKbps: 0,
+    inVideoKbps: 0,
+    outVideoKbps: 0,
+    framesPerSecond: 0,
+    framesDropped: 0,
+    videoWidth: 0,
+    videoHeight: 0,
     retransmitPct: 0,
     packetsLostTotal: 0,
     packetsReceivedTotal: 0,

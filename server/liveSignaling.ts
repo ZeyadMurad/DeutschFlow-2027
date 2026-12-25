@@ -1162,11 +1162,14 @@ export function attachLiveSignaling(server: http.Server): void {
           client.cameraLocked = locked;
           client.cameraFacing = msg.facing === 'environment' ? 'environment' : 'user';
           if (wantEnabled) {
+            const hasMetaFields = 'streamId' in msg || 'trackId' in msg || 'mid' in msg;
             const streamId = safeText(msg.streamId, 120);
             const trackId = safeText(msg.trackId, 120);
             const mid = safeText(msg.mid, 40);
             if (streamId || trackId || mid) {
               client.cameraMeta = { streamId, trackId, ...(mid ? { mid } : {}) };
+            } else if (hasMetaFields) {
+              client.cameraMeta = null;
             }
           } else {
             client.cameraMeta = null;
@@ -1187,6 +1190,9 @@ export function attachLiveSignaling(server: http.Server): void {
           const streamId = safeText(msg.streamId, 120);
           const trackId = safeText(msg.trackId, 120);
           const mid = safeText(msg.mid, 40);
+          if (!client.cameraEnabled && (streamId || trackId || mid)) {
+            break;
+          }
           client.cameraMeta = streamId || trackId || mid ? { streamId, trackId, ...(mid ? { mid } : {}) } : null;
           broadcastRoom(
             client.roomId,

@@ -80,7 +80,23 @@ const PeerVideoElement: React.FC<{
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
-    void el.play().catch(() => undefined);
+    const tryPlay = () => {
+      if (el.paused) {
+        void el.play().catch(() => undefined);
+      }
+    };
+    tryPlay();
+    el.addEventListener('loadedmetadata', tryPlay);
+    const vTrack = stream.getVideoTracks()[0];
+    if (vTrack) {
+      vTrack.addEventListener('unmute', tryPlay);
+    }
+    return () => {
+      el.removeEventListener('loadedmetadata', tryPlay);
+      if (vTrack) {
+        vTrack.removeEventListener('unmute', tryPlay);
+      }
+    };
   }, [stream]);
 
   return (
@@ -89,6 +105,7 @@ const PeerVideoElement: React.FC<{
       autoPlay
       playsInline
       muted
+      disableRemotePlayback
       aria-label={label}
       className={`h-full w-full object-cover ${isMe && mirrored ? '-scale-x-100' : ''}`}
     />
