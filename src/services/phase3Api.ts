@@ -310,8 +310,9 @@ export async function fetchRadioKaraokeStatus(): Promise<RadioKaraokeStatus> {
 
 export interface LiveTranscriptResult {
   available: boolean;
-  source: 'live_recognition' | 'provider_timed' | 'dw_langsam_synced';
+  source: 'live_recognition' | 'provider_timed' | 'dw_langsam_synced' | 'dw_langsam_official_text';
   sourceLabel?: string;
+  synced?: boolean;
   reason?: string;
   textDe?: string;
   segments?: RadioTranscriptSegment[];

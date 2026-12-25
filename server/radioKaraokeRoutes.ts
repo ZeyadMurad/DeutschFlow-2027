@@ -351,7 +351,10 @@ function mergeKaraokeLines(segments: TranscriptSegment[]): TranscriptSegment[] {
   return out;
 }
 
-const alignCache = new Map<string, { segments: TranscriptSegment[]; officialMatched: boolean; at: number }>();
+const alignCache = new Map<
+  string,
+  { segments: TranscriptSegment[]; officialMatched: boolean; at: number; synced: boolean }
+>();
 setInterval(() => {
   const now = Date.now();
   for (const [k, v] of alignCache) if (now - v.at > 24 * 3600 * 1000) alignCache.delete(k);
@@ -410,6 +413,10 @@ export function createRadioKaraokeRouter(): express.Router {
     res.json({
       liveTranscriptionAvailable: Boolean(dg),
       transcriptionProviders: dg ? [{ id: 'deepgram', name: 'Deepgram Nova-2', model: 'nova-2' }] : [],
+      syncFallbackAvailable: true,
+      syncFallbackNote: dg
+        ? 'المزامنة الكاملة مفعلة (Deepgram).'
+        : 'النص الرسمي غير المتزامن متاح دائماً؛ أضف DEEPGRAM_API_KEY لتفعيل المزامنة التلقائية.',
       maxCaptureSeconds: MAX_CAPTURE_SECONDS,
       capturesPerHour: MAX_CAPTURES_PER_HOUR,
       slowNewsAvailable: true,
@@ -455,21 +462,80 @@ export function createRadioKaraokeRouter(): express.Router {
         return;
       }
     }
-    if (!deepgramKey()) {
-      res.status(503).json({ error: 'خدمة المزامنة تتطلب DEEPGRAM_API_KEY على الخادم.', code: 'ASR_NOT_CONFIGURED' });
-      return;
-    }
-
     const cached = alignCache.get(id);
     if (cached) {
       res.json({
         available: true,
-        source: 'dw_langsam_synced',
-        sourceLabel: 'نص رسمي متزامن — DW Langsam gesprochene Nachrichten',
+        source: cached.synced ? 'dw_langsam_synced' : 'dw_langsam_official_text',
+        sourceLabel: cached.synced
+          ? cached.officialMatched
+            ? 'نص DW الرسمي المتزامن مع الصوت'
+            : 'تفريغ صوتي متزامن (Deepgram)'
+          : 'نص DW الرسمي (غير متزامن) — المزامنة التلقائية تحتاج DEEPGRAM_API_KEY',
+        synced: cached.synced,
         segments: cached.segments,
         officialMatched: cached.officialMatched,
         cached: true,
       });
+      return;
+    }
+
+    if (!deepgramKey()) {
+      // Honest Priority-C fallback: serve the OFFICIAL DW Manuskript text, clearly
+      // labeled non-synced, so the radio transcript and the whiteboard DW board keep
+      // working until DEEPGRAM_API_KEY is configured for true karaoke alignment.
+      // Never faked: no timing is invented; every segment is the official sentence.
+      const articleUrl = String(body.articleUrl || '');
+      if (!/^https:\/\//.test(articleUrl)) {
+        res.status(400).json({ error: 'articleUrl مطلوب لمسار النص الرسمي.', code: 'MISSING_PARAMS' });
+        return;
+      }
+      try {
+        const article = await fetchArticleBodyDetailed(articleUrl);
+        const bodyText =
+          article && (article.status === 'COMPLETE' || article.status === 'PARTIAL') ? article.textDe : '';
+        if (!bodyText || bodyText.length < 200) {
+          res.json({
+            available: false,
+            source: 'dw_langsam_official_text',
+            synced: false,
+            reason: 'تعذر جلب النص الرسمي لهذا الخبر — أعد المحاولة لاحقاً أو أضف DEEPGRAM_API_KEY للمزامنة الكاملة.',
+          });
+          return;
+        }
+        const sentences = splitSentences(bodyText);
+        if (sentences.length < 2) {
+          res.json({
+            available: false,
+            source: 'dw_langsam_official_text',
+            synced: false,
+            reason: 'النص الرسمي لهذا الخبر غير كافٍ للعرض — أضف DEEPGRAM_API_KEY للمزامنة الكاملة.',
+          });
+          return;
+        }
+        const segments: TranscriptSegment[] = sentences.map((textDe, idx) => ({
+          tSec: 0,
+          textDe,
+          sequence: idx + 1,
+        }));
+        alignCache.set(id, { segments, officialMatched: true, at: Date.now(), synced: false });
+        res.json({
+          available: true,
+          source: 'dw_langsam_official_text',
+          sourceLabel: 'نص DW الرسمي (غير متزامن) — المزامنة التلقائية تحتاج DEEPGRAM_API_KEY على الخادم',
+          synced: false,
+          segments,
+          officialMatched: true,
+          textDe: bodyText.slice(0, 4000),
+        });
+      } catch {
+        res.json({
+          available: false,
+          source: 'dw_langsam_official_text',
+          synced: false,
+          reason: 'تعذر جلب النص الرسمي الآن — حاول مرة أخرى بعد لحظات.',
+        });
+      }
       return;
     }
 
@@ -504,11 +570,12 @@ export function createRadioKaraokeRouter(): express.Router {
         officialMatched = true;
       }
       segments = mergeKaraokeLines(segments);
-      alignCache.set(id, { segments, officialMatched, at: Date.now() });
+      alignCache.set(id, { segments, officialMatched, at: Date.now(), synced: true });
       res.json({
         available: true,
         source: 'dw_langsam_synced',
         sourceLabel: officialMatched ? 'نص DW الرسمي المتزامن مع الصوت' : 'تفريغ صوتي متزامن (Deepgram)',
+        synced: true,
         segments,
         officialMatched,
         textDe: dg.textDe.slice(0, 4000),

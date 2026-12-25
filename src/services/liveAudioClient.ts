@@ -468,6 +468,7 @@ export class LiveAudioSession {
   private cameraAllLocked = false;
   private lockedCameraUserIds = new Set<string>();
   private cameraFacing: 'user' | 'environment' | 'unknown' = 'user';
+  private camAuthRecoveryAt = 0;
   private preferredCameraDeviceId = '';
   private cameraSwitchInFlight = false;
   private roomRecordingState: RoomRecordingState | null = null;
@@ -1408,13 +1409,17 @@ export class LiveAudioSession {
       });
 
       if (vTrack) {
+        // Register camera intent with the signaling hub BEFORE the first video offer:
+        // the server's SDP gate rejects any offer carrying a sendable video track until
+        // camera_state(enabled) has arrived (VIDEO_PUBLISH_UNAUTHORIZED), so the offer
+        // must never precede the camera_state registration on the ordered WS channel.
+        this.wsSend({
+          type: 'camera_state',
+          enabled: true,
+          facing: this.cameraFacing,
+        });
         await this.publishCameraTrack(vTrack, acquired.stream);
       }
-      this.wsSend({
-        type: 'camera_state',
-        enabled: true,
-        facing: this.cameraFacing,
-      });
       this.broadcastCameraTrackMeta();
       const snap = await enumerateVideoDevices();
       this.handlers.onVideoDevicesChanged?.(snap);
@@ -3278,6 +3283,24 @@ export class LiveAudioSession {
         break;
       }
       case 'error': {
+        // Self-heal a lost camera publication race: if the hub rejected a video offer
+        // while our camera is live (e.g. reconnect ordering after a flaky link),
+        // re-register intent and renegotiate once — rate-limited so a persistent
+        // rejection (listener role / host lock) cannot loop.
+        if (
+          msg.code === 'VIDEO_PUBLISH_UNAUTHORIZED' &&
+          this.cameraEnabled &&
+          !this.isCameraLocked &&
+          Date.now() - this.camAuthRecoveryAt > 3000
+        ) {
+          this.camAuthRecoveryAt = Date.now();
+          this.wsSend({ type: 'camera_state', enabled: true, facing: this.cameraFacing });
+          this.broadcastCameraTrackMeta();
+          for (const [otherUserId, ctx] of this.peers) {
+            this.requestNegotiation(otherUserId, ctx);
+          }
+          break;
+        }
         this.handlers.onError?.(
           String(msg.message || 'خطأ غير متوقع.'),
           msg.code ? String(msg.code) : undefined

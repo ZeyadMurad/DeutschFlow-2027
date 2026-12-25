@@ -915,9 +915,11 @@ export const RadioKaraokeSection: React.FC<{
                 <p className="text-[11px] font-semibold text-[#0D4A42] dark:text-[#7FF9EB]">
                   {transcript.source === 'dw_langsam_synced'
                     ? transcript.sourceLabel || t.syncedReady
-                    : transcript.source === 'provider_timed'
-                      ? t.transcriptSourceTimed
-                      : t.transcriptSourceAi}
+                    : transcript.source === 'dw_langsam_official_text'
+                      ? transcript.sourceLabel || 'نص DW الرسمي (غير متزامن)'
+                      : transcript.source === 'provider_timed'
+                        ? t.transcriptSourceTimed
+                        : t.transcriptSourceAi}
                   {transcript.officialMatched && transcript.source === 'dw_langsam_synced' && lang === 'ar' ? ' ✓' : ''}
                   {' · '}
                   {syncedFileMode ? t.tapSentenceHint : t.transcriptSourceAi.split('—')[0]}
