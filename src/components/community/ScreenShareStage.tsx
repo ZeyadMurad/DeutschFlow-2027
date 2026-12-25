@@ -10,6 +10,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   Check,
   ChevronLeft,
@@ -31,6 +32,8 @@ import {
   Lock,
   Maximize,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Minus,
   MonitorUp,
@@ -51,6 +54,7 @@ import {
   Type,
   Undo2,
   Unlock,
+  User,
   Volume2,
   VolumeX,
   X,
@@ -195,6 +199,11 @@ const T_SHARE = {
     curtainDrag: 'اسحب الستارة للكشف',
     fitPage: 'ملاءمة الصفحة',
     fitWidth: 'ملاءمة العرض',
+    newCleanBoard: 'سبورة شرح جديدة',
+    backToContent: 'العودة للمحتوى',
+    hidePresenterPip: 'إخفاء صورة المقدم',
+    showPresenterPip: 'إظهار صورة المقدم',
+    pptxFill: 'تعبئة العرض',
   },
   en: {
     shareTitle: 'Share Screen, Whiteboard & Slides',
@@ -299,6 +308,11 @@ const T_SHARE = {
     curtainDrag: 'Drag curtain to reveal',
     fitPage: 'Fit Page',
     fitWidth: 'Fit Width',
+    newCleanBoard: 'New clean board',
+    backToContent: 'Back to content',
+    hidePresenterPip: 'Hide presenter',
+    showPresenterPip: 'Show presenter',
+    pptxFill: 'Fill Slide',
   },
   de: {
     shareTitle: 'Bildschirm, Tafel & Präsentation teilen',
@@ -403,6 +417,11 @@ const T_SHARE = {
     curtainDrag: 'Zum Aufdecken ziehen',
     fitPage: 'Ganze Seite',
     fitWidth: 'Seitenbreite',
+    newCleanBoard: 'Neue freie Tafel',
+    backToContent: 'Zurück zum Inhalt',
+    hidePresenterPip: 'Präsentator ausblenden',
+    showPresenterPip: 'Präsentator anzeigen',
+    pptxFill: 'Folie füllen',
   },
 } as const;
 
@@ -989,6 +1008,24 @@ export function useLessonPresenter(opts: {
   const curtainOpenRef = useRef(false);
   const curtainFracRef = useRef(0.45);
   const timerRemRef = useRef(0);
+  // Synced presenter viewport slice (fraction of full canvas height visible to presenter on portrait PDF/DOCX)
+  const viewSliceRef = useRef<{ y: number; h: number }>({ y: 0, h: 1 });
+  // Stack of paused content sources so "+" opens a clean blank explanation board and "Back" restores exact state
+  const savedSourceStackRef = useRef<
+    Array<{
+      source: PresentationSource;
+      page: number;
+      pdfFitMode: 'fit-page' | 'fit-width';
+      annotations: Map<number, Array<StrokeAnnotation | ShapeAnnotation>>;
+      texts: Map<number, TextAnnotation[]>;
+      stickers: Map<number, BoardImageSticker[]>;
+      boardPages: BoardPageData[];
+      stageW: number;
+      stageH: number;
+      customAspect: boolean;
+    }>
+  >([]);
+  const [hasPreviousContent, setHasPreviousContent] = useState(false);
 
   sourceRef.current = source;
   pageRef.current = page;
@@ -1488,10 +1525,37 @@ export function useLessonPresenter(opts: {
       inkDirtyRef.current = false;
       const quality = budget?.webpQuality ?? 0.76;
       const portraitPage = canvas.height > canvas.width * 1.05;
-      const encodeQuality = portraitPage ? Math.max(0.8, quality) : quality;
+      const srcKind = sourceRef.current?.kind;
+      const slice = viewSliceRef.current;
+      const isSlicedDoc =
+        (srcKind === 'pdf' || srcKind === 'docx') && slice.h < 0.99 && canvas.height > 200;
+      const encodeQuality = portraitPage || isSlicedDoc ? Math.max(0.8, quality) : quality;
       let encodeCanvas: HTMLCanvasElement = canvas;
-      // Scale oversized encode canvases (portrait PDF or 1920+ landscape) to keep WebP encode crisp & <25ms
-      if (portraitPage && canvas.height > 1800) {
+      if (isSlicedDoc) {
+        // Crop strictly to the presenter's visible vertical viewport slice so ALL listeners see the
+        // exact half-page (plus live ink/text annotations) in real time with zero manual scrolling!
+        try {
+          const sy = Math.max(0, Math.min(canvas.height - 64, Math.round(slice.y * canvas.height)));
+          const sh = Math.max(
+            64,
+            Math.min(canvas.height - sy, Math.round(slice.h * canvas.height))
+          );
+          const scale = Math.min(1, 1280 / canvas.width);
+          const tmp = document.createElement('canvas');
+          tmp.width = Math.max(320, Math.round(canvas.width * scale));
+          tmp.height = Math.max(180, Math.round(sh * scale));
+          const tg = tmp.getContext('2d');
+          if (tg) {
+            tg.imageSmoothingEnabled = true;
+            tg.imageSmoothingQuality = 'high';
+            tg.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, tmp.width, tmp.height);
+            encodeCanvas = tmp;
+          }
+        } catch {
+          encodeCanvas = canvas;
+        }
+      } else if (portraitPage && canvas.height > 1800) {
+        // Scale oversized encode canvases (portrait PDF or 1920+ landscape) to keep WebP encode crisp & <25ms
         try {
           const scale = Math.min(1, 1200 / canvas.width);
           const tmp = document.createElement('canvas');
@@ -1811,8 +1875,7 @@ export function useLessonPresenter(opts: {
         g.imageSmoothingQuality = 'high';
 
         if (source.kind === 'pptx') {
-          // Crisp full-slide contain over the slide's own background color so ZERO text
-          // or title is ever cropped and no dead black sidebars appear.
+          // Full-bleed edge-to-edge 16:9 slide rendering (no wasted letterboxing).
           const slide = source.deck.slides[page - 1];
           const off = document.createElement('canvas');
           off.width = 1920;
@@ -1823,11 +1886,8 @@ export function useLessonPresenter(opts: {
           }
           g.fillStyle = slide?.bgColor || '#FFFFFF';
           g.fillRect(0, 0, W, H);
-          const s = Math.min(W / 1920, H / 1080);
-          const dw = 1920 * s;
-          const dh = 1080 * s;
           if (og) {
-            g.drawImage(off, (W - dw) / 2, (H - dh) / 2, dw, dh);
+            g.drawImage(off, 0, 0, W, H);
           }
         } else if (source.kind === 'text') {
           const grad = g.createLinearGradient(0, 0, W, H);
@@ -2147,7 +2207,10 @@ export function useLessonPresenter(opts: {
   const beginPresentingSource = useCallback(
     async (src: PresentationSource, initialPage = 1, keepAnnotations = false): Promise<boolean> => {
       const { canvas } = ensureCanvases();
-      if (sourceRef.current?.kind === 'pptx' && sourceRef.current !== src) {
+      const isSavedPptx =
+        sourceRef.current?.kind === 'pptx' &&
+        savedSourceStackRef.current.some((entry) => entry.source === sourceRef.current);
+      if (sourceRef.current?.kind === 'pptx' && sourceRef.current !== src && !isSavedPptx) {
         revokePptxDeck(sourceRef.current.deck);
       }
       if (src.kind === 'board') {
@@ -2171,6 +2234,7 @@ export function useLessonPresenter(opts: {
           };
         }
       }
+      viewSliceRef.current = { y: 0, h: 1 };
       setSource(src);
       sourceRef.current = src;
       setPage(initialPage);
@@ -2971,6 +3035,12 @@ export function useLessonPresenter(opts: {
 
       setLoadingFile(true);
       try {
+        // Opening a brand-new file resets the quick-board return stack and frees any paused PPTX decks.
+        for (const saved of savedSourceStackRef.current) {
+          if (saved.source.kind === 'pptx') revokePptxDeck(saved.source.deck);
+        }
+        savedSourceStackRef.current = [];
+        setHasPreviousContent(false);
         disposeAllVideos(true);
         disposeSlideAudio();
         setStickers([]);
@@ -3148,6 +3218,102 @@ export function useLessonPresenter(opts: {
     setBoardTotalPages(nextPages.length);
     setPage(nextPages.length);
   }, []);
+
+  const setViewportSlice = useCallback(
+    (y: number, h: number, force = false) => {
+      const clampedH = Math.max(0.1, Math.min(1, Number.isFinite(h) ? h : 1));
+      const clampedY = Math.max(0, Math.min(1 - clampedH, Number.isFinite(y) ? y : 0));
+      const prev = viewSliceRef.current;
+      const changed = Math.abs(prev.y - clampedY) > 0.004 || Math.abs(prev.h - clampedH) > 0.004;
+      viewSliceRef.current = { y: clampedY, h: clampedH };
+      if (changed || force) {
+        flushComposite(force, force ? 0 : 80);
+      }
+    },
+    [flushComposite]
+  );
+
+  // Floating "+" button: on board adds a new blank page; on ANY other content (PDF, PPTX, DOCX, video, text, news)
+  // saves the current content onto the stack, pauses active media cleanly, and opens a fresh blank explanation board.
+  const openQuickCleanBoard = useCallback(async () => {
+    const curSource = sourceRef.current;
+    if (!curSource) return;
+    if (curSource.kind === 'board') {
+      addBoardPage();
+      return;
+    }
+    savedSourceStackRef.current.push({
+      source: curSource,
+      page: pageRef.current,
+      pdfFitMode,
+      annotations: new Map(annotationsByPageRef.current),
+      texts: new Map(textItemsByPageRef.current),
+      stickers: new Map(stickersByPageRef.current),
+      boardPages: [...boardPagesRef.current],
+      stageW: stageSizeRef.current.w,
+      stageH: stageSizeRef.current.h,
+      customAspect: customStageAspectRef.current,
+    });
+    setHasPreviousContent(true);
+    // Pause slide audio / news audio cleanly without destroying saved resources
+    if (slideAudioElRef.current && !slideAudioElRef.current.paused) {
+      slideAudioElRef.current.pause();
+      setSlideAudioPlaying(false);
+    }
+    if (curSource.kind === 'news') {
+      pauseNewsAudio();
+    }
+    customStageAspectRef.current = false;
+    viewSliceRef.current = { y: 0, h: 1 };
+    setStickers([]);
+    stickersRef.current = [];
+    setTool('pen');
+    await beginPresentingSource(
+      {
+        kind: 'board',
+        title: 'DeutschFlow Board',
+        heading: '',
+        body: '',
+        theme: 'dark',
+        template: 'blank',
+      },
+      1,
+      false
+    );
+  }, [addBoardPage, beginPresentingSource, pauseNewsAudio, pdfFitMode]);
+
+  const returnToPreviousContent = useCallback(async () => {
+    const saved = savedSourceStackRef.current.pop();
+    setHasPreviousContent(savedSourceStackRef.current.length > 0);
+    if (!saved) return;
+    annotationsByPageRef.current = saved.annotations;
+    textItemsByPageRef.current = saved.texts;
+    stickersByPageRef.current = saved.stickers;
+    boardPagesRef.current = saved.boardPages;
+    customStageAspectRef.current = saved.customAspect;
+    setStageResolution(saved.stageW, saved.stageH);
+    setPdfFitMode(saved.pdfFitMode);
+    viewSliceRef.current = { y: 0, h: 1 };
+    const restoredStickers = saved.stickers.get(saved.page) || [];
+    stickersRef.current = restoredStickers;
+    setStickers(restoredStickers);
+    const restoredTexts = saved.texts.get(saved.page) || [];
+    textItemsRef.current = restoredTexts;
+    setTextItems(restoredTexts);
+    setSource(saved.source);
+    sourceRef.current = saved.source;
+    setPage(saved.page);
+    pageRef.current = saved.page;
+    setZoom(1);
+    zoomRef.current = 1;
+    setPan({ x: 0, y: 0 });
+    panRef.current = { x: 0, y: 0 };
+    setSelectedObjectId(null);
+    setSpotlightStickerId(null);
+    setTool('select');
+    redrawInkLayer();
+    flushComposite(true, 0);
+  }, [flushComposite, redrawInkLayer, setStageResolution]);
 
   // Delete any specific whiteboard page/copy, disposing videos on that page and shifting subsequent pages cleanly
   const deleteBoardPage = useCallback(
@@ -3681,6 +3847,14 @@ export function useLessonPresenter(opts: {
     pdfCacheRef.current.clear();
     snapshotBusyRef.current = false;
     pendingSnapshotRef.current = null;
+    viewSliceRef.current = { y: 0, h: 1 };
+    for (const saved of savedSourceStackRef.current) {
+      if (saved.source.kind === 'pptx' && saved.source !== sourceRef.current) {
+        revokePptxDeck(saved.source.deck);
+      }
+    }
+    savedSourceStackRef.current = [];
+    setHasPreviousContent(false);
     if (sourceRef.current?.kind === 'pptx') {
       revokePptxDeck(sourceRef.current.deck);
     }
@@ -3827,6 +4001,10 @@ export function useLessonPresenter(opts: {
     updateBoardTemplate,
     addBoardPage,
     deleteBoardPage,
+    hasPreviousContent,
+    openQuickCleanBoard,
+    returnToPreviousContent,
+    setViewportSlice,
     curtainOpen,
     setCurtainOpen,
     curtainFraction,
@@ -3920,6 +4098,18 @@ function boardToScreenPct(bx: number, by: number, zoom: number, pan: { x: number
 // re-creates the component — the expanded board must NOT collapse (fix 6).
 let stickyStageExpanded = false;
 
+export interface PresenterPipPeer {
+  userId: string;
+  name: string;
+  avatarUrl: string;
+  stream: MediaStream | null;
+  cameraOn: boolean;
+  micOpen: boolean;
+  speaking: boolean;
+  isMe: boolean;
+  mirrored: boolean;
+}
+
 export const ScreenShareStage: React.FC<{
   lang: UILanguage;
   activeShare: ActiveScreenShare;
@@ -3932,6 +4122,7 @@ export const ScreenShareStage: React.FC<{
   newsState?: RoomNewsState | null;
   mediaState?: RoomBoardMediaState | null;
   presenter: ReturnType<typeof useLessonPresenter>;
+  presenterPeer?: PresenterPipPeer | null;
   hasPresentationAudio?: boolean;
   onStopMine: () => void;
   onHostForceStop: () => void;
@@ -3949,6 +4140,7 @@ export const ScreenShareStage: React.FC<{
   newsState,
   mediaState,
   presenter,
+  presenterPeer = null,
   hasPresentationAudio = false,
   onStopMine,
   onHostForceStop,
@@ -3978,8 +4170,11 @@ export const ScreenShareStage: React.FC<{
   const [hudHeight, setHudHeight] = useState(420);
   const [videoControlsVisible, setVideoControlsVisible] = useState(true);
   const [pageTurnToast, setPageTurnToast] = useState<string | null>(null);
+  const [pipHidden, setPipHidden] = useState(false);
   const videoHideTimerRef = useRef<number | null>(null);
   const pageToastTimerRef = useRef<number | null>(null);
+  const scrollThrottleRef = useRef<number>(0);
+  const scrollTrailingTimerRef = useRef<number | null>(null);
   const tapStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
   // DW slow-news flyout state
   const [dwEpisodes, setDwEpisodes] = useState<SlowNewsItem[]>([]);
@@ -4193,7 +4388,72 @@ export const ScreenShareStage: React.FC<{
     return () => ro.disconnect();
   }, [hasInteractiveBoard, expanded]);
 
-  // Mount live high-DPI presenter canvas locally filling 100% edge-to-edge on whiteboards/videos/images
+  // Reset presenter PiP visibility when sharer changes
+  useEffect(() => {
+    setPipHidden(false);
+  }, [activeShare.sharerUserId]);
+
+  // Sync exact presenter PDF/DOCX scroll viewport slice so listeners ALWAYS follow presenter's scroll automatically
+  const syncViewportSlice = useCallback(
+    (force = false) => {
+      if (!isMine || !presenter.source) return;
+      const vp = viewportRef.current;
+      const isDoc = presenter.source.kind === 'pdf' || presenter.source.kind === 'docx';
+      if (!isDoc || !vp || !isScrollableFit || vp.scrollHeight <= vp.clientHeight + 8) {
+        presenter.setViewportSlice(0, 1, force);
+        return;
+      }
+      const y = vp.scrollTop / vp.scrollHeight;
+      const h = vp.clientHeight / vp.scrollHeight;
+      presenter.setViewportSlice(y, h, force);
+    },
+    [isMine, presenter.source, isScrollableFit, presenter.setViewportSlice]
+  );
+
+  // Reset scroll to top on page/source switch and broadcast the exact visible slice right after layout
+  useEffect(() => {
+    if (!isMine || !presenter.source) return;
+    if (viewportRef.current) {
+      viewportRef.current.scrollTop = 0;
+    }
+    const raf = requestAnimationFrame(() => {
+      syncViewportSlice(true);
+    });
+    const tId = window.setTimeout(() => syncViewportSlice(true), 220);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(tId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMine, presenter.source, presenter.page, presenter.pdfFitMode, expanded]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTrailingTimerRef.current !== null) {
+        window.clearTimeout(scrollTrailingTimerRef.current);
+        scrollTrailingTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleViewportScroll = useCallback(() => {
+    if (!isMine || !isScrollableFit) return;
+    const now = Date.now();
+    if (now - scrollThrottleRef.current >= 90) {
+      scrollThrottleRef.current = now;
+      syncViewportSlice(false);
+    }
+    if (scrollTrailingTimerRef.current !== null) {
+      window.clearTimeout(scrollTrailingTimerRef.current);
+    }
+    scrollTrailingTimerRef.current = window.setTimeout(() => {
+      scrollTrailingTimerRef.current = null;
+      scrollThrottleRef.current = Date.now();
+      syncViewportSlice(true);
+    }, 140);
+  }, [isMine, isScrollableFit, syncViewportSlice]);
+
+  // Mount live high-DPI presenter canvas locally filling 100% edge-to-edge on whiteboards/videos/images/PPTX
   useEffect(() => {
     if (!isMine || !presenter.source || !presenter.canvasElement || !localCanvasHostRef.current) return;
     const host = localCanvasHostRef.current;
@@ -4203,6 +4463,8 @@ export const ScreenShareStage: React.FC<{
     } else if (presenter.source.kind === 'board') {
       // Board canvas matches viewportRef's exact aspect ratio -> ZERO dead margins, 100% drawable edge-to-edge!
       cvs.className = 'block w-full h-full select-none';
+    } else if (presenter.source.kind === 'pptx' && presenter.pdfFitMode === 'fit-width') {
+      cvs.className = 'block w-full h-full object-cover select-none';
     } else {
       cvs.className = 'block w-full h-full object-contain select-none';
     }
@@ -4213,12 +4475,11 @@ export const ScreenShareStage: React.FC<{
         host.removeChild(cvs);
       }
     };
-  }, [isMine, presenter.source, presenter.canvasElement, isScrollableFit, presenter.stageAspect, expanded]);
+  }, [isMine, presenter.source, presenter.canvasElement, isScrollableFit, presenter.stageAspect, presenter.pdfFitMode, expanded]);
 
-  // ALWAYS sync board canvas resolution to the EXACT viewport pixel ratio (no Math.max(480,h) clamp!)
-  // This completely eliminates the dead left/right strips on ultrawide tablets/desktops for boards, images, and videos!
+  // Sync dynamic canvas aspect ONLY for blank boards — keep PPTX exact 16:9 (1920x1080) and PDF/DOCX exact A4!
   useEffect(() => {
-    if (!isMine || !presenter.source) {
+    if (!isMine || presenter.source?.kind !== 'board') {
       return;
     }
     const vp = viewportRef.current;
@@ -4568,9 +4829,15 @@ export const ScreenShareStage: React.FC<{
   // the SAME fit logic as the presenter's own board (portrait → fit-width
   // scroll, landscape → contain) so every listener sees exactly what the
   // presenter sees — never a letterboxed vertical strip.
-  const [fileSnapshotPortrait, setFileSnapshotPortrait] = useState(false);
+  const [, setFileSnapshotPortrait] = useState(false);
   const viewerSnapshotMode = !isMine && activeShare.mode === 'file' && Boolean(fallbackDataUrl);
-  const viewerSnapshotScroll = viewerSnapshotMode && fileSnapshotPortrait;
+  // Locked viewer viewport: viewers ALWAYS see the presenter's exact cropped viewport slice (no independent scrolling).
+  const viewerSnapshotScroll = false;
+  void viewerSnapshotMode;
+  const activePptxBg =
+    presenter.source?.kind === 'pptx'
+      ? presenter.source.deck.slides[presenter.page - 1]?.bgColor || '#030D14'
+      : '';
   const currentTheme = presenter.source?.kind === 'board' ? presenter.source.theme : 'dark';
   const showDeepMediaBackdrop = Boolean(hasFullStageVideo) || (presenter.stickers.length === 1 && presenter.boardVideos.length === 0);
 
@@ -4628,15 +4895,18 @@ export const ScreenShareStage: React.FC<{
       <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
         <div
           ref={viewportRef}
+          onScroll={handleViewportScroll}
           style={{
             background:
-              presenter.source?.kind === 'board' && !showDeepMediaBackdrop
-                ? currentTheme === 'light'
-                  ? '#F8F6EF'
-                  : currentTheme === 'emerald'
-                    ? 'linear-gradient(135deg,#064E42,#032520)'
-                    : 'linear-gradient(135deg,#071C2B,#04171D)'
-                : '#030D14',
+              presenter.source?.kind === 'pptx' && activePptxBg
+                ? activePptxBg
+                : presenter.source?.kind === 'board' && !showDeepMediaBackdrop
+                  ? currentTheme === 'light'
+                    ? '#F8F6EF'
+                    : currentTheme === 'emerald'
+                      ? 'linear-gradient(135deg,#064E42,#032520)'
+                      : 'linear-gradient(135deg,#071C2B,#04171D)'
+                  : '#030D14',
           }}
           className={`relative flex justify-center w-full flex-1 min-h-0 ${
             isScrollableFit || viewerSnapshotScroll
@@ -5080,6 +5350,90 @@ export const ScreenShareStage: React.FC<{
             <X className="h-3.5 w-3.5" />
             <span>{t.spotlightClose}</span>
           </button>
+        ) : presenterPeer ? (
+          /* Zoom-like circular hideable presenter mini-badge in top corner of whiteboard */
+          !pipHidden ? (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute top-2.5 start-2.5 z-40 group"
+            >
+              <div
+                className={`relative h-12 w-12 sm:h-14 sm:w-14 overflow-hidden rounded-full border-2 bg-[#06231F] shadow-[0_6px_22px_rgba(0,0,0,0.62)] transition ${
+                  presenterPeer.speaking
+                    ? 'border-[#3EF2DF] ring-2 ring-[#3EF2DF]/80 shadow-[0_0_18px_rgba(62,242,223,0.65)]'
+                    : 'border-white/55'
+                }`}
+                title={presenterPeer.name}
+              >
+                {presenterPeer.cameraOn && presenterPeer.stream ? (
+                  <video
+                    autoPlay
+                    playsInline
+                    muted
+                    disableRemotePlayback
+                    ref={(el) => {
+                      if (!el) return;
+                      if (el.srcObject !== presenterPeer.stream) {
+                        el.srcObject = presenterPeer.stream;
+                      }
+                      if (el.paused) {
+                        void el.play().catch(() => undefined);
+                      }
+                    }}
+                    onLoadedMetadata={(e) => {
+                      if (e.currentTarget.paused) void e.currentTarget.play().catch(() => undefined);
+                    }}
+                    onLoadedData={(e) => {
+                      if (e.currentTarget.paused) void e.currentTarget.play().catch(() => undefined);
+                    }}
+                    onCanPlay={(e) => {
+                      if (e.currentTarget.paused) void e.currentTarget.play().catch(() => undefined);
+                    }}
+                    className={`h-full w-full object-cover ${presenterPeer.mirrored ? '-scale-x-100' : ''}`}
+                  />
+                ) : presenterPeer.avatarUrl ? (
+                  <img
+                    src={presenterPeer.avatarUrl}
+                    alt={presenterPeer.name}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span className="grid h-full w-full place-items-center text-sm font-extrabold text-[#F3CF68]">
+                    {(presenterPeer.name || 'D').slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="absolute bottom-0.5 inset-x-0 flex justify-center">
+                  <span
+                    className={`grid h-4 w-4 place-items-center rounded-full bg-[#021417]/88 shadow ${
+                      presenterPeer.micOpen ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {presenterPeer.micOpen ? <Mic className="h-2.5 w-2.5" /> : <MicOff className="h-2.5 w-2.5" />}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label={t.hidePresenterPip}
+                title={t.hidePresenterPip}
+                onClick={() => setPipHidden(true)}
+                className="absolute -top-1 -end-1 grid h-5 w-5 place-items-center rounded-full border border-white/30 bg-[#03131D]/92 text-white/90 shadow-md transition hover:bg-red-600 hover:border-red-400"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setPipHidden(false)}
+              title={t.showPresenterPip}
+              aria-label={t.showPresenterPip}
+              className="pointer-events-auto absolute top-2.5 start-2.5 z-40 grid h-7 w-7 place-items-center rounded-full border border-white/30 bg-[#03131D]/78 text-white/85 backdrop-blur-md shadow-lg transition hover:border-[#3EF2DF] hover:text-[#3EF2DF]"
+            >
+              <User className="h-3.5 w-3.5" />
+            </button>
+          )
         ) : null}
 
         {/* Inline Floating Text Input */}
@@ -5753,16 +6107,8 @@ export const ScreenShareStage: React.FC<{
           </div>
         ) : null}
 
-        {/* Bottom-Start Floating Auto-Hiding Pills Bar (ALL bars: +1, Delete Page, Page Nav, Stickers, Fit/Zoom, Video Controls) */}
-        {hasInteractiveBoard &&
-        (presenter.stickers.length > 0 ||
-          presenter.boardVideos.length > 0 ||
-          presenter.totalPages > 1 ||
-          presenter.source?.kind === 'board' ||
-          presenter.source?.kind === 'pdf' ||
-          presenter.source?.kind === 'docx' ||
-          presenter.source?.kind === 'pptx' ||
-          canFitScroll) ? (
+        {/* Bottom-Start Floating Pills Bar — ALWAYS has "+" clean board + Back chip + Fit/Zoom on ALL content types, and stays gently accessible in fullscreen */}
+        {hasInteractiveBoard ? (
           <div
             onPointerDown={(e) => {
               e.stopPropagation();
@@ -5773,7 +6119,9 @@ export const ScreenShareStage: React.FC<{
             className={`absolute bottom-2 start-2 z-30 flex flex-wrap items-center gap-1.5 max-w-[92%] transition-all duration-200 ${
               videoControlsVisible
                 ? 'opacity-100 translate-y-0 pointer-events-auto'
-                : 'opacity-0 translate-y-2 pointer-events-none'
+                : expanded
+                  ? 'opacity-75 translate-y-0 hover:opacity-100 pointer-events-auto'
+                  : 'opacity-0 translate-y-2 pointer-events-none'
             }`}
           >
             {/* Multi-Page / PDF / PPTX Navigation + Direct Page Jump + Embedded Audio */}
@@ -5886,60 +6234,91 @@ export const ScreenShareStage: React.FC<{
               </div>
             ) : null}
 
-            {/* PDF / Scientific Slide / Portrait Image Fit-to-Page, Fit-to-Width & Zoom Controls */}
-            {presenter.source?.kind === 'pdf' || presenter.source?.kind === 'pptx' || canFitScroll ? (
-              <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/82 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
-                {canFitScroll ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      presenter.setPdfFitMode((m) => (m === 'fit-page' ? 'fit-width' : 'fit-page'))
-                    }
-                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#3EF2DF] hover:bg-white/20"
-                  >
-                    {presenter.pdfFitMode === 'fit-width' ? (
-                      <>
-                        <Minimize2 className="h-2.5 w-2.5" />
-                        <span>{t.fitPage}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Maximize className="h-2.5 w-2.5" />
-                        <span>{t.fitWidth}</span>
-                      </>
-                    )}
-                  </button>
-                ) : null}
+            {/* Universal Floating "+" Clean Explanation Board + Back-to-Content + Fit/Zoom Controls */}
+            <div className="flex items-center gap-1 rounded-full border border-white/15 bg-[#03131D]/82 px-2 py-0.5 text-[10px] text-white backdrop-blur-md">
+              {presenter.hasPreviousContent ? (
                 <button
                   type="button"
-                  disabled={presenter.zoom <= 1}
-                  onClick={() => presenter.zoomBy(-0.25)}
-                  title={t.toolZoomOut}
-                  className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                  title={t.backToContent}
+                  onClick={() => {
+                    void presenter.returnToPreviousContent();
+                    revealVideoControls(3400);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#E5B94F]/90 px-2 py-0.5 font-extrabold text-[#041B18] hover:brightness-105"
                 >
-                  <ZoomOut className="h-3 w-3" />
+                  <ArrowLeft className="h-3 w-3 rtl:rotate-180" />
+                  <span>{t.backToContent}</span>
                 </button>
-                {presenter.zoom > 1 ? (
-                  <button
-                    type="button"
-                    onClick={() => presenter.resetZoomPan()}
-                    title={t.toolZoomReset}
-                    className="rounded-full bg-white/10 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-[#F3CF68]"
-                  >
-                    {Math.round(presenter.zoom * 100)}%
-                  </button>
-                ) : null}
+              ) : null}
+              <button
+                type="button"
+                title={presenter.source?.kind === 'board' ? t.toolAddPage : t.newCleanBoard}
+                aria-label={presenter.source?.kind === 'board' ? t.toolAddPage : t.newCleanBoard}
+                onClick={() => {
+                  void presenter.openQuickCleanBoard();
+                  revealVideoControls(3400);
+                }}
+                className="grid h-6 w-6 place-items-center rounded-full bg-[#3EF2DF]/22 text-[#3EF2DF] border border-[#3EF2DF]/45 hover:bg-[#3EF2DF] hover:text-[#041B18] transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              {canFitScroll || presenter.source?.kind === 'pptx' ? (
                 <button
                   type="button"
-                  disabled={presenter.zoom >= 3}
-                  onClick={() => presenter.zoomBy(0.25)}
-                  title={t.toolZoomIn}
-                  className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                  onClick={() =>
+                    presenter.setPdfFitMode((m) => (m === 'fit-page' ? 'fit-width' : 'fit-page'))
+                  }
+                  className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-extrabold text-[#3EF2DF] hover:bg-white/20"
                 >
-                  <ZoomIn className="h-3 w-3" />
+                  {presenter.pdfFitMode === 'fit-width' ? (
+                    <>
+                      <Minimize2 className="h-2.5 w-2.5" />
+                      <span>{t.fitPage}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize className="h-2.5 w-2.5" />
+                      <span>{presenter.source?.kind === 'pptx' ? t.pptxFill : t.fitWidth}</span>
+                    </>
+                  )}
                 </button>
-              </div>
-            ) : null}
+              ) : null}
+              {presenter.source?.kind === 'pdf' ||
+              presenter.source?.kind === 'pptx' ||
+              presenter.source?.kind === 'docx' ||
+              canFitScroll ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={presenter.zoom <= 1}
+                    onClick={() => presenter.zoomBy(-0.25)}
+                    title={t.toolZoomOut}
+                    className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                  >
+                    <ZoomOut className="h-3 w-3" />
+                  </button>
+                  {presenter.zoom > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => presenter.resetZoomPan()}
+                      title={t.toolZoomReset}
+                      className="rounded-full bg-white/10 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-[#F3CF68]"
+                    >
+                      {Math.round(presenter.zoom * 100)}%
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={presenter.zoom >= 3}
+                    onClick={() => presenter.zoomBy(0.25)}
+                    title={t.toolZoomIn}
+                    className="grid h-5 w-5 place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-30"
+                  >
+                    <ZoomIn className="h-3 w-3" />
+                  </button>
+                </>
+              ) : null}
+            </div>
 
             {/* Pinned Image Stickers Quick-Inspect Bar */}
             {presenter.stickers.length > 0 && !presenter.spotlightStickerId ? (
@@ -6085,7 +6464,7 @@ export const ScreenShareStage: React.FC<{
         ) : null}
 
         {/* Subtle bottom-center wake handle so user can summon hidden floating bars even while Pen tool is active */}
-        {hasInteractiveBoard && !videoControlsVisible ? (
+        {hasInteractiveBoard && !videoControlsVisible && !expanded ? (
           <button
             type="button"
             aria-label="Show controls"

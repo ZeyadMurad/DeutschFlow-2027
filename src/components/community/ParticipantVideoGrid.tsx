@@ -27,6 +27,7 @@ interface ParticipantVideoGridProps {
   micMutedPeers: Record<string, boolean>;
   myMicOn: boolean;
   mySpeaking: boolean;
+  speakingPeers?: Record<string, boolean>;
   layoutMode: StageLayoutMode;
   hasActiveScreenShare: boolean;
   canFlipCamera: boolean;
@@ -128,6 +129,7 @@ export const ParticipantVideoGrid: React.FC<ParticipantVideoGridProps> = ({
   micMutedPeers,
   myMicOn,
   mySpeaking,
+  speakingPeers,
   layoutMode,
   hasActiveScreenShare,
   canFlipCamera,
@@ -151,21 +153,26 @@ export const ParticipantVideoGrid: React.FC<ParticipantVideoGridProps> = ({
           ? 'grid grid-cols-2 gap-3 max-w-3xl mx-auto'
           : 'grid grid-cols-2 sm:grid-cols-3 gap-2.5';
 
-  // Sort for speaker focus mode: Host/Moderator first, then active speaker, then camera-on peers
-  const orderedPeers = [...peers].sort((a, b) => {
-    if (a.role === 'host' && b.role !== 'host') return -1;
-    if (b.role === 'host' && a.role !== 'host') return 1;
-    if (Boolean(a.isModerator) !== Boolean(b.isModerator)) return a.isModerator ? -1 : 1;
-    if (layoutMode === 'speaker') {
-      const aSpeak = a.userId === myUserId ? (myMicOn && mySpeaking) : micMutedPeers[a.userId] === false;
-      const bSpeak = b.userId === myUserId ? (myMicOn && mySpeaking) : micMutedPeers[b.userId] === false;
-      if (aSpeak !== bSpeak) return aSpeak ? -1 : 1;
+  // Zoom-style priority: active speaker promoted to #1 while talking; when silent, Host -> Moderator -> join order
+  const isActivelySpeaking = (p: LivePeerInfo): boolean => {
+    if (p.userId === myUserId) return myMicOn && mySpeaking;
+    if (speakingPeers) return Boolean(speakingPeers[p.userId]) && micMutedPeers[p.userId] !== true;
+    return micMutedPeers[p.userId] === false;
+  };
+  const tierScore = (p: LivePeerInfo): number => {
+    if (isActivelySpeaking(p)) {
+      if (p.role === 'host') return 0;
+      if (p.isModerator) return 1;
+      return 2;
     }
-    const aCam = a.userId === myUserId ? Boolean(localCameraStream) : Boolean(remoteCameraStreams[a.userId]);
-    const bCam = b.userId === myUserId ? Boolean(localCameraStream) : Boolean(remoteCameraStreams[b.userId]);
-    if (aCam !== bCam) return aCam ? -1 : 1;
-    return 0;
-  });
+    if (p.role === 'host') return 3;
+    if (p.isModerator) return 4;
+    return 5;
+  };
+  const orderedPeers = peers
+    .map((p, idx) => ({ p, idx, score: tierScore(p) }))
+    .sort((a, b) => a.score - b.score || a.idx - b.idx)
+    .map((x) => x.p);
 
   return (
     <div className={`relative z-10 w-full px-3 ${isCompactStrip ? 'py-2' : 'py-2'}`}>
@@ -176,7 +183,7 @@ export const ParticipantVideoGrid: React.FC<ParticipantVideoGridProps> = ({
           const videoStream = isMe ? localCameraStream : remoteCameraStreams[p.userId] || null;
           const hasLiveVideo = Boolean(videoStream && videoStream.getVideoTracks().some((tr) => tr.readyState === 'live'));
           const micOpen = isMe ? myMicOn : micMutedPeers[p.userId] === false;
-          const speakingNow = isMe ? mySpeaking && myMicOn : micOpen;
+          const speakingNow = isMe ? mySpeaking && myMicOn : isActivelySpeaking(p);
           const camLocked =
             p.role !== 'host' &&
             Boolean(p.cameraLocked || lockedCameraUserIds.includes(p.userId) || cameraAllLocked);

@@ -544,6 +544,8 @@ export class LiveAudioSession {
   private audioCtx: AudioContext | null = null;
   private localAnalyser: AnalyserNode | null = null;
   private captureSource: MediaStreamAudioSourceNode | null = null;
+  private remoteAnalysers = new Map<string, { streamId: string; src: MediaStreamAudioSourceNode; analyser: AnalyserNode }>();
+  private remoteSpeakingUntil = new Map<string, number>();
 
   // Isolated Voice WS PCM fallback capture (AudioWorklet off main thread, spins up only if P2P blocked)
   private relayCtx: AudioContext | null = null;
@@ -914,6 +916,74 @@ export class LiveAudioSession {
       peak = Math.max(peak, Math.abs(buf[i] - 128));
     }
     return Math.min(1, peak / 64);
+  }
+
+  /** Lightweight map of remote peer IDs actively speaking (1.8s hold decay, zero audio routing). */
+  getSpeakingPeers(): Record<string, boolean> {
+    const now = Date.now();
+    const out: Record<string, boolean> = {};
+    const buf = new Uint8Array(128);
+
+    // Ensure passive read-only analyser taps exist for live remote voice streams
+    for (const [peerId, stream] of this.remoteStreams) {
+      if (peerId === this.userId || peerId.startsWith('screen:')) continue;
+      const liveTrack = stream.getAudioTracks().some((t) => t.readyState === 'live');
+      if (!liveTrack) continue;
+      let tap = this.remoteAnalysers.get(peerId);
+      if (!tap || tap.streamId !== stream.id) {
+        if (tap) {
+          try {
+            tap.src.disconnect();
+            tap.analyser.disconnect();
+          } catch {
+            // ignore
+          }
+          this.remoteAnalysers.delete(peerId);
+        }
+        try {
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (!this.audioCtx || this.audioCtx.state === 'closed') {
+            if (Ctx) this.audioCtx = new Ctx();
+          }
+          if (this.audioCtx && this.audioCtx.state === 'running') {
+            const src = this.audioCtx.createMediaStreamSource(stream);
+            const analyser = this.audioCtx.createAnalyser();
+            analyser.fftSize = 256;
+            src.connect(analyser); // strictly read-only, never connected to destination
+            tap = { streamId: stream.id, src, analyser };
+            this.remoteAnalysers.set(peerId, tap);
+          }
+        } catch {
+          // ignore if WebAudio tap unavailable
+        }
+      }
+      if (tap) {
+        try {
+          tap.analyser.getByteTimeDomainData(buf);
+          let peak = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const v = Math.abs(buf[i] - 128);
+            if (v > peak) peak = v;
+          }
+          if (peak > 8) {
+            this.remoteSpeakingUntil.set(peerId, now + 1800);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    for (const [peerId, until] of this.remoteSpeakingUntil) {
+      if (until > now) {
+        out[peerId] = true;
+      } else {
+        this.remoteSpeakingUntil.delete(peerId);
+      }
+    }
+    return out;
   }
 
   private async refreshIceServers(): Promise<void> {
@@ -2007,6 +2077,16 @@ export class LiveAudioSession {
     this.rtcVerifiedMediaPeers.clear();
     this.rtcVerifiedVideoPeers.clear();
     this.lastVoiceRtpAt.clear();
+    this.remoteSpeakingUntil.clear();
+    for (const [, tap] of this.remoteAnalysers) {
+      try {
+        tap.src.disconnect();
+        tap.analyser.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.remoteAnalysers.clear();
     this.camSelfHealAttempts = 0;
     this.camSelfHealLastAt = 0;
     this.remoteStreams.clear();
@@ -2389,6 +2469,15 @@ export class LiveAudioSession {
       const bytes = base64ToBytes(d);
       const samples = this.decodeIncomingSamples(bytes, fmt);
       if (samples.length === 0) return;
+
+      let peak = 0;
+      for (let i = 0; i < samples.length; i += 4) {
+        const a = Math.abs(samples[i]);
+        if (a > peak) peak = a;
+      }
+      if (peak > 0.04) {
+        this.remoteSpeakingUntil.set(from, Date.now() + 1800);
+      }
 
       const now = this.playbackCtx.currentTime;
       let nextAt = this.pcmNextTime.get(from) || 0;
@@ -4292,6 +4381,17 @@ export class LiveAudioSession {
     this.rtcVerifiedMediaPeers.delete(userId);
     this.rtcVerifiedVideoPeers.delete(userId);
     this.lastVoiceRtpAt.delete(userId);
+    this.remoteSpeakingUntil.delete(userId);
+    const tap = this.remoteAnalysers.get(userId);
+    if (tap) {
+      try {
+        tap.src.disconnect();
+        tap.analyser.disconnect();
+      } catch {
+        // ignore
+      }
+      this.remoteAnalysers.delete(userId);
+    }
     this.peerScreenMeta.delete(userId);
     if (isScreenCompanion) {
       this.remoteScreenStreams.delete(mappedOwner);

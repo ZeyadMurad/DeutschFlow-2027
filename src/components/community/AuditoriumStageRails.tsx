@@ -39,30 +39,35 @@ export function sortSpeakersWithPriority(
   myMicOn: boolean,
   mySpeaking: boolean,
   micMutedPeers: Record<string, boolean>,
-  cameraEnabledPeers: Record<string, boolean>
+  cameraEnabledPeers: Record<string, boolean>,
+  speakingPeers?: Record<string, boolean>
 ): LivePeerInfo[] {
-  const isSpeakingNow = (p: LivePeerInfo): boolean => {
-    if (p.userId === myUserId) {
-      return myMicOn;
-    }
-    return micMutedPeers[p.userId] === false;
-  };
-
-  const isActivePulse = (p: LivePeerInfo): boolean => {
+  void cameraEnabledPeers;
+  const isActivelySpeaking = (p: LivePeerInfo): boolean => {
     if (p.userId === myUserId) return myMicOn && mySpeaking;
+    if (speakingPeers) return Boolean(speakingPeers[p.userId]) && micMutedPeers[p.userId] !== true;
     return micMutedPeers[p.userId] === false;
   };
 
   const tierScore = (p: LivePeerInfo): number => {
-    if (p.role === 'host') return 0;
-    if (p.isModerator) return isActivePulse(p) ? 1 : 2;
-    if (isActivePulse(p)) return 3;
-    if (isSpeakingNow(p)) return 4;
-    if (cameraEnabledPeers[p.userId] || p.cameraEnabled) return 5;
-    return 6;
+    const active = isActivelySpeaking(p);
+    // Active speaker ALWAYS promoted to #1 so listeners see who is talking (Zoom-style);
+    // when silent, returns cleanly to Host -> Moderator -> join order.
+    if (active) {
+      if (p.role === 'host') return 0;
+      if (p.isModerator) return 1;
+      return 2;
+    }
+    if (p.role === 'host') return 3;
+    if (p.isModerator) return 4;
+    return 5;
   };
 
-  return [...speakers].sort((a, b) => tierScore(a) - tierScore(b));
+  // Preserve original join order within the same tier (stable index tiebreak)
+  return speakers
+    .map((p, idx) => ({ p, idx, score: tierScore(p) }))
+    .sort((a, b) => a.score - b.score || a.idx - b.idx)
+    .map((x) => x.p);
 }
 
 const T_RAIL = {

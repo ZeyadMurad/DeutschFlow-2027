@@ -247,6 +247,7 @@ interface LiveRoomContextValue {
   saveVocabToDictionary: (item: SharedVocabItem) => Promise<'added' | 'merged' | 'error'>;
   saveAllVocabToDictionary: () => Promise<{ added: number; merged: number }>;
   localLevel: () => number;
+  getSpeakingPeers: () => Record<string, boolean>;
   // Audio routing, Bluetooth/headphone, adaptive budget & diagnostics
   audioDevices: AudioDevicesSnapshot;
   selectedInputId: string;
@@ -2247,6 +2248,7 @@ export const LiveRoomProvider: React.FC<{
   }, [vocab, dictSaved, addRichVocabItems, buildSmartDictItem]);
 
   const localLevel = useCallback(() => sessionRef.current?.localLevel() || 0, []);
+  const getSpeakingPeers = useCallback(() => sessionRef.current?.getSpeakingPeers() || {}, []);
 
   const clearLastInvitation = useCallback(() => setLastInvitation(null), []);
 
@@ -2509,6 +2511,7 @@ export const LiveRoomProvider: React.FC<{
       saveVocabToDictionary,
       saveAllVocabToDictionary,
       localLevel,
+      getSpeakingPeers,
       audioDevices,
       selectedInputId,
       selectedOutputId,
@@ -2634,6 +2637,7 @@ export const LiveRoomProvider: React.FC<{
       saveVocabToDictionary,
       saveAllVocabToDictionary,
       localLevel,
+      getSpeakingPeers,
       audioDevices,
       selectedInputId,
       selectedOutputId,

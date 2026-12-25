@@ -688,6 +688,9 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
   });
 
   const [speakingPulse, setSpeakingPulse] = useState(false);
+  const [speakingPeers, setSpeakingPeers] = useState<Record<string, boolean>>({});
+  const speakerRailRef = useRef<HTMLDivElement | null>(null);
+  const lastTopSpeakerIdRef = useRef<string>('');
   const auditoriumRootRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const desktopChatEndRef = useRef<HTMLDivElement | null>(null);
@@ -769,6 +772,25 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     };
   }, [ctx.micState, ctx.localLevel]);
 
+  // Poll remote active speakers every 200ms; only trigger state update when active set changes
+  useEffect(() => {
+    let lastKey = '';
+    const id = window.setInterval(() => {
+      const next = ctx.getSpeakingPeers();
+      const key = Object.keys(next)
+        .filter((k) => next[k])
+        .sort()
+        .join('|');
+      if (key !== lastKey) {
+        lastKey = key;
+        setSpeakingPeers(next);
+      }
+    }, 200);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [ctx.getSpeakingPeers]);
+
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     desktopChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -794,7 +816,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
     }
   }, [room, settingsOpen]);
 
-  // Priority-sorted speakers: Host -> Mod -> active speaker -> others
+  // Priority-sorted speakers: Active speaker -> Host -> Mod -> remaining join order
   const speakers = useMemo(
     () =>
       sortSpeakersWithPriority(
@@ -803,10 +825,57 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
         ctx.micState === 'on',
         speakingPulse,
         ctx.micMutedPeers,
-        ctx.cameraEnabledPeers
+        ctx.cameraEnabledPeers,
+        speakingPeers
       ),
-    [ctx.participants, ctx.myUserId, ctx.micState, speakingPulse, ctx.micMutedPeers, ctx.cameraEnabledPeers]
+    [ctx.participants, ctx.myUserId, ctx.micState, speakingPulse, ctx.micMutedPeers, ctx.cameraEnabledPeers, speakingPeers]
   );
+
+  // Auto-scroll speaker rail back to slot #1 when active speaker changes
+  const topSpeakerId = speakers[0]?.userId || '';
+  useEffect(() => {
+    if (!topSpeakerId) return;
+    if (lastTopSpeakerIdRef.current && lastTopSpeakerIdRef.current !== topSpeakerId) {
+      speakerRailRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    lastTopSpeakerIdRef.current = topSpeakerId;
+  }, [topSpeakerId]);
+
+  const presenterPeer = useMemo(() => {
+    const share = ctx.activeScreenShare;
+    if (!share?.sharerUserId) return null;
+    const peer = ctx.participants.find((p) => p.userId === share.sharerUserId);
+    const isMe = share.sharerUserId === ctx.myUserId;
+    const stream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[share.sharerUserId] || null;
+    const hasLiveCam = Boolean(stream && stream.getVideoTracks().some((tr) => tr.readyState === 'live'));
+    const cameraOn = isMe
+      ? hasLiveCam
+      : Boolean(hasLiveCam || ctx.cameraEnabledPeers[share.sharerUserId] || peer?.cameraEnabled);
+    const micOpenNow = isMe ? ctx.micState === 'on' : ctx.micMutedPeers[share.sharerUserId] === false;
+    const speakingNow = isMe ? ctx.micState === 'on' && speakingPulse : Boolean(speakingPeers[share.sharerUserId]);
+    return {
+      userId: share.sharerUserId,
+      name: peer?.name || share.sharerName || '',
+      avatarUrl: peer?.username ? usernameAvatarUrl(peer.username, peer.avatarV) : '',
+      stream,
+      cameraOn: hasLiveCam && cameraOn,
+      micOpen: micOpenNow,
+      speaking: speakingNow,
+      isMe,
+      mirrored: isMe && peer?.cameraFacing !== 'environment',
+    };
+  }, [
+    ctx.activeScreenShare,
+    ctx.participants,
+    ctx.myUserId,
+    ctx.localCameraStream,
+    ctx.remoteCameraStreams,
+    ctx.cameraEnabledPeers,
+    ctx.micState,
+    ctx.micMutedPeers,
+    speakingPulse,
+    speakingPeers,
+  ]);
 
   // Symmetric hero layout for up to 3 stage speakers when audio-only (Host centered!)
   const stageRowSpeakers = useMemo(() => {
@@ -1731,22 +1800,32 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
             }
           >
             <div className="relative flex min-h-0 flex-1 flex-row gap-0 overflow-hidden rounded-[16px] border-2 border-[#3EF2DF]/80 bg-[#021218] p-0 shadow-[0_0_32px_rgba(62,242,223,0.42),0_0_10px_rgba(56,189,248,0.52),inset_0_0_12px_rgba(62,242,223,0.16)] md:rounded-[14px]">
-              {/* Side speaker rail — reference-photo sized live video tiles filling stage height cleanly */}
+              {/* Side speaker rail — vertically scrollable Zoom-like list with active speaker promoted to slot #1 */}
               {hasShare && effectiveLayoutMode === 'presentation' && speakers.length > 0 ? (
-                <div className="flex h-full w-[94px] shrink-0 flex-col gap-1 border-e border-[#3EF2DF]/30 bg-[#03141B] p-1 sm:w-[122px] lg:w-[156px] xl:w-[176px]">
-                  {speakers.slice(0, 2).map((peer) => {
+                <div
+                  ref={speakerRailRef}
+                  className="pointer-events-auto flex h-full w-[94px] shrink-0 flex-col gap-1.5 overflow-y-auto overscroll-contain touch-pan-y snap-y snap-mandatory border-e border-[#3EF2DF]/30 bg-[#03141B] p-1 sm:w-[122px] lg:w-[156px] xl:w-[176px]"
+                >
+                  {speakers.map((peer) => {
                     const isMe = peer.userId === ctx.myUserId;
                     const camStream = isMe ? ctx.localCameraStream : ctx.remoteCameraStreams[peer.userId] || null;
                     const hasLiveCam = Boolean(camStream && camStream.getVideoTracks().some((tr) => tr.readyState === 'live'));
                     const camOn = isMe ? hasLiveCam : Boolean(hasLiveCam || ctx.cameraEnabledPeers[peer.userId] || peer.cameraEnabled);
                     const micOpen = isMe ? ctx.micState === 'on' : ctx.micMutedPeers[peer.userId] === false;
+                    const isSpeakingNow = isMe
+                      ? ctx.micState === 'on' && speakingPulse
+                      : Boolean(micOpen && speakingPeers[peer.userId]);
                     return (
                       <button
                         key={peer.userId}
                         type="button"
                         onClick={() => setSelectedPeer(peer)}
                         title={peer.name}
-                        className="pointer-events-auto relative flex min-h-0 flex-1 overflow-hidden rounded-[10px] border border-[#3EF2DF]/45 bg-[#04211F] shadow-[0_6px_18px_rgba(0,0,0,0.5)] transition hover:border-[#3EF2DF]/85"
+                        className={`pointer-events-auto relative flex shrink-0 snap-start aspect-[4/3] min-h-[72px] w-full overflow-hidden rounded-[10px] border bg-[#04211F] transition ${
+                          isSpeakingNow
+                            ? 'border-[#3EF2DF] ring-2 ring-[#3EF2DF]/75 shadow-[0_0_16px_rgba(62,242,223,0.55)]'
+                            : 'border-[#3EF2DF]/40 shadow-[0_6px_18px_rgba(0,0,0,0.5)] hover:border-[#3EF2DF]/85'
+                        }`}
                       >
                         <span className="block h-full w-full">
                           {camStream && hasLiveCam && camOn ? (
@@ -1780,7 +1859,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         </span>
                         <span className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-md bg-[#021417]/82 px-1.5 py-0.5 backdrop-blur-sm shadow">
                           {micOpen ? (
-                            <Mic className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+                            <Mic className={`h-2.5 w-2.5 shrink-0 ${isSpeakingNow ? 'text-[#3EF2DF]' : 'text-emerald-400'}`} />
                           ) : (
                             <MicOff className="h-2.5 w-2.5 shrink-0 text-red-400" />
                           )}
@@ -1792,11 +1871,6 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                       </button>
                     );
                   })}
-                  {speakers.length > 2 ? (
-                    <span className="pointer-events-auto grid h-6 shrink-0 w-full place-items-center rounded-md border border-white/20 bg-[#03131D]/90 text-[10px] font-extrabold text-white/85">
-                      +{speakers.length - 2}
-                    </span>
-                  ) : null}
                 </div>
               ) : null}
 
@@ -1818,6 +1892,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                         newsState={ctx.newsState}
                         mediaState={ctx.mediaState}
                         presenter={presenter}
+                        presenterPeer={presenterPeer}
                         onStopMine={() => presenter.stopPresenting()}
                         onHostForceStop={() => ctx.hostForceStopScreenShare(ctx.activeScreenShare?.sharerUserId)}
                         onHostToggleLock={() => ctx.hostForceStopScreenShare(undefined, !ctx.screenShareLocked)}
@@ -1845,6 +1920,7 @@ export const RoomScreen: React.FC<{ lang: UILanguage }> = ({ lang }) => {
                           micMutedPeers={ctx.micMutedPeers}
                           myMicOn={ctx.micState === 'on'}
                           mySpeaking={speakingPulse}
+                          speakingPeers={speakingPeers}
                           layoutMode={effectiveLayoutMode}
                           hasActiveScreenShare={false}
                           canFlipCamera={canFlipCamera}
