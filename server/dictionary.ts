@@ -1011,33 +1011,45 @@ export async function translateSentenceFree(text: string, target: 'ar' | 'en'): 
 /** Gemini full-sentence translation — primary server-side path when GEMINI_API_KEY
  *  is configured. The keyless public MT fallbacks (clients5 / gtx / MyMemory) are
  *  blocked or quota-exhausted from cloud IPs, so sentence translation must try
- *  Gemini first and only then fall back to the free providers. */
+ *  Gemini first and only then fall back to the free providers. Several model ids
+ *  are attempted so a key that cannot see the newest model still works. */
+const GEMINI_SENTENCE_MODELS = ['gemini-4-hydrogen', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
 async function queryGeminiSentenceTranslation(text: string, target: 'ar' | 'en'): Promise<string | null> {
   const geminiKey = process.env.GEMINI_API_KEY;
   if (!geminiKey || geminiKey === 'MY_GEMINI_API_KEY') return null;
   const clean = text.trim().slice(0, 900);
   if (!clean) return null;
+  const targetLang = target === 'en' ? 'English' : 'Arabic';
+  const prompt =
+    `Translate the following German text into natural, concise ${targetLang} for a language learner. ` +
+    `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`;
+  let lastErr = '';
   try {
     const ai = new GoogleGenAI({
       apiKey: geminiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
-    const targetLang = target === 'en' ? 'English' : 'Arabic';
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents:
-          `Translate the following German text into natural, concise ${targetLang} for a language learner. ` +
-          `Return ONLY the translation — no quotes, no transliteration, no explanations:\n\n${clean}`,
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 9000)),
-    ]);
-    const raw = response.text?.trim() || '';
-    const out = raw.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
-    return out && out.length <= 1200 ? out : null;
-  } catch {
-    return null;
+    for (const model of GEMINI_SENTENCE_MODELS) {
+      try {
+        const response = await Promise.race([
+          ai.models.generateContent({ model, contents: prompt }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini sentence timeout')), 9000)),
+        ]);
+        const raw = response.text?.trim() || '';
+        const out = raw.replace(/^["'\u201e\u201c\u00ab]+|["'\u201c\u201d\u00bb\u2026]+$/g, '').trim();
+        if (out && out.length <= 1200) return out;
+        lastErr = 'empty response';
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
+        if (/timeout/i.test(lastErr)) break; // endpoint reachable but slow — don't punish other models
+      }
+    }
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message.slice(0, 140) : 'unknown';
   }
+  console.warn('[translate] gemini sentence path failed:', lastErr);
+  return null;
 }
 
 export async function lookupGermanDictionary(params: {
